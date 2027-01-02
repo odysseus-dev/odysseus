@@ -309,9 +309,11 @@ SAFE_ACTIONS = {
         # Natural aliases the served model emits; the tool normalizes them.
         'search', 'goto', 'navigate',
     }),
-    # These UI effects are reversible. A model switch is additionally bound
-    # below to explicit user wording; keep toggle mutation, mode changes, and
-    # email-draft actions outside this subset.
+    # These UI effects are reversible. Model switching and custom theme
+    # creation are additionally bound below to explicit user wording, and
+    # create_theme is blocked once external untrusted context enters a turn;
+    # keep toggle mutation, mode changes, and email-draft actions outside this
+    # subset.
     'ui_control': frozenset({
         'open_panel', 'set_theme', 'create_theme', 'get_theme', 'get_toggles',
         'switch_model',
@@ -3890,7 +3892,7 @@ def compact_schemas(schemas, *, model=None):
             )
             name.pop('enum', None)
             name['description'] = (
-                'Panel name; built-in theme name for set_theme; arbitrary custom name for create_theme.'
+                'Panel name; built-in theme name for set_theme; custom theme slug (ASCII letters, digits, hyphens, underscores, or spaces converted to hyphens, 1-64 chars, not a built-in preset name) for create_theme.'
             )
             view['description'] = (
                 'Optional open_panel subview, especially calendar day/week/month/year/agenda.'
@@ -4835,6 +4837,92 @@ def reports_on_a_task(user_text, content):
         and not _STARTED_CLAIM.search(str(content or '')))
 
 
+_CREATE_THEME_NOUN = re.compile(
+    r'\b(?:themes?|th[eè]mes?|temas?|thema|palettes?|colou?r\s+schemes?)\b',
+    re.I,
+)
+_CREATE_THEME_INTENT = re.compile(
+    r'\b(?:create|make|build|design|generate|new|custom(?:ize|ise)?|style|craft|'
+    r'set\s+up|save|add|change|switch|apply|turn|paint|give\s+me|i\s+want|want|'
+    r'need|please|with|update|edit|adjust|modify|tweak|redo|replace|refresh|'
+    r'recolou?r|restyle|try|'
+    r'cr[eé]e[rz]?|fais|fai[st]|met[sz]?|change[rz]?|'
+    r'crea[r]?|haz(?:me)?|pon(?:me)?|cambia[r]?|'
+    r'erstell\w*|mach\w*|änder\w*)\b',
+    re.I,
+)
+_CREATE_THEME_HEX = re.compile(r'#[0-9a-f]{3}(?:[0-9a-f]{3})?\b', re.I)
+
+
+def _create_theme_requested(user_text):
+    text = str(user_text or '')
+    if _CREATE_THEME_NOUN.search(text) and _CREATE_THEME_INTENT.search(text):
+        return True
+    return bool(
+        _CREATE_THEME_HEX.search(text)
+        and re.search(r'\b(?:themes?|palettes?|colou?rs?|background|accent)\b', text, re.I)
+    )
+
+
+def _recent_theme_turn(history_session):
+    items = getattr(history_session, 'history', []) or []
+    previous = next(
+        (
+            item for item in reversed(items)
+            if (item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)) == 'assistant'
+        ),
+        None,
+    )
+    if previous is None:
+        return False
+    metadata = previous.get('metadata', {}) if isinstance(previous, dict) else getattr(previous, 'metadata', {})
+    turn = (metadata or {}).get('clean_v3_turn') if isinstance(metadata, dict) else None
+    if not isinstance(turn, list):
+        return False
+    theme_call_ids = set()
+    for message in turn:
+        if not isinstance(message, dict):
+            continue
+        role = message.get('role')
+        if role == 'assistant':
+            tool_calls = message.get('tool_calls')
+            if not isinstance(tool_calls, list):
+                continue
+            for call in tool_calls:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get('function')
+                if not isinstance(fn, dict) or canonical(fn.get('name', '')) != 'ui_control':
+                    continue
+                try:
+                    call_args = json.loads(fn.get('arguments') or '{}')
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(call_args, dict):
+                    continue
+                act = str(call_args.get('action') or '').strip().replace('-', '_').casefold()
+                call_id = call.get('id')
+                if act in {'create_theme', 'get_theme', 'set_theme'} and isinstance(call_id, str) and call_id:
+                    theme_call_ids.add(call_id)
+        elif role == 'tool' and message.get('tool_call_id') in theme_call_ids:
+            raw_content = message.get('content')
+            if not isinstance(raw_content, str) or not raw_content.strip():
+                continue
+            try:
+                result = json.loads(raw_content)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(result, dict)
+                and bool(result)
+                and not result.get('error')
+                and not result.get('blocked')
+                and result.get('exit_code', 0) == 0
+            ):
+                return True
+    return False
+
+
 def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
                           admin_full_access=False,
                           contextual_write_families=frozenset(),
@@ -4845,7 +4933,9 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
                           experiment_fixture_ids=frozenset(),
                           experiment_skip_action_gate=False,
                           external_runtime_tools=frozenset(),
-                          authority_contract=None):
+                          authority_contract=None,
+                          external_untrusted_context_seen=False,
+                          recent_theme_turn=False):
     """Return a sanitized, reasoned policy decision for one proposed call."""
     bare = canonical(name)
     family = tool_family(name)
@@ -4859,6 +4949,16 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
 
     def decision(allowed, reason):
         return PreviewPolicyDecision(allowed, reason, bare, family, effects)
+
+    ui_action = (
+        str(args.get('action') or '').strip().replace('-', '_').casefold()
+        if bare == 'ui_control' else ''
+    )
+    if bare == 'ui_control' and ui_action == 'create_theme':
+        if external_untrusted_context_seen:
+            return decision(False, 'create_theme_blocked_after_untrusted_context')
+        if not admin_full_access and not _create_theme_requested(user_text) and not recent_theme_turn:
+            return decision(False, 'create_theme_not_authorized')
 
     if (not admin_full_access and getattr(authority_contract, 'authority_resolved', False)
             and authority_contract.permits(name)):
@@ -5082,7 +5182,8 @@ def preview_call_allowed(name, args, user_text='', *, allow_execute_code=False,
                          contextual_write_families=frozenset(),
                          turn_authorized_families=frozenset(),
                          contract_required_tools=frozenset(),
-                         allow_native_workspace=False):
+                         allow_native_workspace=False,
+                         external_untrusted_context_seen=False):
     return evaluate_preview_call(
         name, args, user_text,
         allow_execute_code=allow_execute_code,
@@ -5091,6 +5192,7 @@ def preview_call_allowed(name, args, user_text='', *, allow_execute_code=False,
         turn_authorized_families=turn_authorized_families,
         contract_required_tools=contract_required_tools,
         allow_native_workspace=allow_native_workspace,
+        external_untrusted_context_seen=external_untrusted_context_seen,
     ).allowed
 
 
@@ -7278,6 +7380,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         )
     latest_user = latest_user_request(history)
     contextual_write_families = set(recent_successful_write_families(history_session))
+    recent_theme_turn = _recent_theme_turn(history_session)
     if active_document is not None:
         # The authenticated, owner-checked active editor authorizes revisions.
         # _revision_call still prevents replacement document creation.
@@ -9067,6 +9170,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 external_runtime_tools=external_runtime_tools,
                                 admin_full_access=admin_full_access,
                                 authority_contract=turn_contract,
+                                external_untrusted_context_seen=security.has_non_ui_external_source(),
+                                recent_theme_turn=recent_theme_turn,
                             )
                             block = function_call_to_tool_block('write_file', arguments)
                             if decision.allowed and block is not None and calls < tool_call_limit:
@@ -9417,6 +9522,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
                             authority_contract=turn_contract,
+                            external_untrusted_context_seen=security.has_non_ui_external_source(),
+                            recent_theme_turn=recent_theme_turn,
                         )
                         if not decision.allowed:
                             policy_decisions.append({'round': round_number, **decision.audit()})
@@ -9971,9 +10078,16 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             external_runtime_tools=external_runtime_tools,
                             admin_full_access=admin_full_access,
                             authority_contract=turn_contract,
+                            external_untrusted_context_seen=security.has_non_ui_external_source(),
+                            recent_theme_turn=recent_theme_turn,
                         )
                         if not decision.allowed:
                             policy_denied = True
+                            if decision.reason == 'create_theme_blocked_after_untrusted_context':
+                                terminal_guard_block = True
+                                raise ValueError('Custom theme creation is blocked after external untrusted content entered this turn. Ask in a separate turn without external email or web content.')
+                            if decision.tool == 'ui_control' and decision.reason == 'create_theme_not_authorized':
+                                raise ValueError('Custom theme creation requires an explicit theme request from the user.')
                             raise ValueError('This operation is outside the preview safety policy. No change was made.')
                         policy_decisions.append({'round': round_number, **decision.audit()})
                         if calls >= tool_call_limit:

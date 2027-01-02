@@ -594,20 +594,28 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
             return {"error": f"Unknown theme '{theme_name}'. Available: {', '.join(sorted(known_presets))}{custom_label}"}
         try:
             from routes.prefs_routes import _load_for_user, _save_for_user
+            from src.theme_palette import validate_custom_themes_pref, validate_theme_pref
             prefs = _load_for_user(owner)
             previous = prefs.get("theme") if isinstance(prefs.get("theme"), dict) else {}
             stored = {"name": theme_name}
             if previous.get("name") == theme_name and isinstance(previous.get("colors"), dict):
                 stored["colors"] = previous["colors"]
             elif isinstance(custom_themes.get(theme_name), dict):
-                stored["colors"] = custom_themes[theme_name]
+                validate_custom_themes_pref({theme_name: custom_themes[theme_name]})
+                stored["colors"] = {
+                    k: v for k, v in custom_themes[theme_name].items()
+                    if k in ("bg", "fg", "panel", "border", "red", "advanced")
+                }
             theme_source = custom_themes.get(theme_name)
             if not theme_source and previous.get('name') == theme_name:
                 theme_source = previous
             if isinstance(theme_source, dict):
                 stored.update({k: v for k, v in theme_source.items() if k.startswith('bgEffect') or k in ('bgPattern', 'frosted')})
+            validate_theme_pref(stored)
             prefs["theme"] = stored
             _save_for_user(owner, prefs)
+        except ValueError as exc:
+            return {"error": f"Stored theme '{theme_name}' is invalid and cannot be applied: {exc}"}
         except Exception:
             pass
         return {
@@ -638,12 +646,25 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         # create_theme <name> <bg> <fg> <panel> <border> <accent> [key=value ...]
         if len(parts) < 7:
             return {"error": "create_theme needs: create_theme <name> <bg> <fg> <panel> <border> <accent> (all hex colors). Optional advanced color key=value pairs (userBubbleBg, aiBubbleBg, bubbleBorder, sidebarBg, sectionAccent, brandColor, inputBg, inputBorder, sendBtnBg, sendBtnHover, codeBg, codeFg, toggleBg, toggleActive, accentPrimary, accentError). Optional background EFFECTS: bgPattern=<none|dots|synapse|rain|constellations|perlin-flow|petals|sparkles|embers>, bgEffectColor=#RRGGBB, bgEffectIntensity=<num e.g. 1>, bgEffectSize=<num e.g. 1>, frosted=true|false"}
-        name = parts[1].lower().replace(" ", "-")
+        import math as _math
+        from src.theme_palette import (
+            BACKGROUND_PATTERNS,
+            HEX_COLOR_RE,
+            MAX_CUSTOM_THEMES,
+            THEME_EFFECT_BOUNDS,
+            THEME_PRESETS,
+            normalize_custom_theme_name,
+        )
+        try:
+            name = normalize_custom_theme_name(parts[1])
+        except ValueError as exc:
+            return {"error": str(exc)}
+        if name in THEME_PRESETS:
+            return {"error": f"Cannot overwrite built-in theme '{name}'. Choose a different custom theme name."}
         colors = {"bg": parts[2], "fg": parts[3], "panel": parts[4], "border": parts[5], "red": parts[6]}
         # Validate base hex colors
-        import re as _re
         for k, v in colors.items():
-            if not _re.match(r'^#[0-9a-fA-F]{6}$', v):
+            if not isinstance(v, str) or HEX_COLOR_RE.fullmatch(v) is None:
                 return {"error": f"Invalid hex color for {k}: '{v}'. Use format #RRGGBB"}
         # Parse optional advanced key=value pairs
         adv_keys = {
@@ -655,31 +676,32 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         advanced = {}
         # Background-effect fields (animated pattern + frosted glass). Different
         # value types than the hex-only advanced keys, so parse separately.
-        _BG_PATTERNS = {"none", "dots", "synapse", "rain", "constellations",
-                        "perlin-flow", "petals", "sparkles", "embers",
-                        "starfield-depth", "ascii-fireflies"}
         bg = {}
         for part in parts[7:]:
             if "=" not in part:
                 continue
             ak, av = part.split("=", 1)
             if ak in adv_keys:
-                if not _re.match(r'^#[0-9a-fA-F]{6}$', av):
+                if HEX_COLOR_RE.fullmatch(av) is None:
                     return {"error": f"Invalid hex color for advanced key {ak}: '{av}'. Use format #RRGGBB"}
                 advanced[ak] = av
             elif ak == "bgPattern":
-                if av not in _BG_PATTERNS:
-                    return {"error": f"Invalid bgPattern '{av}'. Use one of: {', '.join(sorted(_BG_PATTERNS))}"}
+                if av not in BACKGROUND_PATTERNS:
+                    return {"error": f"Invalid bgPattern '{av}'. Use one of: {', '.join(sorted(BACKGROUND_PATTERNS))}"}
                 bg["pattern"] = av
             elif ak == "bgEffectColor":
-                if not _re.match(r'^#[0-9a-fA-F]{6}$', av):
+                if HEX_COLOR_RE.fullmatch(av) is None:
                     return {"error": f"Invalid hex color for bgEffectColor: '{av}'. Use format #RRGGBB"}
                 bg["effectColor"] = av
-            elif ak in ("bgEffectIntensity", "bgEffectSize", "bgEffectSpeed"):
+            elif ak in THEME_EFFECT_BOUNDS:
                 try:
-                    bg[ak[2].lower() + ak[3:]] = float(av)
+                    num = float(av)
                 except ValueError:
                     return {"error": f"Invalid number for {ak}: '{av}'"}
+                low, high = THEME_EFFECT_BOUNDS[ak]
+                if not _math.isfinite(num) or not low <= num <= high:
+                    return {"error": f"Invalid number for {ak}: '{av}'. Must be between {low} and {high}."}
+                bg[ak[2].lower() + ak[3:]] = num
             elif ak == "frosted":
                 bg["frosted"] = av.lower() in ("true", "1", "yes", "on")
         if advanced:
@@ -689,6 +711,8 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
             prefs = _load_for_user(owner)
             custom_themes = prefs.get("custom-themes")
             custom_themes = dict(custom_themes) if isinstance(custom_themes, dict) else {}
+            if name not in custom_themes and len(custom_themes) >= MAX_CUSTOM_THEMES:
+                return {"error": f"Maximum of {MAX_CUSTOM_THEMES} custom themes reached. Delete one before creating another."}
             custom_themes[name] = dict(colors)
             prefs["custom-themes"] = custom_themes
             prefs["theme"] = {"name": name, "colors": dict(colors)}

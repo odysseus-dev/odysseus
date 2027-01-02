@@ -15,7 +15,7 @@ from routes import prefs_routes
 from src.tool_schemas import function_call_to_tool_block
 
 
-@pytest.mark.parametrize('name', ['Dark Red', "Artist's Night", 'Night "Sky"', 'minimal'])
+@pytest.mark.parametrize('name', ['Dark Red', 'Night_Sky', 'midnight-2', 'minimal'])
 def test_theme_native_adapter_preserves_name_and_colors(monkeypatch, name):
     stores = {}
     monkeypatch.setattr(prefs_routes, '_load_for_user', lambda owner: dict(stores))
@@ -28,6 +28,20 @@ def test_theme_native_adapter_preserves_name_and_colors(monkeypatch, name):
     assert result['theme_name'] == name.lower().replace(' ', '-')
     assert result['colors']['bg'] == colors['bg']
     assert result['colors']['red'] == colors['accent']
+
+
+@pytest.mark.parametrize('bad_name', ["Artist's Night", 'Night "Sky"', '<b>bad</b>', '-leading-dash', 'a' * 65])
+def test_theme_native_adapter_rejects_non_slug_names(monkeypatch, bad_name):
+    stores = {}
+    monkeypatch.setattr(prefs_routes, '_load_for_user', lambda owner: dict(stores))
+    monkeypatch.setattr(prefs_routes, '_save_for_user', lambda owner, prefs: stores.update(prefs))
+    colors = dict(bg='#1a0505', fg='#f5e6e6', panel='#2b0a0a', border='#4a1515', accent='#d93025')
+    block = function_call_to_tool_block('ui_control', json.dumps(dict(
+        action='create_theme', name=bad_name, colors=colors)))
+    result = asyncio.run(do_ui_control(block.content, owner='fixture'))
+    assert 'error' in result
+    assert 'ui_event' not in result
+    assert not stores
 
 
 def test_toggle_rag_on_is_accepted():

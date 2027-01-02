@@ -97,16 +97,23 @@ export function handleUIControl(uiData) {
         var themeName = uiData.theme_name;
         if (themeName === 'chatgpt') themeName = 'gpt';  // renamed preset
         var customThemes = tm.getCustomThemes ? tm.getCustomThemes() : {};
-        var colors = tm.THEMES[themeName] || customThemes[themeName] || uiData.colors;
+        var hasPreset = Object.prototype.hasOwnProperty.call(tm.THEMES, themeName);
+        var hasCustom = Object.prototype.hasOwnProperty.call(customThemes, themeName);
+        var colors = hasPreset
+          ? tm.THEMES[themeName]
+          : (hasCustom ? Object.assign({}, tm.THEMES.dark, customThemes[themeName]) : null);
         if (colors) {
           tm.applyColors(colors);
           tm.save(themeName, colors);
-          var grid = document.getElementById('themeGrid');
-          if (grid) {
-            grid.querySelectorAll('.theme-swatch').forEach(function(s) { s.classList.remove('active'); });
-            var sw = grid.querySelector('[data-theme="' + themeName + '"]');
+          ['themeGrid', 'themeUserGrid'].forEach(function(gridId) {
+            var g = document.getElementById(gridId);
+            if (!g) return;
+            g.querySelectorAll('.theme-swatch').forEach(function(s) { s.classList.remove('active'); });
+            var sw = Array.from(g.querySelectorAll('.theme-swatch')).find(function(s) {
+              return s.dataset.theme === themeName;
+            });
             if (sw) sw.classList.add('active');
-          }
+          });
         }
       }
 
@@ -116,29 +123,43 @@ export function handleUIControl(uiData) {
         var colors2 = uiData.colors;
         var name = uiData.theme_name || 'custom';
         if (colors2) {
-          tm2.applyColors(colors2);
-          tm2.save(name, colors2);
-          // Background effects (animated pattern / frosted glass) the model
-          // optionally set — apply them live and persist with the theme so
-          // they survive re-applying it later.
           var bg = uiData.bg || null;
           var opts = {};
           if (bg) {
-            if (bg.pattern && tm2.applyBgPattern) { tm2.applyBgPattern(bg.pattern); opts.bgPattern = bg.pattern; }
-            if (bg.effectColor && tm2.applyBgEffectColor) { tm2.applyBgEffectColor(bg.effectColor); opts.bgEffectColor = bg.effectColor; }
-            if (bg.effectIntensity != null && tm2.applyBgEffectIntensity) { tm2.applyBgEffectIntensity(bg.effectIntensity); opts.bgEffectIntensity = bg.effectIntensity; }
-            if (bg.effectSize != null && tm2.applyBgEffectSize) { tm2.applyBgEffectSize(bg.effectSize); opts.bgEffectSize = bg.effectSize; }
-            if (bg.effectSpeed != null && tm2.applyBgEffectSpeed) { tm2.applyBgEffectSpeed(bg.effectSpeed); opts.bgEffectSpeed = bg.effectSpeed; }
-            if (bg.frosted != null && tm2.applyFrostedGlass) { tm2.applyFrostedGlass(bg.frosted); opts.frosted = bg.frosted; }
+            if (bg.pattern) opts.bgPattern = bg.pattern;
+            if (bg.effectColor) opts.bgEffectColor = bg.effectColor;
+            if (bg.effectIntensity != null) opts.bgEffectIntensity = bg.effectIntensity;
+            if (bg.effectSize != null) opts.bgEffectSize = bg.effectSize;
+            if (bg.effectSpeed != null) opts.bgEffectSpeed = bg.effectSpeed;
+            if (bg.frosted != null) opts.frosted = bg.frosted;
           }
-          if (tm2.saveCustomTheme) tm2.saveCustomTheme(name, colors2, Object.keys(opts).length ? opts : undefined);
+          var saveStatus = tm2.saveCustomTheme
+            ? tm2.saveCustomTheme(name, colors2, Object.keys(opts).length ? opts : undefined)
+            : 'invalid';
+          if (saveStatus === 'ok') {
+            tm2.applyColors(colors2);
+            tm2.save(name, colors2, Object.keys(opts).length ? opts : undefined);
+            if (bg) {
+              if (bg.pattern && tm2.applyBgPattern) tm2.applyBgPattern(bg.pattern);
+              if (bg.effectColor && tm2.applyBgEffectColor) tm2.applyBgEffectColor(bg.effectColor);
+              if (bg.effectIntensity != null && tm2.applyBgEffectIntensity) tm2.applyBgEffectIntensity(bg.effectIntensity);
+              if (bg.effectSize != null && tm2.applyBgEffectSize) tm2.applyBgEffectSize(bg.effectSize);
+              if (bg.effectSpeed != null && tm2.applyBgEffectSpeed) tm2.applyBgEffectSpeed(bg.effectSpeed);
+              if (bg.frosted != null && tm2.applyFrostedGlass) tm2.applyFrostedGlass(bg.frosted);
+            }
+          }
         }
       }
 
     } else if (uiEvent === 'highlight' || uiData.ui_event === 'highlight') {
       document.querySelectorAll('.odysseus-highlight').forEach(function(e) { e.classList.remove('odysseus-highlight'); });
       document.querySelectorAll('.odysseus-hl-label').forEach(function(e) { e.remove(); });
-      var target = document.querySelector(uiData.selector);
+      var target = null;
+      try {
+        target = document.querySelector(uiData.selector);
+      } catch (_) {
+        target = null;
+      }
       if (target) {
         target.classList.add('odysseus-highlight');
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });

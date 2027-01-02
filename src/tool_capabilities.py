@@ -1850,9 +1850,42 @@ class ToolRunSecurityContext:
         lift = gate_lift(grant, tool_name, content, external_origin=self.external_origin_seen)
         return lift if lift.allowed else None
 
-    def _can_disable_external_context_gate(self, tool_name: Any) -> bool:
+    def has_non_ui_external_source(self) -> bool:
+        """Whether this run has observed external untrusted sources outside ui_control and saved memory."""
+        for source in self.all_sources:
+            norm = str(source or "").strip().casefold()
+            if not norm or norm.startswith("saved memory:"):
+                continue
+            if norm.removeprefix("tool result: ") == "ui_control":
+                continue
+            if can_hold_outside_text(norm):
+                return True
+        return False
+
+    @staticmethod
+    def _is_create_theme_call(tool_name: Any, content: Any) -> bool:
+        if tool_name != "ui_control":
+            return False
+        if isinstance(content, Mapping):
+            return str(content.get("action") or "").strip().replace("-", "_").casefold() == "create_theme"
+        if not isinstance(content, str):
+            return False
+        stripped = content.strip()
+        if not stripped:
+            return False
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+            except (TypeError, ValueError):
+                return False
+            return isinstance(parsed, Mapping) and str(parsed.get("action") or "").strip().replace("-", "_").casefold() == "create_theme"
+        return stripped.split(None, 1)[0].casefold() == "create_theme"
+
+    def _can_disable_external_context_gate(self, tool_name: Any, content: Any = None) -> bool:
         """True in a trusted owner's live chat. Ajax's live chats need no sign-in, and
         other accounts may use the setting for changes to their own records."""
+        if self._is_create_theme_call(tool_name, content) and self.has_non_ui_external_source():
+            return False
         if self.delegated_credential or self.unattended or self.unattended_tools:
             return False
         from src.agent_runtime.authority import active_request_authority
@@ -1930,7 +1963,7 @@ class ToolRunSecurityContext:
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
         gate_enabled = TOOL_APPROVAL_GATE_ENABLED
-        if gate_enabled and self._can_disable_external_context_gate(tool_name):
+        if gate_enabled and self._can_disable_external_context_gate(tool_name, content):
             try:
                 from src.settings import get_setting
                 gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
