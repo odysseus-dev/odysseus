@@ -1924,35 +1924,39 @@ def _apply_local_qwen_thinking_mode(
     url: str,
     model: str,
     thinking_mode: Optional[str],
-) -> None:
+) -> bool:
     """Control Qwen chat-template reasoning for local OpenAI-compatible servers.
 
     vLLM accepts this as ``chat_template_kwargs.enable_thinking``.  Keep it
     scoped to local Qwen/Odysseus models so hosted providers do not receive an
     unknown parameter, and so teacher/eval callers can opt in per request.
+    Returns True when ``reasoning_effort="none"`` was injected from the local
+    thinking-conflict cache.
     """
 
     mode = _normalize_thinking_mode(thinking_mode)
     if not mode:
-        return
+        return False
     if not is_local_endpoint(url):
-        return
+        return False
     if not (_supports_thinking(model) or _is_odysseus_qwen_tool_router_model(model)):
-        return
+        return False
     # The Omni templates have no such switch. llama.cpp then ends the answer at
     # once or repeats the prompt.
     if "omni" in str(model or "").lower():
-        return
+        return False
     kwargs = payload.setdefault("chat_template_kwargs", {})
     if not isinstance(kwargs, dict):
         kwargs = {}
         payload["chat_template_kwargs"] = kwargs
     kwargs["enable_thinking"] = mode == "on"
-    if mode == "off" and "reasoning_effort" not in payload:
+    if mode == "off" and payload.get("reasoning_effort") is None:
         with _reasoning_cache_lock:
             needs_effort_none = (url, model) in _LOCAL_THINKING_NEEDS_EFFORT_NONE
         if needs_effort_none:
             payload["reasoning_effort"] = "none"
+            return True
+    return False
 
 
 def _ollama_thinking_is_off(url: str, model: str, thinking_mode: Optional[str]) -> bool:
@@ -2044,7 +2048,7 @@ def _local_thinking_effort_conflict(raw, payload, model, target):
     except (ValueError, KeyError, TypeError):
         return False
     if not isinstance(message, str) or not re.search(
-        r"conflicting\s+thinking\s+settings.*enable_thinking\s*=\s*false.*reasoning_effort",
+        r"conflicting\s+thinking\s+settings.{0,200}?enable_thinking\s*=\s*false.{0,200}?reasoning_effort",
         message,
         re.I | re.S,
     ):
@@ -2075,6 +2079,21 @@ def _default_output_budget(url: str, model: str, max_tokens: Optional[int]) -> O
     except Exception:
         window, known = 0, False
     return min(8192, max(1024, window // 8)) if known and window else 8192
+
+
+def _local_rejected_cached_effort_none(raw, payload, model, target, *, injected_from_cache=False):
+    if not injected_from_cache:
+        return False
+    kwargs = payload.get("chat_template_kwargs")
+    if not isinstance(kwargs, dict) or kwargs.get("enable_thinking") is not False:
+        return False
+    if payload.get("reasoning_effort") != "none":
+        return False
+    if "reasoning_effort" not in (raw or "").lower():
+        return False
+    with _reasoning_cache_lock:
+        _LOCAL_THINKING_NEEDS_EFFORT_NONE.pop((target, model), None)
+    return True
 
 
 def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> None:
@@ -3247,6 +3266,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         logger.debug(f"Returning cached response for key: {cache_key}")
         return cached_response
 
+    cached_effort_none = False
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
@@ -3279,14 +3299,19 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
-        _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
+        cached_effort_none = _apply_local_qwen_thinking_mode(
+            payload, target_url, model, thinking_mode
+        )
         _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
         _apply_deepseek_v4_reasoning_defaults(
             payload, target_url, model, thinking_mode
         )
         if provider == "mistral" and _supports_thinking(model):
             payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
+            cached_effort_none = False
         _apply_explicit_nonstream_reasoning_effort(payload, reasoning_effort)
+        if str(reasoning_effort or "").strip().lower() not in {"", "default"}:
+            cached_effort_none = False
     try:
         note_model_activity(target_url, model)
         r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
@@ -3296,13 +3321,21 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         r.status_code in (400, 500)
         and provider not in ("anthropic", "ollama")
         and is_local_endpoint(target_url)
-        and _local_thinking_effort_conflict(r.text, payload, model, target_url)
     ):
-        payload["reasoning_effort"] = "none"
-        try:
-            r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
-        except Exception as e:
-            raise HTTPException(502, f"POST {target_url} failed: {e}")
+        if _local_thinking_effort_conflict(r.text, payload, model, target_url):
+            payload["reasoning_effort"] = "none"
+            try:
+                r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
+            except Exception as e:
+                raise HTTPException(502, f"POST {target_url} failed: {e}")
+        elif _local_rejected_cached_effort_none(
+            r.text, payload, model, target_url, injected_from_cache=cached_effort_none
+        ):
+            payload.pop("reasoning_effort", None)
+            try:
+                r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
+            except Exception as e:
+                raise HTTPException(502, f"POST {target_url} failed: {e}")
     if not r.is_success:
         raise HTTPException(502, f"Upstream {target_url} -> {r.status_code}: {r.text}")
     data = r.json()
@@ -3688,6 +3721,8 @@ async def llm_call_async(
         _set_cached_response(cache_key, response, actual_model=actual_model)
         return (response, actual_model) if return_model_metadata else response
 
+    cached_effort_none = False
+    explicit_reasoning_effort = False
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
@@ -3727,12 +3762,19 @@ async def llm_call_async(
         _apply_local_cache_affinity(payload, url, session_id)
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
-        _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
+        cached_effort_none = _apply_local_qwen_thinking_mode(
+            payload, target_url, model, thinking_mode
+        )
         _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
         _apply_deepseek_v4_reasoning_defaults(
             payload, target_url, model, thinking_mode
         )
         _apply_explicit_nonstream_reasoning_effort(payload, reasoning_effort)
+        explicit_reasoning_effort = (
+            str(reasoning_effort or "").strip().lower() not in {"", "default"}
+        )
+        if explicit_reasoning_effort:
+            cached_effort_none = False
 
     if _is_host_dead(target_url):
         raise HTTPException(503, f"Upstream {_host_key(target_url)} marked unreachable (cooldown active)")
@@ -3775,8 +3817,27 @@ async def llm_call_async(
                     )
                     continue
                 if (
-                    r.status_code == 400
+                    r.status_code in (400, 500)
                     and not reasoning_recovery_attempted
+                    and is_local_endpoint(target_url)
+                    and _local_rejected_cached_effort_none(
+                        r.text, payload, model, target_url, injected_from_cache=cached_effort_none
+                    )
+                ):
+                    reasoning_recovery_attempted = True
+                    payload.pop("reasoning_effort", None)
+                    attempt -= 1
+                    logger.warning(
+                        "[reasoning-recovery] local server rejected cached reasoning_effort=none "
+                        "for model=%s; evicting cache and retrying without reasoning_effort",
+                        model,
+                    )
+                    continue
+                if (
+                    r.status_code == 400
+                    and attempt < max_retries
+                    and not reasoning_recovery_attempted
+                    and not (is_local_endpoint(target_url) and explicit_reasoning_effort)
                     and "reasoning_effort" in (r.text or "").lower()
                 ):
                     reasoning_recovery_attempted = True
@@ -4562,6 +4623,8 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                 attempt = {} if retry is not None or reasoning_retry else None
                 if attempt is not None:
                     strict_options["_precontent_attempt"] = attempt
+                else:
+                    strict_options.pop("_precontent_attempt", None)
                 delay = None
                 emitted = False
                 async with aclosing(_stream_llm_inner(
@@ -4607,7 +4670,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
 
 
 def _openai_stream_payload(url, target_url, provider, model, messages, temperature, max_tokens,
-                           tools, session_id, tool_choice_none, thinking_mode):
+                           tools, session_id, tool_choice_none, thinking_mode, _meta=None):
     payload = {
         "model": model,
         "messages": messages,
@@ -4635,7 +4698,11 @@ def _openai_stream_payload(url, target_url, provider, model, messages, temperatu
     _apply_local_cache_affinity(payload, url, session_id)
     model_customization.apply_sampling(payload, url, model)
     _apply_local_generation_stability(payload, target_url, model)
-    _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
+    cached_effort_none = _apply_local_qwen_thinking_mode(
+        payload, target_url, model, thinking_mode
+    )
+    if _meta is not None:
+        _meta["local_cached_effort_none"] = cached_effort_none
     _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
     _apply_deepseek_v4_reasoning_defaults(
         payload, target_url, model, thinking_mode
@@ -4686,6 +4753,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
       - event: error                       — errors
       - data: [DONE]                       — end of stream
     """
+    _stream_payload_meta = {}
     if _d13_submission is not None:
         _completion = StreamCompletion.STRICT
         provider = "openai"
@@ -4749,6 +4817,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             payload = _openai_stream_payload(
                 url, target_url, provider, model, messages_copy, temperature, max_tokens,
                 tools, session_id, tool_choice_none, thinking_mode,
+                _meta=_stream_payload_meta,
             )
             h = _provider_headers(provider, headers)
             if provider == "copilot":
@@ -5252,7 +5321,18 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 elif (r.status_code in (400, 500) and _d13_submission is None
                         and _precontent_attempt is not None
                         and is_local_endpoint(target_url)
-                        and _local_thinking_effort_conflict(raw, payload, model, target_url)):
+                        and (
+                            _local_thinking_effort_conflict(raw, payload, model, target_url)
+                            or _local_rejected_cached_effort_none(
+                                raw,
+                                payload,
+                                model,
+                                target_url,
+                                injected_from_cache=bool(
+                                    _stream_payload_meta.get("local_cached_effort_none")
+                                ),
+                            )
+                        )):
                     _precontent_attempt["local_thinking_conflict"] = True
                 friendly = _format_upstream_error(r.status_code, raw, target_url)
                 _note_precontent_http_failure(_precontent_attempt, r)
