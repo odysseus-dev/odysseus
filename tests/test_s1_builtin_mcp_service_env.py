@@ -18,6 +18,7 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
         "DATABASE_URL": "sqlite:///isolated-test.db",
         "ODYSSEUS_MCP_MEMORY_OWNER": "memory-test-owner",
         "ODYSSEUS_MCP_EMAIL_OWNER": "email-test-owner",
+        "ODYSSEUS_EMAIL_FIXTURE": "1",
         "IMAP_PASSWORD": "mail-test-sentinel",
         "SMTP_PASSWORD": "smtp-test-sentinel",
         "OPENAI_API_KEY": "unrelated-test-sentinel",
@@ -62,7 +63,8 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
         for key in ("CHROMADB_HOST", "CHROMADB_PORT", "EMBEDDING_URL", "EMBEDDING_API_KEY"):
             assert launches[server_id].get(key) == values[key], (server_id, key)
     assert launches["memory"].get("ODYSSEUS_MCP_MEMORY_OWNER") == values["ODYSSEUS_MCP_MEMORY_OWNER"]
-    for key in ("DATABASE_URL", "ODYSSEUS_MCP_EMAIL_OWNER", "IMAP_PASSWORD", "SMTP_PASSWORD"):
+    for key in ("DATABASE_URL", "ODYSSEUS_MCP_EMAIL_OWNER", "ODYSSEUS_EMAIL_FIXTURE",
+                "IMAP_PASSWORD", "SMTP_PASSWORD"):
         assert launches["email"].get(key) == values[key], key
     assert launches["image_gen"].get("DATABASE_URL") == values["DATABASE_URL"]
     for server_id, env in launches.items():
@@ -76,6 +78,7 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
             assert "ODYSSEUS_MCP_MEMORY_OWNER" not in env
         if server_id != "email":
             assert "ODYSSEUS_MCP_EMAIL_OWNER" not in env
+            assert "ODYSSEUS_EMAIL_FIXTURE" not in env
         for key in ("HTTP_PROXY", "https_proxy", "NO_PROXY"):
             if server_id in ("rag", "memory"):
                 assert env.get(key) == values[key]
