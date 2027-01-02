@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import jsonschema
 
 from src.context_compactor import (
+    REFUSED_IMAGE_STATUSES,
     is_refused_image,
     prune_multimodal_images,
     trim_for_context,
@@ -6845,7 +6846,7 @@ async def preview_model_response(
             ) as response:
                 status = getattr(response, 'status_code', 200)
                 fewer = recovery.get('refused_images', 0) + 1
-                if status >= 400 and fewer < len(versions) and recovery.get('attempts', 0) < 2:
+                if status in REFUSED_IMAGE_STATUSES and fewer < len(versions) and recovery.get('attempts', 0) < 2:
                     await response.aread()
                     if is_refused_image(status, response.text):
                         logging.getLogger(__name__).warning(
@@ -6865,8 +6866,9 @@ async def preview_model_response(
                         response.text, request['max_tokens'], request['messages'], request.get('tools'))
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
+                        recovery['context_attempts'] = recovery.get('context_attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
-                        recovery['scale'] = 1 if recovery['attempts'] == 1 else 0.7
+                        recovery['scale'] = 1 if recovery['context_attempts'] == 1 else 0.7
                         # A known input window lets us trim evidence instead of
                         # starving synthesis to a single token. Only output-only
                         # rejections without a window need the reduced allowance.
@@ -7784,11 +7786,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'elapsed_seconds': round(artifact_research_elapsed, 3),
                         'completion_reserve_seconds': artifact_completion_reserve_seconds,
                     })
-                request_messages = provider_request_messages(
-                    prune_multimodal_images(
+                request_messages = [
+                    dict(message)
+                    for message in prune_multimodal_images(
                         keep_recent_image_turns(history, keep=2), max_images=3
                     )
-                )
+                ]
                 if withheld_email_writers and any(
                         canonical(str(e.get('tool') or '')) in _EMAIL_LOOKUP_TOOL_NAMES for e in executions):
                     # "Reply to Anna" names no email; looking in the mailbox shows that it is about one.

@@ -188,3 +188,60 @@ def test_only_the_images_of_the_user_are_left_out():
         assert without_refused_images([user("Draw it."), {**user("Done.", GOOD), "role": role}, user("hi")]) == []
     assert without_refused_images([]) == []
     assert without_refused_images([user("hi"), user("What is this?", GOOD)]) == []
+
+
+def test_image_refusal_handles_model_tags_field_paths_and_large_unmarshal_errors():
+    from src.context_compactor import is_refused_image
+
+    assert not is_refused_image(400, "llama3.2:vision requires --jinja")
+    assert not is_refused_image(400, "model.vision rejected temperature")
+    assert is_refused_image(400, "Invalid messages[1].content[1].image_url.url: expected valid URL")
+    assert not is_refused_image(400, "unmarshal array into " * 5000)
+
+
+@every_mode
+async def test_background_result_context_does_not_mark_answered_image_unanswered(server, ask):
+    bg = user(
+        "Completed background research",
+        metadata={"trusted": False, "source": "completed background research", "tool_gate_untrusted": True},
+    )
+    messages = [user("And this?", GOOD), bg, answer("A cat."), user("What is this?", BAD), user("hi")]
+    assert await ask(server, messages)
+    assert [images(sent) for sent in server["seen"]] == [["GOOD", "BAD"], ["GOOD"]]
+    assert UNSEEN not in server["seen"][-1][:3]
+
+
+async def test_compact_preview_keeps_metadata_for_newest_detection_and_strips_on_wire(server):
+    source_ctx = user(
+        "Previous turn source references",
+        metadata={"trusted": False, "source": "previous turn source references", "tool_gate_untrusted": True},
+    )
+    messages = [user("hi"), user("What is this?", BAD), source_ctx]
+    assert not await compact(server, messages)
+    assert len(server["seen"]) == 1
+    assert all("metadata" not in msg for msg in server["seen"][0])
+
+
+async def test_compact_preview_context_scale_stays_1_on_first_context_recovery_after_image_retry():
+    calls = []
+
+    def http(request):
+        calls.append(json.loads(request.content)["messages"])
+        if len(calls) == 1:
+            return httpx.Response(400, json={"error": {"message": "Failed to load image or audio file"}})
+        if len(calls) == 2:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "request (9000 tokens) exceeds the available context size (4096 tokens)"}},
+            )
+        return httpx.Response(200)
+
+    turn = {}
+    messages = [user("What is this?", BAD), user("hi")]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(http)) as client:
+        async with preview_model_response(client, URL, {}, {"messages": messages, "max_tokens": 99}, turn):
+            pass
+    assert turn["attempts"] == 2
+    assert turn["refused_images"] == 1
+    assert turn["context_attempts"] == 1
+    assert turn["scale"] == 1

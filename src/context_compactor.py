@@ -110,10 +110,14 @@ def prune_multimodal_images(
     return pruned
 
 
-# The word on its own, not inside "provision" or in a model's name such as qwen-vision.
+REFUSED_IMAGE_STATUSES = frozenset({400, 404, 413, 415, 422, 500})
+# The word on its own, not inside "provision" or in a model's name such as qwen-vision or llama3.2:vision.
 _IMAGE_REFUSAL = re.compile(
-    r"(?<![\w/-])(?:image/\w|(?:images?|image_url|vision|multi-?modal)(?![\w/-]|[.:]\w))"
-    r"|content must be a string|unmarshal array into .* of type string", re.I)  # text only: Groq, Ollama behind a proxy
+    r"(?<![\w/-])image/\w"
+    r"|(?<![\w/:.-])(?:images?|vision|multi-?modal)(?![\w/-]|[.:]\w)"
+    r"|(?<![\w/-])image_url(?![\w/-]|:\w)"
+    r"|content must be a string"
+    r"|unmarshal array into [^\n]{0,120} of type string", re.I)  # text only: Groq, Ollama behind a proxy
 _OTHER_REFUSAL = re.compile(r"unsupported parameter|reasoning_effort|not found|does not exist", re.I)
 # What a turn leaves behind when the server refused its request, alone or after a partial answer.
 _REFUSED_TURN = re.compile(r"(?:\A|\n\n)\[(?:Agent|Response) stopped: Model request failed")
@@ -121,10 +125,13 @@ _REFUSED_TURN = re.compile(r"(?:\A|\n\n)\[(?:Agent|Response) stopped: Model requ
 
 def is_refused_image(status: Optional[int], text: str) -> bool:
     """Most servers refuse an image with 400, OpenRouter with 404, llama.cpp with 500."""
+    if status not in REFUSED_IMAGE_STATUSES:
+        return False
+    sample = (text or "")[:4096]
     if status == 500:  # any crash has this status too
-        return "image input is not supported" in text.lower()
-    return (status in {400, 404, 413, 415, 422} and _IMAGE_REFUSAL.search(text) is not None
-            and _OTHER_REFUSAL.search(text) is None and parse_context_error(text) is None)
+        return "image input is not supported" in sample.lower()
+    return (_IMAGE_REFUSAL.search(sample) is not None
+            and _OTHER_REFUSAL.search(sample) is None and parse_context_error(sample) is None)
 
 
 def without_refused_images(messages: List[Dict]) -> List[List[Dict]]:
@@ -138,14 +145,24 @@ def without_refused_images(messages: List[Dict]) -> List[List[Dict]]:
     versions = [messages]
     for every in (False, True):
         kept = []
-        for message, reply in zip(messages[:newest], messages[1:newest + 1]):
+        for idx, message in enumerate(messages[:newest]):
             kept.append(message)
             content = message.get("content")
             if message.get("role") != "user" or not isinstance(content, list):
                 continue
             parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _MULTIMODAL_IMAGE_TYPES)]
-            no_answer = reply.get("role") == "user"  # agent mode leaves a note instead
-            failed = no_answer or _REFUSED_TURN.search(_content_as_text(reply.get("content")))
+            is_direct = _is_direct_user_message(message)
+            no_answer = False
+            failed = False
+            if is_direct:
+                reply = None
+                for candidate in messages[idx + 1:newest + 1]:
+                    if candidate.get("role") == "user" and not _is_direct_user_message(candidate):
+                        continue
+                    reply = candidate
+                    break
+                no_answer = reply is None or _is_direct_user_message(reply)
+                failed = no_answer or bool(_REFUSED_TURN.search(_content_as_text(reply.get("content"))))
             if len(parts) == len(content) or not (every or failed):
                 continue
             parts.append({"type": "text", "text": "[You cannot see this image. The model server did not accept it.]"})
