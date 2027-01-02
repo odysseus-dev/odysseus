@@ -1750,7 +1750,12 @@ def setup_session_routes(
             }
         try:
             from src.model_context import get_context_length
-            ctx = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
+            sess_headers = getattr(session, "headers", None)
+            ctx = (
+                await asyncio.to_thread(get_context_length, session.endpoint_url, session.model, sess_headers)
+                if sess_headers
+                else await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
+            )
             return {
                 "context_length": ctx,
                 "model": session.model,

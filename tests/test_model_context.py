@@ -335,3 +335,503 @@ class TestGetContextLength:
 
         endpoint = "http://100.117.136.97:34521/v1/chat/completions"
         assert model_context.get_context_length(endpoint, "unknown-proxy-model") == model_context.DEFAULT_CONTEXT
+
+
+class TestKeyedAutoEndpointClassification:
+    @pytest.mark.parametrize("base_url", [
+        "http://localhost:1234/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://[::1]:1234/v1",
+        "http://[fd00::1]:1234/v1",
+        "http://host.docker.internal:1234/v1",
+        "http://10.0.0.5:1234/v1",
+        "http://172.16.4.10:1234/v1",
+        "http://192.168.1.42:1234/v1",
+        "http://100.64.0.1:1234/v1",
+        "http://100.127.255.254:1234/v1",
+        "http://100.100.50.2:1234/openai/v1",
+    ])
+    def test_keyed_auto_local_private_ula_tailscale_probes_local_without_mutating_is_local(
+        self, monkeypatch, base_url
+    ):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url=base_url,
+                endpoint_kind="auto",
+                api_key="sk-local-synthetic",
+                is_enabled=True,
+            )
+        ])
+        chat_url = f"{base_url}/chat/completions"
+        assert model_context.should_probe_local_context(chat_url) is True
+        # Non-probe classification keeps legacy proxy semantics for keyed /v1
+        # gateways so LiteLLM-style LAN/Tailscale proxies stay out of local
+        # request-body hints and the local model gate.
+        assert model_context._configured_endpoint_kind(chat_url) == "proxy"
+        assert is_local_endpoint(chat_url) is False
+
+    def test_unkeyed_ipv6_ula_is_local_and_probed(self, monkeypatch):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://[fd00::1]:1234/v1",
+                endpoint_kind="auto",
+                api_key=None,
+                is_enabled=True,
+            )
+        ])
+        chat_url = "http://[fd00::1]:1234/v1/chat/completions"
+        assert is_local_endpoint(chat_url) is True
+        assert model_context.should_probe_local_context(chat_url) is True
+
+    def test_keyed_lan_gateway_gets_no_local_cache_affinity_fields(self, monkeypatch):
+        from src import llm_core
+
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://192.168.1.50:4000/v1",
+                endpoint_kind="auto",
+                api_key="sk-lan-gateway",
+                is_enabled=True,
+            )
+        ])
+        payload = {}
+        llm_core._apply_local_cache_affinity(
+            payload, "http://192.168.1.50:4000/v1/chat/completions", "sess-123"
+        )
+        assert payload == {}
+
+    @pytest.mark.parametrize("base_url", [
+        "https://proxy.example.com/v1",
+        "http://100.63.255.255:8080/v1",
+        "http://100.128.0.1:8080/v1",
+        "https://gateway.example.com/openai/v1",
+    ])
+    def test_keyed_auto_public_and_outside_cgnat_infers_proxy(self, monkeypatch, base_url):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url=base_url,
+                endpoint_kind="auto",
+                api_key="sk-remote-synthetic",
+                is_enabled=True,
+            )
+        ])
+        chat_url = f"{base_url}/chat/completions"
+        assert model_context._configured_endpoint_kind(chat_url) == "proxy"
+        assert is_local_endpoint(chat_url) is False
+        assert model_context.should_probe_local_context(chat_url) is False
+
+    @pytest.mark.parametrize("base_url", [
+        "https://remote-ollama.example.com:11434/v1",
+        "https://ollama.example.com/v1",
+    ])
+    def test_keyed_auto_ollama_carveout_remains_auto(self, monkeypatch, base_url):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url=base_url,
+                endpoint_kind="auto",
+                api_key="sk-ollama-synthetic",
+                is_enabled=True,
+            )
+        ])
+        assert model_context._configured_endpoint_kind(f"{base_url}/chat/completions") == "auto"
+
+    def test_explicit_endpoint_kinds_remain_authoritative(self, monkeypatch):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://127.0.0.1:1234/v1",
+                endpoint_kind="api",
+                api_key="sk-local",
+                is_enabled=True,
+            ),
+            types.SimpleNamespace(
+                base_url="http://127.0.0.1:4000/v1",
+                endpoint_kind="proxy",
+                api_key="sk-proxy",
+                is_enabled=True,
+            ),
+            types.SimpleNamespace(
+                base_url="https://tunnel.example.com/v1",
+                endpoint_kind="local",
+                api_key="sk-tunnel",
+                is_enabled=True,
+            ),
+        ])
+        assert is_local_endpoint("http://127.0.0.1:1234/v1/chat/completions") is False
+        assert model_context.should_probe_local_context("http://127.0.0.1:1234/v1/chat/completions") is False
+        assert is_local_endpoint("http://127.0.0.1:4000/v1/chat/completions") is False
+        assert model_context.should_probe_local_context("http://127.0.0.1:4000/v1/chat/completions") is False
+        assert is_local_endpoint("https://tunnel.example.com/v1/chat/completions") is True
+        assert model_context.should_probe_local_context("https://tunnel.example.com/v1/chat/completions") is True
+
+
+class TestServingBase:
+    @pytest.mark.parametrize(("url", "expected"), [
+        ("http://127.0.0.1:1234", "http://127.0.0.1:1234"),
+        ("http://127.0.0.1:1234/", "http://127.0.0.1:1234"),
+        ("http://127.0.0.1:1234/v1", "http://127.0.0.1:1234"),
+        ("http://127.0.0.1:1234/v1/chat/completions", "http://127.0.0.1:1234"),
+        ("http://[::1]:1234/v1/chat/completions", "http://[::1]:1234"),
+        ("http://[::1]:1234", "http://[::1]:1234"),
+        ("http://[fd00::1]:1234/v1/chat/completions", "http://[fd00::1]:1234"),
+        ("http://127.0.0.1:8080/lmstudio/v1/chat/completions", "http://127.0.0.1:8080/lmstudio"),
+        ("http://127.0.0.1:8080/v1-proxy/v1/chat/completions", "http://127.0.0.1:8080/v1-proxy"),
+        ("http://127.0.0.1:8080/v1-proxy", "http://127.0.0.1:8080/v1-proxy"),
+    ])
+    def test_serving_base_preserves_host_ipv6_and_proxy_prefix(self, url, expected):
+        assert model_context._serving_base(url) == expected
+
+
+class TestLmStudioContextProbing:
+    def setup_method(self):
+        model_context._context_cache.clear()
+        model_context._recent_context_cache.clear()
+        model_context._catalog_ctx_cache.clear()
+
+    def _install_local_routes(self, monkeypatch, routes):
+        from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+        route_safe_requests_to_patched_httpx(monkeypatch)
+        calls = []
+
+        def fake_get(url, *args, **kwargs):
+            calls.append((url, dict(kwargs)))
+            for suffix, handler in routes.items():
+                if url.endswith(suffix):
+                    if isinstance(handler, Exception):
+                        raise handler
+                    return handler(kwargs) if callable(handler) else handler
+            return _FakeResp({}, ok=False)
+
+        monkeypatch.setattr(model_context.httpx, "get", fake_get)
+        return calls
+
+    @pytest.mark.parametrize("loaded_ctx", [32768, 262144])
+    def test_v1_loaded_context_beats_known_table_in_both_directions(self, monkeypatch, caplog, loaded_ctx):
+        import logging
+
+        caplog.set_level(logging.INFO)
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://100.64.10.5:1234/v1",
+                endpoint_kind="auto",
+                api_key="sk-local-lmstudio",
+                is_enabled=True,
+            )
+        ])
+        calls = self._install_local_routes(monkeypatch, {
+            "/api/v1/models": _FakeResp({
+                "models": [
+                    {
+                        "type": "llm",
+                        "key": "qwen/qwen3-35b-a3b",
+                        "max_context_length": 262144,
+                        "loaded_instances": [
+                            {"id": "qwen/qwen3-35b-a3b", "config": {"context_length": loaded_ctx}},
+                        ],
+                    }
+                ]
+            }),
+        })
+        endpoint = "http://100.64.10.5:1234/v1/chat/completions"
+        ctx, known = model_context.get_context_length_known(endpoint, "qwen3-35b-a3b")
+        assert (ctx, known) == (loaded_ctx, True)
+        assert f"LM Studio /api/v1/models reports loaded_context_length={loaded_ctx} for qwen3-35b-a3b" in caplog.text
+        assert not any(url.endswith("/api/v0/models") for url, _ in calls)
+
+    def test_v1_unloaded_model_skips_v0_and_does_not_use_max_context(self, monkeypatch):
+        calls = self._install_local_routes(monkeypatch, {
+            "/api/v1/models": _FakeResp({
+                "models": [
+                    {
+                        "key": "mystery-local-model",
+                        "max_context_length": 262144,
+                        "loaded_instances": [],
+                    }
+                ]
+            }),
+            "/api/v0/models": _FakeResp({
+                "data": [{"id": "mystery-local-model", "state": "loaded", "loaded_context_length": 65536}]
+            }),
+            "/v1/models": _FakeResp({"data": [{"id": "mystery-local-model"}]}),
+        })
+        ctx, known = model_context.get_context_length_known("http://127.0.0.1:1234/v1/chat/completions", "mystery-local-model")
+        assert (ctx, known) == (model_context.DEFAULT_CONTEXT, False)
+        assert not any(url.endswith("/api/v0/models") for url, _ in calls)
+
+    def test_v1_unrelated_unloaded_entry_still_probes_v0(self, monkeypatch, caplog):
+        import logging
+
+        caplog.set_level(logging.INFO)
+        calls = self._install_local_routes(monkeypatch, {
+            "/api/v1/models": _FakeResp({
+                "models": [{"key": "other-model", "loaded_instances": []}]
+            }),
+            "/api/v0/models": _FakeResp({
+                "data": [
+                    {
+                        "id": "qwen3-35b-a3b",
+                        "state": "loaded",
+                        "loaded_context_length": 100000,
+                        "max_context_length": 131072,
+                    }
+                ]
+            }),
+        })
+        ctx, known = model_context.get_context_length_known("http://127.0.0.1:1234/v1/chat/completions", "qwen3-35b-a3b")
+        assert (ctx, known) == (100000, True)
+        assert any(url.endswith("/api/v0/models") for url, _ in calls)
+        assert "LM Studio /api/v0/models reports loaded_context_length=100000 for qwen3-35b-a3b" in caplog.text
+
+    def test_v0_fallback_when_v1_is_404_ignores_not_loaded_and_max_context(self, monkeypatch):
+        self._install_local_routes(monkeypatch, {
+            "/api/v0/models": _FakeResp({
+                "data": [
+                    {
+                        "id": "not-loaded-model",
+                        "state": "not-loaded",
+                        "max_context_length": 262144,
+                        "loaded_context_length": 65536,
+                    },
+                    {
+                        "id": "qwen3-35b-a3b",
+                        "state": "loaded",
+                        "max_context_length": 262144,
+                        "loaded_context_length": 49152,
+                    },
+                ]
+            }),
+        })
+        endpoint = "http://127.0.0.1:1234/v1/chat/completions"
+        assert model_context.get_context_length_known(endpoint, "qwen3-35b-a3b") == (49152, True)
+        assert model_context.get_context_length_known(endpoint, "not-loaded-model") == (model_context.DEFAULT_CONTEXT, False)
+
+    def test_llamacpp_slots_and_props_take_precedence_over_lmstudio(self, monkeypatch):
+        calls = self._install_local_routes(monkeypatch, {
+            "/slots": _FakeResp([{"n_ctx": 16384}]),
+            "/api/v1/models": _FakeResp({
+                "models": [{"key": "local-model", "loaded_instances": [{"config": {"context_length": 32768}}]}]
+            }),
+        })
+        assert model_context.get_context_length("http://127.0.0.1:8080/v1/chat/completions", "local-model") == 16384
+        assert [url.rsplit("/", 1)[-1] for url, _ in calls] == ["slots"]
+
+        model_context._recent_context_cache.clear()
+        calls_props = self._install_local_routes(monkeypatch, {
+            "/props": _FakeResp({"default_generation_settings": {"n_ctx": 12288}}),
+            "/api/v1/models": _FakeResp({
+                "models": [{"key": "local-model", "loaded_instances": [{"config": {"context_length": 32768}}]}]
+            }),
+        })
+        assert model_context.get_context_length("http://127.0.0.1:8080/v1/chat/completions", "local-model") == 12288
+        assert [url.rsplit("/", 1)[-1] for url, _ in calls_props] == ["slots", "props"]
+
+    def test_keyed_tailscale_lmstudio_is_not_permanently_cached_and_observes_reload(self, monkeypatch):
+        now = [100.0]
+        loaded = [32768]
+        monkeypatch.setattr(model_context.time, "monotonic", lambda: now[0])
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://100.64.20.9:1234/v1",
+                endpoint_kind="auto",
+                api_key="sk-tailscale",
+                is_enabled=True,
+            )
+        ])
+        self._install_local_routes(monkeypatch, {
+            "/api/v1/models": lambda _kw: _FakeResp({
+                "models": [
+                    {
+                        "key": "qwen3-35b-a3b",
+                        "loaded_instances": [{"id": "qwen3-35b-a3b", "config": {"context_length": loaded[0]}}],
+                    }
+                ]
+            }),
+        })
+        endpoint = "http://100.64.20.9:1234/v1/chat/completions"
+        assert model_context.get_context_length(endpoint, "qwen3-35b-a3b") == 32768
+        assert model_context._context_cache == {}
+        loaded[0] = 65536
+        now[0] += model_context._RECENT_CONTEXT_SECONDS + 1.0
+        assert model_context.get_context_length(endpoint, "qwen3-35b-a3b") == 65536
+
+    def test_keyed_ipv6_ula_lmstudio_probes_loaded_context(self, monkeypatch):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://[fd00::1]:1234/v1",
+                endpoint_kind="auto",
+                api_key="sk-ula",
+                is_enabled=True,
+            )
+        ])
+        self._install_local_routes(monkeypatch, {
+            "/api/v1/models": _FakeResp({
+                "models": [
+                    {
+                        "key": "qwen3-35b-a3b",
+                        "loaded_instances": [{"id": "qwen3-35b-a3b", "config": {"context_length": 24576}}],
+                    }
+                ]
+            }),
+        })
+        endpoint = "http://[fd00::1]:1234/v1/chat/completions"
+        assert model_context.get_context_length_known(endpoint, "qwen3-35b-a3b") == (24576, True)
+        assert model_context._context_cache == {}
+
+    def test_fast_fail_on_connect_error_skips_v0(self, monkeypatch):
+        import httpx
+
+        calls = self._install_local_routes(monkeypatch, {
+            "/api/v1/models": httpx.ConnectError("reset"),
+            "/api/v0/models": _FakeResp({"data": [{"id": "qwen3-35b-a3b", "loaded_context_length": 32768}]}),
+        })
+        ctx, known = model_context.get_context_length_known("http://127.0.0.1:1234/v1/chat/completions", "qwen3-35b-a3b")
+        assert (ctx, known) == (131072, True)
+        assert not any(url.endswith("/api/v0/models") for url, _ in calls)
+
+    def test_dropped_slots_and_props_timeout_fall_through_to_v1_models(self, monkeypatch):
+        import httpx
+
+        self._install_local_routes(monkeypatch, {
+            "/slots": httpx.RemoteProtocolError("Server disconnected without sending a response"),
+            "/v1/models": _FakeResp({"data": [{"id": "qwen3-35b-a3b", "context_length": 8192}]}),
+        })
+        assert model_context.get_context_length_known(
+            "http://127.0.0.1:1234/v1/chat/completions", "qwen3-35b-a3b"
+        ) == (8192, True)
+
+        model_context._recent_context_cache.clear()
+        calls = self._install_local_routes(monkeypatch, {
+            "/props": httpx.ReadTimeout("slow /props"),
+            "/v1/models": _FakeResp({"data": [{"id": "qwen3-35b-a3b", "context_length": 8192}]}),
+        })
+        assert model_context.get_context_length_known(
+            "http://127.0.0.1:1234/v1/chat/completions", "qwen3-35b-a3b"
+        ) == (8192, True)
+        assert any(url.endswith("/v1/models") for url, _ in calls)
+        assert not any(url.endswith("/api/v1/models") for url, _ in calls)
+
+    def test_same_origin_headers_and_no_redirects_for_authenticated_local_probe(self, monkeypatch):
+        calls = self._install_local_routes(monkeypatch, {
+            "/api/v1/models": _FakeResp({
+                "models": [
+                    {
+                        "key": "qwen3-35b-a3b",
+                        "loaded_instances": [{"id": "qwen3-35b-a3b", "config": {"context_length": 32768}}],
+                    }
+                ]
+            }),
+        })
+        headers = {"Authorization": "Bearer local-secret", "Content-Type": "application/json"}
+        ctx = model_context.get_context_length(
+            "http://127.0.0.1:1234/v1/chat/completions",
+            "qwen3-35b-a3b",
+            headers=headers,
+        )
+        assert ctx == 32768
+        v1_calls = [kw for url, kw in calls if url.endswith("/api/v1/models")]
+        assert len(v1_calls) == 1
+        assert v1_calls[0]["headers"] == {"Authorization": "Bearer local-secret"}
+        assert v1_calls[0]["follow_redirects"] is False
+        assert model_context._scoped_probe_headers(
+            "http://127.0.0.1:1234/v1/chat/completions",
+            "http://evil.example:1234/api/v1/models",
+            headers,
+        ) is None
+
+    @pytest.mark.asyncio
+    async def test_regular_production_callers_pass_auth_headers_to_401_lmstudio(self, monkeypatch):
+        from routes.chat_routes import _resolve_native_http_context_length
+        from src import context_compactor, llm_core
+        from src.agent_runtime.route_request import trim_route_request_messages
+
+        endpoint = "http://127.0.0.1:1234/v1/chat/completions"
+        model = "qwen3-35b-a3b"
+        auth = {"Authorization": "Bearer lm-key-3535", "Content-Type": "application/json"}
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://127.0.0.1:1234/v1",
+                endpoint_kind="auto",
+                api_key="lm-key-3535",
+                is_enabled=True,
+            )
+        ])
+
+        def authed_v1(kwargs):
+            hdrs = kwargs.get("headers") or {}
+            if hdrs.get("Authorization") != "Bearer lm-key-3535":
+                return _FakeResp({"error": "unauthorized"}, ok=False)
+            return _FakeResp({
+                "models": [
+                    {
+                        "key": "qwen/qwen3-35b-a3b",
+                        "max_context_length": 262144,
+                        "loaded_instances": [
+                            {"id": "qwen/qwen3-35b-a3b", "config": {"context_length": 32768}},
+                        ],
+                    }
+                ]
+            })
+
+        calls = self._install_local_routes(monkeypatch, {"/api/v1/models": authed_v1})
+
+        # 1. trim_route_request_messages (used by prepare_provider_request)
+        route_ctx: dict = {}
+        trim_route_request_messages(
+            endpoint,
+            model,
+            [{"role": "user", "content": "hello"}],
+            last_user="hello",
+            context_length=0,
+            max_tokens=1024,
+            client_runtime_context=None,
+            route_context_lengths=route_ctx,
+            get_setting=lambda _k, default=None: default,
+            estimate_tokens=lambda _m: 10,
+            message_text=lambda m: str(m.get("content") or ""),
+            headers=auth,
+        )
+        assert route_ctx[(endpoint, model)] == 32768
+
+        # 2. maybe_compact
+        model_context._recent_context_cache.clear()
+        sess = types.SimpleNamespace(
+            id="s1", history=[], preserve_raw_history=False,
+            endpoint_url=endpoint, model=model, headers=auth,
+        )
+        _, compact_ctx, _ = await context_compactor.maybe_compact(
+            sess, endpoint, model, [{"role": "user", "content": "hi"}], headers=auth, owner="tester"
+        )
+        assert compact_ctx == 32768
+
+        # 3. _resolve_native_http_context_length
+        model_context._recent_context_cache.clear()
+        assert _resolve_native_http_context_length(sess) == 32768
+
+        # 4. stream_llm_with_fallback warms cache with headers and shares it with factory
+        model_context._recent_context_cache.clear()
+        calls.clear()
+        factory_seen: dict = {}
+
+        def factory(_i, url, mdl, hdrs):
+            factory_seen["ctx"] = model_context.budget_context_for_model(url, mdl, headers=hdrs)
+            return {"messages": [{"role": "user", "content": "hi"}]}
+
+        async def fake_stream(url, mdl, msgs, **kw):
+            yield 'data: {"delta": "ok"}\n\n'
+            yield "data: [DONE]\n\n"
+
+        monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
+        chunks = [
+            chunk
+            async for chunk in llm_core.stream_llm_with_fallback(
+                [(endpoint, model, auth)],
+                [{"role": "user", "content": "hi"}],
+                candidate_request_factory=factory,
+            )
+        ]
+        assert chunks
+        assert factory_seen["ctx"] == 32768
+        # Warm-up populated the exact same header-fingerprinted cache key so
+        # neither factory nor output-budget fitting had to re-probe /api/v1/models.
+        v1_hits = [url for url, _ in calls if url.endswith("/api/v1/models")]
+        assert len(v1_hits) == 1

@@ -63,6 +63,8 @@ def test_model_context_queries_models_for_v1_base(monkeypatch):
     assert seen == [
         "http://127.0.0.1:8080/slots",
         "http://127.0.0.1:8080/props",
+        "http://127.0.0.1:8080/api/v1/models",
+        "http://127.0.0.1:8080/api/v0/models",
         "http://127.0.0.1:8080/v1/models",
     ]
 

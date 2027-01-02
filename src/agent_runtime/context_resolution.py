@@ -26,15 +26,18 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field, replace
 from enum import Enum
-import hashlib
-import json
 import logging
 import time
 from typing import Any, Mapping, Optional
-from urllib.parse import urlparse
 
 import httpx
 
+from src.model_context import (
+    _headers_fingerprint as _auth_fingerprint,
+    _origin,
+    _probe_headers_for_origins as _probe_headers,
+    _serving_base,
+)
 from src.tls_overrides import llm_verify
 
 logger = logging.getLogger(__name__)
@@ -48,9 +51,6 @@ PROBE_DEADLINE_SECONDS = 3.0
 # servers are always re-probed because they can restart with another window.
 PROBE_CACHE_TTL_SECONDS = 600.0
 PROBE_FAILURE_TTL_SECONDS = 60.0
-
-# Headers that describe the chat request body rather than the caller.
-_REQUEST_ONLY_HEADERS = frozenset({"content-type", "content-length", "accept", "accept-encoding"})
 
 
 class ContextEvidence(str, Enum):
@@ -237,19 +237,6 @@ def clear_probe_cache() -> None:
     _probe_cache.clear()
 
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-
-def _origin(url: str) -> tuple[str, str, Optional[int]]:
-    parsed = urlparse(url or "")
-    scheme = parsed.scheme.lower()
-    try:
-        port = parsed.port
-    except ValueError:
-        return ("", "", None)
-    return (scheme, (parsed.hostname or "").lower(), port or _DEFAULT_PORTS.get(scheme))
-
-
 def _http_client(timeout: float):
     # Credentials must never follow a redirect to another location.
     return httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=llm_verify())
@@ -267,51 +254,32 @@ def _provider_urls(endpoint_url: str) -> tuple[Optional[str], str]:
     return build_models_url(endpoint_url), resolve_url(endpoint_url)
 
 
-def _probe_headers(trusted_origins, target_url: str, headers: Optional[Mapping[str, Any]]) -> dict:
-    """Forward the turn's provider credentials only to the provider's origin."""
-    origin = _origin(target_url)
-    if not headers or not origin[1] or origin not in trusted_origins:
-        return {}
-    return {
-        str(name): str(value) for name, value in headers.items()
-        if value is not None and str(name).lower() not in _REQUEST_ONLY_HEADERS
-    }
-
-
-def _auth_fingerprint(headers: Optional[Mapping[str, Any]]) -> str:
-    if not headers:
-        return ""
-    material = json.dumps(
-        sorted((str(k).lower(), str(v)) for k, v in headers.items()
-               if v is not None and str(k).lower() not in _REQUEST_ONLY_HEADERS),
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
-
-
-def _serving_base(endpoint_url: str) -> str:
-    # Same derivation the regular runtime uses for llama.cpp server routes.
-    return endpoint_url.split("/v1")[0] if "/v1" in endpoint_url else endpoint_url.rsplit("/", 1)[0]
-
-
-async def _get_json(client, url, headers, errors, label):
+async def _get_json_status(client, url, headers, errors, label) -> tuple[Any, str]:
     try:
         response = await client.get(url, headers=headers)
     except httpx.TimeoutException:
         errors.append(f"{label}:timeout")
-        return None
+        return None, "timeout"
+    except httpx.ConnectError:
+        errors.append(f"{label}:transport_error")
+        return None, "connect_error"
     except httpx.TransportError:
         errors.append(f"{label}:transport_error")
-        return None
+        return None, "transport_error"
     status = getattr(response, "status_code", 0)
     if not (200 <= int(status or 0) < 300):
         errors.append(f"{label}:http_{status}")
-        return None
+        return None, "http_error"
     try:
-        return response.json()
+        return response.json(), "ok"
     except Exception:
         errors.append(f"{label}:invalid_payload")
-        return None
+        return None, "invalid_payload"
+
+
+async def _get_json(client, url, headers, errors, label):
+    payload, _ = await _get_json_status(client, url, headers, errors, label)
+    return payload
 
 
 def _positive_int(value) -> int:
@@ -322,35 +290,75 @@ def _positive_int(value) -> int:
 
 async def _probe(endpoint_url, model, headers, is_local, observations, errors, timeout):
     from src.copilot import is_copilot_base
+    from src.model_capability_readers.lmstudio import (
+        extract_lmstudio_v0_loaded_context,
+        extract_lmstudio_v1_loaded_context,
+    )
     from src.model_context import _model_ctx_from_entry
 
     # Credentials go only to the configured provider's origin, or to the
     # form of that same endpoint the server-owned resolver produced.
     trusted = {_origin(endpoint_url)}
+    local_base = ""
+    first_probe_unreachable = False
+
     async with _http_client(timeout) as client:
         if is_local:
-            base = _serving_base(endpoint_url)
-            slots = await _get_json(
-                client, f"{base}/slots", _probe_headers(trusted, f"{base}/slots", headers),
-                errors, "slots",
-            )
-            n_ctx = _positive_int(slots[0].get("n_ctx")) if (
-                isinstance(slots, list) and slots and isinstance(slots[0], dict)
-            ) else 0
-            if not n_ctx:
-                props = await _get_json(
-                    client, f"{base}/props", _probe_headers(trusted, f"{base}/props", headers),
-                    errors, "props",
+            local_base = _serving_base(endpoint_url)
+            if local_base:
+                n_ctx = 0
+                source = ""
+                skip_lmstudio = False
+
+                slots_url = f"{local_base}/slots"
+                slots, slots_status = await _get_json_status(
+                    client, slots_url, _probe_headers(trusted, slots_url, headers),
+                    errors, "slots",
                 )
-                generation = props.get("default_generation_settings") if isinstance(props, dict) else None
-                n_ctx = _positive_int(generation.get("n_ctx")) if isinstance(generation, dict) else 0
-                source = "llamacpp_props"
-            else:
-                source = "llamacpp_slots"
-            if n_ctx:
-                observations.append(
-                    ContextObservation(ContextEvidence.RUNTIME_CONFIRMED, n_ctx, source)
-                )
+                first_probe_unreachable = slots_status in ("timeout", "connect_error")
+                n_ctx = _positive_int(slots[0].get("n_ctx")) if (
+                    isinstance(slots, list) and slots and isinstance(slots[0], dict)
+                ) else 0
+                if n_ctx:
+                    source = "llamacpp_slots"
+
+                if not n_ctx and not first_probe_unreachable:
+                    props_url = f"{local_base}/props"
+                    props, props_status = await _get_json_status(
+                        client, props_url, _probe_headers(trusted, props_url, headers),
+                        errors, "props",
+                    )
+                    skip_lmstudio = props_status in ("timeout", "connect_error")
+                    generation = props.get("default_generation_settings") if isinstance(props, dict) else None
+                    n_ctx = _positive_int(generation.get("n_ctx")) if isinstance(generation, dict) else 0
+                    if n_ctx:
+                        source = "llamacpp_props"
+
+                if not n_ctx and not first_probe_unreachable and not skip_lmstudio:
+                    v1_url = f"{local_base}/api/v1/models"
+                    v1_payload, v1_status = await _get_json_status(
+                        client, v1_url, _probe_headers(trusted, v1_url, headers),
+                        errors, "lmstudio_v1",
+                    )
+                    v1_ctx, confirmed_unloaded = extract_lmstudio_v1_loaded_context(v1_payload, model)
+                    if v1_ctx:
+                        n_ctx = v1_ctx
+                        source = "lmstudio_api_v1"
+                    elif not confirmed_unloaded and v1_status not in ("timeout", "connect_error"):
+                        v0_url = f"{local_base}/api/v0/models"
+                        v0_payload, _ = await _get_json_status(
+                            client, v0_url, _probe_headers(trusted, v0_url, headers),
+                            errors, "lmstudio_v0",
+                        )
+                        v0_ctx = extract_lmstudio_v0_loaded_context(v0_payload, model)
+                        if v0_ctx:
+                            n_ctx = v0_ctx
+                            source = "lmstudio_api_v0"
+
+                if n_ctx:
+                    observations.append(
+                        ContextObservation(ContextEvidence.RUNTIME_CONFIRMED, n_ctx, source)
+                    )
 
         # Copilot's catalog needs headers this layer does not own; an
         # unauthenticated probe only fails. Its models are table-covered.
@@ -362,6 +370,8 @@ async def _probe(endpoint_url, model, headers, is_local, observations, errors, t
         models_url, resolved_endpoint = await asyncio.to_thread(_provider_urls, endpoint_url)
         if not models_url:
             errors.append("models:unsupported_endpoint")
+            return
+        if first_probe_unreachable and local_base and _origin(models_url) == _origin(local_base):
             return
         trusted.add(_origin(resolved_endpoint))
         payload = await _get_json(
@@ -423,13 +433,13 @@ async def probe_provider_context(
 
 
 async def _is_local(endpoint_url: str) -> bool:
-    from src.model_context import is_local_endpoint
+    from src.model_context import should_probe_local_context
 
     try:
         # Reads configured endpoints from the local database on the calling
         # thread, as the regular runtime does. Moving it to worker threads
         # gives SQLite sessions per-thread connections the app never uses.
-        return bool(is_local_endpoint(endpoint_url))
+        return bool(should_probe_local_context(endpoint_url))
     except Exception:
         return False
 

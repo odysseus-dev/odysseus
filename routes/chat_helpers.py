@@ -1452,9 +1452,14 @@ async def build_chat_context(
     else:
         prepared_window = {}
     if defer_context_shaping:
+        sess_headers = getattr(sess, "headers", None)
         context_length = (
             prepared_window.get("context_length")
-            or await asyncio.to_thread(get_context_length, sess.endpoint_url, sess.model)
+            or (
+                await asyncio.to_thread(get_context_length, sess.endpoint_url, sess.model, sess_headers)
+                if sess_headers
+                else await asyncio.to_thread(get_context_length, sess.endpoint_url, sess.model)
+            )
         )
         was_compacted = False
     else:

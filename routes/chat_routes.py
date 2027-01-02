@@ -266,7 +266,11 @@ def _resolve_native_http_context_length(sess) -> int:
         except (TypeError, ValueError):
             pass
     try:
-        resolved = int(get_context_length(sess.endpoint_url, sess.model) or 0)
+        sess_headers = getattr(sess, "headers", None)
+        if sess_headers:
+            resolved = int(get_context_length(sess.endpoint_url, sess.model, sess_headers) or 0)
+        else:
+            resolved = int(get_context_length(sess.endpoint_url, sess.model) or 0)
         return resolved if resolved > 0 else DEFAULT_CONTEXT
     except Exception:
         return DEFAULT_CONTEXT

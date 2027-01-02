@@ -511,6 +511,192 @@ def test_lmstudio_unexpected_native_endpoint_error_yields_no_records():
     assert lmstudio.records_from_payload({"error": "Unexpected endpoint or method. (GET /api/v1/models)"}) == ()
 
 
+def test_lmstudio_v1_loaded_context_prefers_exact_instance_then_entry_min():
+    payload = {
+        "models": [
+            {
+                "type": "llm",
+                "key": "qwen/qwen3-35b-a3b",
+                "max_context_length": 262144,
+                "loaded_instances": [
+                    {"id": "qwen/qwen3-35b-a3b", "config": {"context_length": 32768}},
+                    {"id": "qwen/qwen3-35b-a3b:2", "context_length": 65536},
+                ],
+            },
+            {
+                "type": "llm",
+                "key": "google/gemma-4",
+                "max_context_length": 262144,
+                "loaded_instances": [
+                    {"config": {"context_length": 16384}},
+                    {"config": {"context_length": 8192}},
+                ],
+            },
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "qwen/qwen3-35b-a3b") == (32768, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "qwen/qwen3-35b-a3b:2") == (65536, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "QWEN/QWEN3-35B-A3B:2") == (65536, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "qwen3-35b-a3b") == (32768, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "google/gemma-4") == (8192, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "gemma-4") == (8192, False)
+
+
+def test_lmstudio_v1_loaded_context_scopes_confirmed_unloaded_and_never_uses_max():
+    payload = {
+        "models": [
+            {
+                "type": "llm",
+                "key": "qwen/qwen3-35b-a3b",
+                "max_context_length": 262144,
+                "loaded_instances": [],
+            },
+            {
+                "type": "llm",
+                "key": "qwen/qwen3-35b-a3b@q4_k_m",
+                "max_context_length": 262144,
+                "loaded_instances": [
+                    {"id": "qwen/qwen3-35b-a3b@q4_k_m", "config": {"context_length": 32768}},
+                ],
+            },
+        ]
+    }
+    # Exact match is unloaded: confirmed_unloaded=True, never falls back to max or @quant sibling.
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "qwen/qwen3-35b-a3b") == (None, True)
+    # Unlisted model is NOT confirmed unloaded by another model's empty loaded_instances.
+    assert lmstudio.extract_lmstudio_v1_loaded_context(payload, "llama-3.3-70b") == (None, False)
+
+
+def test_lmstudio_v1_loaded_context_quant_and_ambiguity_rules():
+    single = {
+        "models": [
+            {
+                "key": "qwen/qwen3-35b-a3b@q4_k_m",
+                "loaded_instances": [{"id": "qwen/qwen3-35b-a3b@q4_k_m", "config": {"context_length": 49152}}],
+            }
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v1_loaded_context(single, "qwen/qwen3-35b-a3b") == (49152, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(single, "qwen3-35b-a3b") == (49152, False)
+
+    ambiguous_orgs = {
+        "models": [
+            {"key": "org1/qwen3-35b-a3b", "loaded_instances": [{"config": {"context_length": 32768}}]},
+            {"key": "org2/qwen3-35b-a3b", "loaded_instances": [{"config": {"context_length": 65536}}]},
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v1_loaded_context(ambiguous_orgs, "qwen3-35b-a3b") == (None, False)
+
+    ambiguous_quants = {
+        "models": [
+            {"key": "qwen/qwen3@q4", "loaded_instances": [{"config": {"context_length": 32768}}]},
+            {"key": "qwen/qwen3@q8", "loaded_instances": []},
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v1_loaded_context(ambiguous_quants, "qwen3") == (None, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(ambiguous_quants, "qwen/qwen3@q4") == (32768, False)
+
+
+def test_lmstudio_matching_does_not_cross_explicit_quant_or_org_boundaries():
+    v1_quant = {
+        "models": [
+            {
+                "key": "qwen/m@q4",
+                "loaded_instances": [{"id": "qwen/m@q4", "config": {"context_length": 16384}}],
+            }
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v1_loaded_context(v1_quant, "qwen/m@q8") == (None, False)
+    assert lmstudio.extract_lmstudio_v1_loaded_context(v1_quant, "m@q8") == (None, False)
+
+    v1_org = {
+        "models": [
+            {
+                "key": "o2/m",
+                "loaded_instances": [{"id": "o2/m", "config": {"context_length": 16384}}],
+            }
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v1_loaded_context(v1_org, "o1/m") == (None, False)
+
+    v0_payload = {
+        "data": [
+            {"id": "o2/m@q4", "state": "loaded", "loaded_context_length": 16384},
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v0_loaded_context(v0_payload, "o2/m@q8") is None
+    assert lmstudio.extract_lmstudio_v0_loaded_context(v0_payload, "m@q8") is None
+    assert lmstudio.extract_lmstudio_v0_loaded_context(v0_payload, "o1/m") is None
+    assert lmstudio.extract_lmstudio_v0_loaded_context(v0_payload, "o1/m@q4") is None
+
+
+def test_lmstudio_v1_and_v0_reject_non_strict_positive_integers():
+    for bad in (True, False, 0, -4096, 32768.5, 32768.0, "32768", None):
+        v1 = {
+            "models": [
+                {
+                    "key": "m1",
+                    "max_context_length": 131072,
+                    "loaded_instances": [{"id": "m1", "config": {"context_length": bad}}],
+                }
+            ]
+        }
+        v0 = {
+            "data": [
+                {
+                    "id": "m1",
+                    "state": "loaded",
+                    "loaded_context_length": bad,
+                    "max_context_length": 131072,
+                }
+            ]
+        }
+        assert lmstudio.extract_lmstudio_v1_loaded_context(v1, "m1") == (None, False)
+        assert lmstudio.extract_lmstudio_v0_loaded_context(v0, "m1") is None
+
+
+def test_lmstudio_v0_loaded_context_matching_and_unloaded_handling():
+    payload = {
+        "data": [
+            {
+                "id": "qwen3-35b-a3b",
+                "type": "llm",
+                "state": "loaded",
+                "max_context_length": 131072,
+                "loaded_context_length": 100000,
+            },
+            {
+                "id": "unloaded-model",
+                "type": "llm",
+                "state": "not-loaded",
+                "max_context_length": 131072,
+                "loaded_context_length": 32768,
+            },
+            {
+                "id": "org/solo-model@q4_k_m",
+                "type": "llm",
+                "state": "loaded",
+                "loaded_context_length": 24576,
+            },
+            {
+                "id": "org1/dup@q4",
+                "state": "loaded",
+                "loaded_context_length": 8192,
+            },
+            {
+                "id": "org2/dup@q8",
+                "state": "loaded",
+                "loaded_context_length": 16384,
+            },
+        ]
+    }
+    assert lmstudio.extract_lmstudio_v0_loaded_context(payload, "qwen3-35b-a3b") == 100000
+    assert lmstudio.extract_lmstudio_v0_loaded_context(payload, "unloaded-model") is None
+    assert lmstudio.extract_lmstudio_v0_loaded_context(payload, "solo-model") == 24576
+    assert lmstudio.extract_lmstudio_v0_loaded_context(payload, "dup") is None
+    assert lmstudio.extract_lmstudio_v0_loaded_context(payload, "missing") is None
+
+
 def test_llamacpp_reader_merges_models_props_and_slots_payloads():
     models_payload = {
         "object": "list",

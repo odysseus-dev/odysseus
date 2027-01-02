@@ -433,13 +433,19 @@ class ChatHandler:
 
         endpoint_url = getattr(sess, "endpoint_url", "") or ""
         model = getattr(sess, "model", "") or ""
+        sess_headers = getattr(sess, "headers", None)
         if not endpoint_url and not model:
             return 0, False
 
         try:
-            ctx, known = await asyncio.to_thread(
-                get_context_length_known, endpoint_url, model
-            )
+            if sess_headers:
+                ctx, known = await asyncio.to_thread(
+                    get_context_length_known, endpoint_url, model, sess_headers
+                )
+            else:
+                ctx, known = await asyncio.to_thread(
+                    get_context_length_known, endpoint_url, model
+                )
             return (int(ctx), bool(known)) if ctx and known else (0, False)
         except Exception as e:
             logger.debug("Failed to resolve context window for YouTube sizing: %s", e)
