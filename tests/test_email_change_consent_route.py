@@ -209,6 +209,8 @@ STILL_ASKS = {
                                        [SEARCH, DELETE])],
     "a mailbox name inside another account": [("Delete the email from Weekly Deals about the new token in my work "
                                                "GitHub account", [SEARCH, DELETE])],
+    "an account the user keeps out": [("Delete the emails from Weekly Deals, but not in my Work account",
+                                       [SEARCH, DELETE])],
     "an account name that fits two mailboxes": [("Delete the emails from Weekly Deals in my example account",
                                                  [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],

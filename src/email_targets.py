@@ -82,6 +82,13 @@ _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 _ACCOUNT_IN_REQUEST = re.compile(r"\bin\s+(?:my|the)\s+((?:[\w&.@'-]+\s+){0,3}?)account\b", re.I)
 # "My old Work account" is still Work. "My work GitHub account" is an account at GitHub.
 _DESCRIBED_ACCOUNT = re.compile(r"(?:(?:old|new|main|own)\s+)+", re.I)
+# "But not in my Work account" and "except the ones in my Work account" keep that account out.
+_KEPT_OUT = re.compile(
+    r"(?:\b(?:not|nor|never|except(?:\s+for)?|excluding|outside(?:\s+of)?|without|besides|(?:other|rather)\s+than|apart\s+from"
+    r"|aside\s+from|instead\s+of|unless\s+(?:it\s+is|they\s+are|it['’]s|they['’]re))"
+    r"|\b(?:do\s+not|don['’]?t|never)\s+(?:delete|remove|trash|archive|move|touch|change|mark|junk))"
+    r"\s+(?:(?:any\s+of\s+|all\s+of\s+)?(?:the\s+|any\s+|my\s+)?(?:ones?|those|them|e-?mails?|mails?|messages|any|anything|everything)\s+)?$",
+    re.I)
 _ANY_ACCOUNT = re.compile(r"\be-?mail\b|\bmail\b", re.I)
 
 # An answer that accepts the question as it was asked and adds nothing to it.
@@ -281,17 +288,32 @@ def _describe(row):
         f' from {json.dumps(sender, ensure_ascii=False)}' if sender else '')
 
 
-def named_accounts(text):
-    """The accounts a request names as "in my ... account", each once."""
-    names = (' '.join(_ANY_ACCOUNT.sub(' ', name).split())
-             for name in _ACCOUNT_IN_REQUEST.findall(str(text or '').replace('\u2019', "'")))
-    return list({name.casefold(): name for name in names if name}.values())
+class Mailbox(str):
+    """A connected mailbox, written like the email server writes it."""
+    address = ''
+    id = ''
+    enabled = True
+
+
+def named_accounts(text, accounts):
+    """The accounts a request names as "in my ... account", as two lists of ``(name, mailboxes)``.
+
+    The second list holds the ones the user keeps out, as in "but not in my Work account".
+    "In my email account" names none, unless a mailbox is called that.
+    """
+    text = str(text or '').replace('\u2019', "'")
+    wanted, kept_out = {}, {}
+    for match in _ACCOUNT_IN_REQUEST.finditer(text):
+        name = ' '.join(match[1].split())
+        called = accounts_called(name, accounts)
+        if called or _without_mail(name):
+            found = kept_out if _KEPT_OUT.search(text[:match.start()]) else wanted
+            found.setdefault(frozenset(called) or _without_mail(name).casefold(), (name, called))
+    return list(wanted.values()), list(kept_out.values())
 
 
 def connected_accounts(owner):
-    """The mailboxes this user has connected, written like the email server writes them."""
-    from sqlalchemy import func
-
+    """The mailboxes of this user. One that is switched off is still the one its name stands for."""
     from core.database import EmailAccount, SessionLocal
     from src.owner_identity import auth_disabled, owner_key, record_owner_for
 
@@ -300,27 +322,51 @@ def connected_accounts(owner):
         return []
     try:
         with SessionLocal() as db:
-            found = db.query(EmailAccount.name, EmailAccount.imap_user, EmailAccount.from_address).filter(
-                EmailAccount.enabled.is_(True))
-            if key:
-                found = found.filter(func.lower(func.trim(EmailAccount.owner)) == key)
-            return [_label(f'{name or user} <{user or address or "?"}>') for name, user, address in found]
+            rows = db.query(EmailAccount.id, EmailAccount.owner, EmailAccount.name, EmailAccount.imap_user,
+                            EmailAccount.from_address, EmailAccount.enabled).all()
     except Exception:
         logger.warning('Could not read the connected email accounts', exc_info=True)
         return []
+    if key:
+        rows = [row for row in rows if owner_key(row.owner) == key]
+    elif any(owner_key(row.owner) for row in rows):
+        # Without sign-in the email server shows no mailbox once one of them belongs to a user.
+        return []
+    found = []
+    for row in sorted(rows, key=lambda row: not row.enabled):
+        mailbox = Mailbox(_label(f'{row.name or row.imap_user} <{row.imap_user or row.from_address or "?"}>'))
+        mailbox.address, mailbox.id, mailbox.enabled = row.from_address or '', row.id, bool(row.enabled)
+        found.append(mailbox)
+    return found
+
+
+def is_enabled(account):
+    return getattr(account, 'enabled', True)
+
+
+def _without_mail(name):
+    return ' '.join(_ANY_ACCOUNT.sub(' ', name).split())
 
 
 def accounts_called(name, accounts):
-    """The accounts a name can stand for: "Work", "me@work.example", "old Work"."""
-    wanted = _label(name).casefold()
+    """The accounts a name can stand for: "Work", "me@work.example", "old Work", "work email"."""
+    full = _label(name).casefold()
+    wanted = _without_mail(full)
     described = _DESCRIBED_ACCOUNT.match(wanted)
     plain = wanted[described.end():] if described else wanted
-    names = {account: {part.strip().casefold() for part in re.split(r'[<>]', account) if part.strip()}
-             for account in accounts}
-    inside = lambda short, long: re.search(rf'(?<!\w){re.escape(short)}(?!\w)', long)  # noqa: E731
-    return ([account for account in accounts if wanted == account.casefold() or wanted in names[account]]
-            or [account for account in accounts if inside(wanted, account.casefold())]
-            or [account for account in accounts if plain in names[account]])
+    names = {account: {part.strip().casefold() for part in (*re.split(r'[<>]', account), getattr(account, 'address', ''))
+                       if part.strip()} for account in accounts}
+    exact = lambda short: [  # noqa: E731
+        account for account in accounts if short == account.casefold() or short in names[account]]
+    inside = lambda short: [  # noqa: E731
+        account for account in accounts if short and any(
+            re.search(rf'(?<!\w){re.escape(short)}(?!\w)', long) for long in (account.casefold(), *names[account]))]
+    found = exact(full)
+    if not found and wanted:
+        # With "Work" and "Bob Work Mail", "my work mail account" can be either.
+        close = [*exact(wanted), *(inside(full) if full != wanted else ())]
+        found = list(dict.fromkeys(close)) or inside(wanted) or exact(plain)
+    return [account for account in found if is_enabled(account)] or found
 
 
 class EmailTargets:
@@ -330,7 +376,8 @@ class EmailTargets:
         self.accounts = list(accounts)
         self.places = {}
         self.emails = {}
-        self.account_ids = {}
+        self.account_ids = {account.id.casefold(): str(account) for account in self.accounts
+                            if is_enabled(account) and getattr(account, 'id', '')}
         self.observations = list(observations)
         for seen in self.observations:
             if not seen.ok:
@@ -365,10 +412,21 @@ class EmailTargets:
         partial = exact or [label for label in known if wanted in label.casefold()]
         return partial[0] if len(partial) == 1 else _label(selector)
 
-    def _known_accounts(self):
-        """Every mailbox of the user: connected, listed or shown with an email."""
+    def _named_by(self, user_text):
+        """Every mailbox of the user, the names in the request, and the mailboxes a change may reach."""
         shown = (place.account for places in self.places.values() for place in places if place.account)
-        return list({label.casefold(): label for label in (*self.accounts, *self.account_ids.values(), *shown)}.values())
+        known = {}
+        for label in (*self.accounts, *self.account_ids.values(), *shown):
+            known.setdefault(label.casefold(), label)
+        known = list(known.values())
+        wanted, kept_out = ([(name, called) for name, called in names if called]
+                            for names in named_accounts(user_text, known))
+        inside = {label.casefold() for _, called in wanted for label in called}
+        outside = {label.casefold() for _, called in kept_out for label in called} - inside
+        allowed = {label.casefold() for label in known if is_enabled(label)} - outside
+        said = ' and '.join(
+            [f'named the account "{name}"' for name, _ in wanted] + [f'kept out the account "{name}"' for name, _ in kept_out])
+        return known, said, (allowed & inside if wanted else allowed)
 
     def outside_named_account(self, args, user_text):
         """An error when the user named one of their mailboxes and the change is for another one.
@@ -376,28 +434,24 @@ class EmailTargets:
         "The sign-in in my Google account" may name no mailbox at all, so a name that fits none is no error.
         """
         account = str(args.get('account') or '').strip()
-        names = named_accounts(user_text)
-        if not account or not names:
-            return None
-        known = self._known_accounts()
-        called = {label.casefold() for name in names for label in accounts_called(name, known)}
-        if not called:
+        known, said, allowed = self._named_by(user_text)
+        if not account or not said:
             return None
         chosen = self._named_account(account)
-        if {label.casefold() for label in accounts_called(chosen, known) or [chosen]} <= called:
+        if {label.casefold() for label in accounts_called(chosen, known) or [chosen]} <= allowed:
             return None
-        named = ' or '.join(f'"{name}"' for name in names)
-        return (f'The user named the account {named}, and this change is for the account "{chosen}", {_UNCHANGED} '
-                'Use only emails from the account the user named. If it is not clear which one that is, ask the user.')
+        return (f'The user {said}, and this change is for the account "{chosen}", {_UNCHANGED} '
+                'Use only emails from the account the user means. If it is not clear which one that is, ask the user.')
 
     def missing_named_account(self, args, user_text):
-        """An error when the user named one of several mailboxes and the change names none."""
-        known = self._known_accounts()
-        names = [name for name in named_accounts(user_text) if accounts_called(name, known)]
-        if str(args.get('account') or '').strip() or not names or len(known) < 2:
+        """An error when the user named a mailbox and a change without an account could reach another one."""
+        known, said, allowed = self._named_by(user_text)
+        if str(args.get('account') or '').strip() or not said:
             return None
-        named = ' or '.join(f'"{name}"' for name in names)
-        return (f'The user named the account {named}, and this change names no account, {_UNCHANGED} '
+        enabled = {label.casefold() for label in known if is_enabled(label)}
+        if len(enabled) == 1 and enabled <= allowed:
+            return None
+        return (f'The user {said}, and this change names no account, {_UNCHANGED} '
                 'Pass the account the user means. If it is not clear which one that is, ask the user.')
 
     def bind(self, args, uids, user_text):
@@ -579,7 +633,7 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     tool = canonical_tool(name)
     if tool not in CHANGE_TOOLS or not isinstance(args, dict):
         return args, None
-    accounts = connected_accounts(owner) if named_accounts(user_text) else ()
+    accounts = connected_accounts(owner) if _ACCOUNT_IN_REQUEST.search(str(user_text or '')) else ()
     targets = EmailTargets(observations, reader, accounts)
     failures = _failed_moves(observations) if tool != 'reply_to_email' else []
     if failures and _after_failure(tool, args, failures, targets, user_text):

@@ -394,24 +394,126 @@ def test_a_connected_mailbox_counts_before_an_email_from_it_was_shown(monkeypatc
     assert "nothing changed" in change()
 
 
-def test_connected_mailboxes_are_the_enabled_ones_of_the_user(monkeypatch):
+@pytest.fixture
+def connect(monkeypatch):
+    """Save mailboxes as the settings do: name, then any other column."""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
     import core.database as database
-    from src.email_targets import connected_accounts
 
     engine = create_engine("sqlite://")
     database.EmailAccount.__table__.create(engine)
     sessions = sessionmaker(bind=engine)
     monkeypatch.setattr(database, "SessionLocal", sessions)
-    with sessions() as db:
-        db.add_all(database.EmailAccount(id=name, owner=owner, name=name, enabled=enabled, imap_user=f"{name}@x.example")
-                   for name, owner, enabled in (("Work", "Alice", True), ("Old", "alice", False), ("Home", "bob", True)))
-        db.commit()
-    assert connected_accounts("alice") == ["Work <Work@x.example>"]
+
+    def save(*found):
+        with sessions() as db:
+            db.add_all(database.EmailAccount(**{
+                "id": f"id-{name}", "name": name, "owner": "alice",
+                "imap_user": f"{name.replace(' ', '.')}@x.example".lower(), **fields}) for name, fields in found)
+            db.commit()
+    return save
+
+
+def change(said, account=None, **args):
+    """The error for a change of all unread emails, or of one the user gave the number of."""
+    args = args or {"action": "mark_read", "all_unread": True}
+    tool = "bulk_email" if "action" in args else "delete_email"
+    return preview.email_change_target(
+        f"mcp__email__{tool}", {**args, **({"account": account} if account else {})}, user_text=said, owner="alice",
+        reviewed=None)[1]
+
+
+def test_connected_mailboxes_are_the_ones_of_the_user(connect, monkeypatch):
+    from src.email_targets import connected_accounts
+
+    connect(("Work", {"owner": "Alice"}), ("Home", {"owner": "bob"}))
+    assert connected_accounts("alice") == ["Work <work@x.example>"]
     monkeypatch.setenv("AUTH_ENABLED", "true")
     assert connected_accounts(None) == []
+
+
+def test_without_sign_in_the_mailboxes_are_the_ones_the_email_server_shows(connect, monkeypatch):
+    from src.email_targets import connected_accounts
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    connect(("Work", {"owner": None}))
+    assert connected_accounts(None) == ["Work <work@x.example>"]
+    connect(("Home", {"owner": "bob", "enabled": False}))
+    assert connected_accounts(None) == []
+
+
+@pytest.mark.parametrize("name,right,wrong", [
+    ("Work Mail", "Work Mail", "Work"), ("work mail", "Work Mail", "Work"), ("Work", "Work", "Work Mail"),
+    ("work email", "Work", "Work Mail"), ("Mail", "Mail", "Work")])
+def test_mail_can_be_part_of_a_mailbox_name(connect, name, right, wrong):
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Work Mail", {}), ("Mail", {}))
+    said = f"Delete UID 5 in my {name} account"
+    assert change(said, right, uid="5") is None
+    assert "nothing changed" in change(said, wrong, uid="5")
+    assert requested_email_changes(f"Delete the emails from Bob in my {name} account", owner="alice")
+
+
+def test_my_email_account_names_no_mailbox(connect):
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Home", {}))
+    assert change("Delete UID 5 in my email account", "Home", uid="5") is None
+    assert requested_email_changes("Delete the emails from Bob in my email account", owner="alice")
+
+
+def test_a_mailbox_that_is_switched_off_keeps_its_name(connect):
+    """"My old Work account" is not Work while there is an Old Work."""
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Old Work", {"enabled": False}))
+    assert not requested_email_changes("Delete the emails from Bob in my old Work account", owner="alice")
+    assert requested_email_changes("Delete the emails from Bob in my Work account", owner="alice")
+    for account in ("Work", None):
+        assert "nothing changed" in change("Mark all unread emails in my old Work account as read", account)
+    assert change("Mark all unread emails in my Work account as read") is None
+
+
+@pytest.mark.parametrize("said,allowed", [
+    ("Delete UID 5 in my Work account, not in my Home account", {"Work"}),
+    ("Delete UID 5 in my Work account but not the ones in my Home account", {"Work"}),
+    ("Delete UID 5 in my Work account and don\u2019t touch anything in my Home account", {"Work"}),
+    ("Delete UID 5 except in my Work account", {"Home", "Club"}),
+    ("Delete UID 5, but not in my Work account", {"Home", "Club"}),
+    ("Delete UID 5 unless it's in my Work account", {"Home", "Club"}),
+    ("Delete UID 5 in my Work account and in my Home account", {"Work", "Home"}),
+    ("Delete UID 5 not only in my Work account but also in my Home account", {"Work", "Home"}),
+    ("Delete UID 5 that I have not read in my Work account", {"Work"}),
+])
+def test_an_account_the_user_keeps_out_is_not_changed(connect, said, allowed):
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Home", {}), ("Club", {}))
+    assert {name for name in ("Work", "Home", "Club") if change(said, name, uid="5") is None} == allowed
+    if allowed != {"Work"} or "Home" in said:
+        assert not requested_email_changes(said.replace("UID 5", "the emails from Bob"), owner="alice")
+
+
+def test_all_unread_needs_an_account_when_one_is_kept_out(connect):
+    """Also with one mailbox: the email server would take that one."""
+    said = "Mark all unread emails as read, but not in my Work account"
+    connect(("Work", {}))
+    assert "nothing changed" in change(said)
+    connect(("Home", {}))
+    assert "nothing changed" in change(said)
+    assert "nothing changed" in change(said, "Work")
+    assert change(said, "Home") is None
+
+
+@pytest.mark.parametrize("account", ["id-Work", "sales@x.example", "login@x.example", "Work"])
+def test_an_account_can_be_given_as_the_email_server_accepts_it(connect, account):
+    connect(("Work", {"imap_user": "login@x.example", "from_address": "sales@x.example"}), ("Home", {}))
+    for name in ("Work", "sales@x.example"):
+        assert change(f"Mark all unread emails in my {name} account as read", account) is None
+    assert "nothing changed" in change("Mark all unread emails in my Home account as read", account)
 
 
 @pytest.mark.parametrize("phrase", ["home Google", "home GitHub", "work Google", "my@work.example bank"])

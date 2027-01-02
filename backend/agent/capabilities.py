@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 import json
 import re
 
-from src.email_targets import accounts_called, connected_accounts, named_accounts
+from src.email_targets import connected_accounts, is_enabled, named_accounts
 from src.turn_contract import canonical_tool
 from src.tool_capabilities import (
     ToolEffect, capabilities_for_action,
@@ -331,6 +331,7 @@ _POINTER_TARGET = re.compile(
 # "The emails from Bob in my Work account" names where the mail is. "The email in my
 # GitHub account" may be a setting of that account, so one bare "email" is not enough.
 _IN_ACCOUNT = re.compile(r"\s+in\s+(?:my|the)\s+(?:[\w&.@'-]+\s+){0,3}?account" + _SHORT_TAIL + r"$", re.I)
+_ACCOUNT = re.compile(r"\baccount\b", re.I)
 _SEVERAL_MAILS = re.compile(r"\b(?:e-?mails|mails|newsletters|from|by|about|them|those|these)\b", re.I)
 _ADDRESS = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 # A capitalized word is a person, unless it is a mail folder: "send that email to Trash".
@@ -464,11 +465,11 @@ def requested_email_changes(text, history=(), owner=None):
     text = normalize_request_text(text).strip()
     if explicitly_read_only_request(text):
         return {}
-    accounts = named_accounts(text)
-    if len(accounts) > 1:
+    accounts, kept_out = named_accounts(text, connected_accounts(owner)) if _ACCOUNT.search(text) else ((), ())
+    if len(accounts) > 1 or kept_out:
         # A call does not say which part of the request it belongs to.
         return {}
-    if accounts and len(accounts_called(accounts[0], connected_accounts(owner))) != 1:
+    if accounts and [is_enabled(account) for account in accounts[0][1]] != [True]:
         # "In my main account" fits no mailbox, and "in my Gmail account" can fit two, so the user confirms it.
         return {}
     about_mail = _history_is_about_mail(text, history)
