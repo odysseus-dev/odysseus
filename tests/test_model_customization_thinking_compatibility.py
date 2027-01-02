@@ -177,7 +177,18 @@ def test_switching_model_clears_stale_thinking_mode(env):
 
 
 @pytest.mark.asyncio
-async def test_nonstreaming_chat_guards_unsupported_thinking_mode(monkeypatch):
+@pytest.mark.parametrize(
+    "model, expected_thinking_mode",
+    [
+        (UNSUPPORTED_MODEL, "off"),
+        # Progressive-thinking Ajax models have no user switch, but they decide
+        # when to reason themselves; the route must not force thinking off.
+        ("ajax_c375", None),
+    ],
+)
+async def test_nonstreaming_chat_guards_unsupported_thinking_mode(
+    monkeypatch, model, expected_thinking_mode
+):
     from routes import chat_routes
 
     captured = {}
@@ -198,7 +209,7 @@ async def test_nonstreaming_chat_guards_unsupported_thinking_mode(monkeypatch):
     session = SimpleNamespace(
         id="s-nonstream",
         name="New Chat",
-        model=UNSUPPORTED_MODEL,
+        model=model,
         endpoint_url=GROQ_CHAT,
         thinking_mode="on",  # Stale or unsupported value on session
         headers={},
@@ -243,4 +254,4 @@ async def test_nonstreaming_chat_guards_unsupported_thinking_mode(monkeypatch):
         json={"message": "hello", "session": "s-nonstream", "selected_endpoint_id": "groq"},
     )
     assert response.status_code == 200
-    assert captured["thinking_mode"] == "off"
+    assert captured["thinking_mode"] == expected_thinking_mode

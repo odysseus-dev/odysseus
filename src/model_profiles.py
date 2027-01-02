@@ -60,3 +60,16 @@ def supports_user_thinking_toggle(value: object) -> bool:
         "minimax", "m2-reap", "gemma", "stepfun", "step-3", "step3",
         "magistral", "mistral-small", "mistral-medium",
     ))
+
+
+def thinking_mode_for_model_without_toggle(value: object) -> str | None:
+    """Effective chat thinking mode for a model with no user-facing switch.
+
+    Progressive-thinking models (the Odysseus/Ajax family) decide when to
+    reason on their own; sending ``enable_thinking=false`` would silently
+    disable their native template default. Return ``None`` so no override is
+    sent. Other unsupported models keep the historical explicit ``off``.
+    """
+    if uses_odysseus_progressive_thinking(value):
+        return None
+    return "off"
