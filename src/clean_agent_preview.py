@@ -6808,7 +6808,7 @@ async def preview_model_response(
     """
     from src.generation_budget import (
         context_safety_margin, estimate_multimodal_image_tokens,
-        estimate_tool_schema_tokens, plan_context_recovery,
+        estimate_tool_schema_tokens, fit_output_token_budget, plan_context_recovery,
     )
     transport_attempts = 0
     while True:
@@ -6816,17 +6816,25 @@ async def preview_model_response(
         # resolved at turn preparation.
         limit = recovery.get('context_limit') or recovery.get('budget_limit')
         if limit:
+            margin = context_safety_margin(limit)
             message_context = max(1, limit
                 - estimate_tool_schema_tokens(request.get('tools'))
                 - estimate_multimodal_image_tokens(request['messages']))
+            # A long tool list can leave less than the full answer allowance. The
+            # conversation keeps most of that room, or the model never sees its tool results.
+            answer = min(request['max_tokens'], max(1024, (message_context - margin) // 3))
             request['messages'] = trim_for_context(
                 request['messages'], max(1, int(message_context * recovery.get('scale', 1))),
-                reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+                reserve_tokens=answer + margin)
         # Server-only provenance guides trimming, not the model's wire schema.
         provider_request = {
             **request,
             'messages': provider_wire_messages(request['messages']),
         }
+        if limit and answer < request['max_tokens']:
+            provider_request['max_tokens'] = max(answer, fit_output_token_budget(
+                request['max_tokens'], limit, request['messages'], request.get('tools')))
+        sent_max_tokens = provider_request['max_tokens']
         apply_sampling(provider_request, endpoint_url, request.get('model'))
         if omit_max_tokens:
             provider_request.pop('max_tokens', None)
@@ -6844,7 +6852,8 @@ async def preview_model_response(
                         response.text[:1000].replace('\n', ' '),
                     )
                     plan = plan_context_recovery(
-                        response.text, request['max_tokens'], request['messages'], request.get('tools'))
+                        response.text, sent_max_tokens, request['messages'], request.get('tools'),
+                        requested_max_tokens=request['max_tokens'])
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
