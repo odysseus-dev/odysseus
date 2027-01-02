@@ -47,6 +47,7 @@ from .providers import (
     _get_search_settings,
     _get_provider_key,
     _get_result_count,
+    _get_safesearch_level,
 )
 from .content import (
     fetch_webpage_content,
@@ -842,6 +843,11 @@ def _provider_friendly_query(query: str) -> str:
 # ----------------------------------------------------------------------
 # Unified search with caching and retry
 # ----------------------------------------------------------------------
+def _search_cache_key(provider_query: str, count: int, time_filter: Optional[str] = None) -> str:
+    """Build the cache key shared by the search write path and invalidation."""
+    return generate_cache_key(f"{provider_query}|{count}|{time_filter}|safesearch={_get_safesearch_level()}")
+
+
 def searxng_search_results(query: str, count: int = 10, time_filter: str = None) -> list[dict]:
     """Perform a web search using configured provider with caching and retry."""
     provider_query = _provider_friendly_query(query)
@@ -863,7 +869,7 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
             _record_query(provider_query, True, cache_hit=False)
             return direct_results[:count]
 
-    cache_key = generate_cache_key(f"{provider_query}|{count}|{time_filter}")
+    cache_key = _search_cache_key(provider_query, count, time_filter)
     cache_file = SEARCH_CACHE_DIR / f"{cache_key}.cache"
 
     # Check cache
@@ -990,10 +996,11 @@ def invalidate_search_cache(query: Optional[str] = None) -> None:
         search_cache_index.clear()
         logger.info("All search cache entries have been cleared.")
     else:
-        # Match the key the write path stores: searxng_search_results replaces
-        # the caller's default count with the configured _get_result_count()
-        # (default 5), so a hardcoded "|10|None" never matched a real entry.
-        cache_key = generate_cache_key(f"{query}|{_get_result_count()}|None")
+        # Match the key the write path stores: searxng_search_results normalizes
+        # the query and replaces the caller's default count with the configured
+        # _get_result_count() (default 5), so a hardcoded "|10|None" never
+        # matched a real entry.
+        cache_key = _search_cache_key(_provider_friendly_query(query), _get_result_count())
         cache_file = SEARCH_CACHE_DIR / f"{cache_key}.cache"
         if cache_file.exists():
             try:
