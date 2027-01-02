@@ -3295,7 +3295,10 @@ def setup_chat_routes(
         if chat_mode == "chat" and _tool_intent and _tool_intent.needs_tools:
             chat_mode = "agent"
             auto_escalated = True
-            if _workspace_agent_intent:
+            # The browser used to send terminal turns as Agent with its Bash
+            # setting intact, even when a different workspace hint also matched.
+            # Match the browser's ASCII word boundaries even in mixed scripts.
+            if _workspace_agent_intent and not re.search(r"\bterminal\b", message, re.I | re.ASCII):
                 allow_bash = "true"
             logger.info(
                 "chat→agent auto-escalation: category=%s reason=%s",

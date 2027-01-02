@@ -311,6 +311,32 @@ def _chat_stream_endpoint(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message, allow_bash, bash_disabled", [
+    ("Run uptime in the terminal.", "false", True),
+    ("Run uptime in the terminal.", "true", False),
+    ("Search for terminal 2 parking.", "false", True),
+    ("Run the tests in the terminal.", "false", True),
+    ("Check the disk space on this computer. 请用terminal执行。", "false", True),
+    # Ordinary workspace requests still follow the existing Chat promotion rule.
+    ("Check the disk space on this computer.", "false", False),
+    ("Show me the files on my laptop.", "false", False),
+])
+async def test_terminal_routing_preserves_workspace_tool_policy(monkeypatch, message, allow_bash, bash_disabled):
+    captured = {}
+    endpoint = _chat_stream_endpoint(monkeypatch, "chat", captured, capture_context=True)
+    request = _RouteRequest("chat")
+    request._form.update(message=message, allow_bash=allow_bash, allow_web_search="false", compare_mode="false")
+    monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *a, **kw: (message, "session-1"))
+    response = await endpoint(request)
+    async for _ in response.body_iterator:
+        pass
+    assert "agent" in captured
+    disabled = captured["tool_policy"].disabled_tools
+    assert ("bash" in disabled) == bash_disabled
+    assert {"web_search", "web_fetch"} <= disabled
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["chat", "agent"])
 async def test_chat_stream_route_keeps_selected_model_strict_with_legacy_data(monkeypatch, mode):
     captured = {}
