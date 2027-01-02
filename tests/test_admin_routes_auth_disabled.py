@@ -150,6 +150,30 @@ def test_settings_numeric_validation_and_clamping_when_auth_disabled(client, mon
     assert "unsupported_key_xyz" not in stored
 
 
+@pytest.mark.parametrize("value", [0, -1, 86401, 999999, True, 1.5, "1.5", "bad", None])
+def test_scheduled_timeout_rejects_invalid_admin_values(client, monkeypatch, value):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    c, stored = client
+    c.cookies.set("odysseus_session", "admin-token")
+    stored["task_agent_timeout_seconds"] = 1800
+    r = c.post("/api/auth/settings", json={"task_agent_timeout_seconds": value})
+    assert r.status_code == 400
+    assert "task_agent_timeout_seconds" in r.json()["detail"]
+    assert stored["task_agent_timeout_seconds"] == 1800
+
+
+@pytest.mark.parametrize(("value", "expected"), [(1, 1), ("1800", 1800), (86400, 86400)])
+def test_scheduled_timeout_persists_valid_admin_values(client, monkeypatch, value, expected):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    c, stored = client
+    c.cookies.set("odysseus_session", "admin-token")
+    r = c.post("/api/auth/settings", json={"task_agent_timeout_seconds": value})
+    assert r.status_code == 200
+    assert r.json()["task_agent_timeout_seconds"] == expected
+    assert stored["task_agent_timeout_seconds"] == expected
+    assert c.get("/api/auth/settings").json()["task_agent_timeout_seconds"] == expected
+
+
 def test_features_accessible_and_persisted_when_auth_disabled(client, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "false")
     c, stored = client
