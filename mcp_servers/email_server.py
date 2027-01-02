@@ -376,7 +376,7 @@ def _searched_account_label(account: str | None) -> str:
 
 _ACCOUNT_BOUND_CHANGES = frozenset({
     "archive_email", "delete_email", "mark_email_read", "manage_email_state", "bulk_email",
-    "unsubscribe_email", "reply_to_email",
+    "unsubscribe_email", "reply_to_email", "draft_email_reply", "ai_draft_email_reply",
 })
 
 
@@ -2949,6 +2949,7 @@ def _create_email_draft_document(
     source_message_id=None,
 ):
     """Create an Odysseus email compose document for user review. Does not send."""
+    from sqlalchemy import func
     from core.database import SessionLocal, Document, DocumentVersion
     try:
         from src.event_bus import fire_event
@@ -2976,6 +2977,11 @@ def _create_email_draft_document(
     db = SessionLocal()
     try:
         if source_uid and source_folder:
+            # A UID names a different email in each account. A draft stored without
+            # an account is only reused while there is still no account to compare.
+            account_id = cfg.get("account_id")
+            same_account = (Document.source_email_account_id == account_id if account_id
+                            else func.coalesce(Document.source_email_account_id, "") == "")
             existing = (
                 db.query(Document)
                 .filter(Document.is_active == True)
@@ -2983,6 +2989,7 @@ def _create_email_draft_document(
                 .filter(Document.owner == doc_owner)
                 .filter(Document.source_email_uid == str(source_uid))
                 .filter(Document.source_email_folder == source_folder)
+                .filter(same_account)
                 .order_by(Document.updated_at.desc())
                 .first()
             )
@@ -3745,7 +3752,9 @@ async def list_tools() -> list[Tool]:
         "account": {
             "type": "string",
             "description": "Which email account to use (name, email, or id). "
-                           "Omit to use the default account. Use list_email_accounts to discover available accounts.",
+                           "With several accounts, always pass the account an email was found in when "
+                           "you reply to it or change it: the same UID is another email in each account. "
+                           "Otherwise omit to use the default account. Use list_email_accounts to discover available accounts.",
         },
     }
     return [

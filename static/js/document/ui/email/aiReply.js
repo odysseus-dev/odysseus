@@ -291,9 +291,9 @@ export function _showDocAiReplyChoice(btn) {
 export async function generateEmailReply(opts = {}) {
     // Callers that just opened a reply draft name its source email; make sure
     // that draft, not whichever document was active before, receives the text.
-    const { sourceUid, sourceFolder } = opts || {};
+    const { sourceUid, sourceFolder, sourceAccountId, sourceMessageId } = opts || {};
     if (sourceUid != null && docs.get(activeDocId)?.language !== 'email') {
-      const draftId = findEmailDocId(sourceUid, sourceFolder);
+      const draftId = findEmailDocId(sourceUid, sourceFolder, sourceAccountId, sourceMessageId);
       if (draftId) switchToDoc(draftId);
     }
     return _aiReply(opts);

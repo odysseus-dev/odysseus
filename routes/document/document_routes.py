@@ -63,7 +63,7 @@ def _library_language_for_document(doc: Document) -> str:
     return doc.language or "text"
 
 
-def _email_source_key(content: str) -> tuple[str, str]:
+def _email_source_key(content: str) -> tuple[str, str, str]:
     """Return the source email identity embedded in an email draft document."""
     import re
 
@@ -72,7 +72,8 @@ def _email_source_key(content: str) -> tuple[str, str]:
     folder_m = re.search(r"(?im)^X-Source-Folder:\s*(.+?)\s*$", text)
     uid = (uid_m.group(1).strip() if uid_m else "")
     folder = (folder_m.group(1).strip() if folder_m else "INBOX")
-    return uid, folder
+    reply_m = re.search(r"(?im)^In-Reply-To:[ \t]*(\S+)", text.split("\n---\n", 1)[0])
+    return uid, folder, (reply_m.group(1) if reply_m else "")
 
 
 from routes.document_helpers import (
@@ -239,13 +240,19 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             _reserve_document_uploads(db, user, req.content)
             _assert_pdf_marker_upload_owned(request, req.content, user, upload_handler)
 
+            account_id = ""
+            if language == "email" and req.source_email_account_id is not None:
+                from routes.email_helpers import reply_source_account
+                account_id = reply_source_account(req.source_email_account_id, user or "")
+
             # Reply drafts are keyed to the source email. If a UI/tool path tries
             # to create a second draft for the same email in the same chat,
             # update the existing draft instead so quoted thread history stays
             # attached to the visible document.
             if language == "email" and req.session_id:
-                source_uid, source_folder = _email_source_key(req.content)
+                source_uid, source_folder, source_message = _email_source_key(req.content)
                 if source_uid:
+                    from routes.email_helpers import same_source_account
                     candidates = (
                         db.query(Document)
                         .filter(Document.session_id == req.session_id)
@@ -256,8 +263,11 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         .all()
                     )
                     for existing in candidates:
-                        old_uid, old_folder = _email_source_key(existing.current_content or "")
+                        old_uid, old_folder, old_message = _email_source_key(existing.current_content or "")
                         if old_uid != source_uid or old_folder != source_folder:
+                            continue
+                        same_message = bool(source_message) and old_message == source_message
+                        if not same_source_account(existing.source_email_account_id, account_id, same_message):
                             continue
                         merged = _coerce_email_document_content(existing.current_content or "", req.content)
                         if existing.current_content != merged:
@@ -286,6 +296,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 title=req.title,
                 language=language,
                 current_content=req.content,
+                source_email_account_id=account_id or None,
                 version_count=1,
                 is_active=True,
                 # Stamp ownership directly so the doc survives its session

@@ -243,13 +243,15 @@ export function handleUIControl(uiData) {
         var activeCtx = documentModule && documentModule.getActiveEmailComposerContext
           ? documentModule.getActiveEmailComposerContext()
           : null;
+        var replyAccount = String(uiData.account_id || window.__odysseusActiveEmailAccount || '');
         var sameActiveDraft = activeCtx
+          && (!activeCtx.sourceAccountId || !replyAccount || activeCtx.sourceAccountId === replyAccount)
           && String(activeCtx.sourceUid || '') === String(uiData.uid || '')
           && String(activeCtx.sourceFolder || 'INBOX') === String(uiData.folder || 'INBOX');
         var existingDocId = sameActiveDraft && activeCtx.docId
           ? activeCtx.docId
           : (documentModule && documentModule.findEmailDocId
-            ? documentModule.findEmailDocId(uiData.uid, uiData.folder || 'INBOX')
+            ? documentModule.findEmailDocId(uiData.uid, uiData.folder || 'INBOX', replyAccount)
             : null);
         if (existingDocId && documentModule.replaceEmailReplyBody) {
           if (documentModule.loadDocument) documentModule.loadDocument(existingDocId);

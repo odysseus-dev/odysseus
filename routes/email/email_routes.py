@@ -63,6 +63,7 @@ from .email_helpers import (
     _account_visible_to_owner,
     _q, _confine_compose_upload_path, _attach_compose_uploads, _cleanup_compose_uploads,
     _load_settings, _save_settings, _get_email_config,
+    reply_source_account, same_source_account,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
     _get_valid_google_token, _xoauth2_bytes, _xoauth2_raw,
@@ -4785,6 +4786,7 @@ def setup_email_routes():
         uid: str = Query(""),
         folder: str = Query(""),
         message_id: str = Query(""),
+        account_id: str = "",
         owner: str = Depends(require_email_read),
     ):
         """Return the newest active local compose document that replies to this email."""
@@ -4796,6 +4798,7 @@ def setup_email_routes():
         from sqlalchemy import or_
         from core.database import Document, SessionLocal as _SL
 
+        account_id = reply_source_account(account_id, owner)
         db = _SL()
         try:
             clauses = []
@@ -4833,10 +4836,13 @@ def setup_email_routes():
                         fields[m.group(1).lower()] = m.group(2).strip()
                 src_uid = fields.get("x-source-uid", "")
                 src_folder = fields.get("x-source-folder", "")
+                same_message = bool(message_id) and fields.get("in-reply-to", "") == message_id
+                if not same_source_account(doc.source_email_account_id, account_id, same_message):
+                    continue
                 if uid and src_uid == uid:
                     if not folder or not src_folder or src_folder.lower() == folder.lower():
                         return {"doc_id": doc.id}
-                if message_id and fields.get("in-reply-to", "") == message_id and not src_uid:
+                if same_message and not src_uid:
                     return {"doc_id": doc.id}
             return {"doc_id": None}
         except Exception as e:

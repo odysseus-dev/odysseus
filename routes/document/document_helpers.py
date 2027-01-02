@@ -25,6 +25,8 @@ class DocumentCreate(BaseModel):
     title: str = "Untitled"
     language: Optional[str] = None
     content: str = ""
+    # For a reply draft: the account its email is in. "" means the default one.
+    source_email_account_id: Optional[str] = None
 
 class ReviewedDocumentRevision(BaseModel):
     doc_id: str

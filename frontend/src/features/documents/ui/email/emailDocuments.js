@@ -10,9 +10,11 @@ import { _setEmailBodyText, _splitEmailReplyQuote, _emailBodyToHtml, _emailReply
 
 import { _showEmailFields } from "./composerFields.js";
 
-export async function ensureEmailDraftEnvelope(docId, freshContent) {
+export async function ensureEmailDraftEnvelope(docId, freshContent, accountId = '') {
     const doc = docs.get(docId);
     if (!doc || doc.language !== 'email') return false;
+    // A draft from before the account was stored is sent from its email's account.
+    if (accountId && !doc.sourceEmailAccountId) doc.sourceEmailAccountId = accountId;
     const current = _parseEmailHeader(doc.content || '');
     const fresh = _parseEmailHeader(freshContent || '');
     if (!fresh.to && !fresh.subject && !fresh.sourceUid) return false;
@@ -74,7 +76,9 @@ export async function ensureEmailDraftEnvelope(docId, freshContent) {
     return true;
   }
 
-export function findEmailDocId(uid, folder) {
+// A UID names a different email in each account. When either account is unknown,
+// only the same Message-ID proves that the draft answers this email.
+export function findEmailDocId(uid, folder, accountId = '', messageId = '') {
     if (uid == null) return null;
     const wantUid = String(uid);
     const wantFolder = (folder || '').trim();
@@ -82,7 +86,9 @@ export function findEmailDocId(uid, folder) {
       if (d.language !== 'email') continue;
       const fields = _parseEmailHeader(d.content || '');
       if (fields.sourceUid && String(fields.sourceUid) === wantUid &&
-          (!wantFolder || (fields.sourceFolder || '').trim() === wantFolder)) {
+          (!wantFolder || (fields.sourceFolder || '').trim() === wantFolder) &&
+          ((d.sourceEmailAccountId || '') === (accountId || '') ||
+           (!(d.sourceEmailAccountId && accountId) && !!messageId && fields.inReplyTo === messageId))) {
         return id;
       }
     }
@@ -97,6 +103,7 @@ export function getActiveEmailComposerContext() {
     const fields = _parseEmailHeader(doc.content || '');
     return {
       docId,
+      sourceAccountId: doc.sourceEmailAccountId || '',
       sourceUid: fields.sourceUid || '',
       sourceFolder: fields.sourceFolder || 'INBOX',
       inReplyTo: fields.inReplyTo || '',
