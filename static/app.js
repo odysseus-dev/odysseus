@@ -9,7 +9,7 @@ import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedi
 import modelsModule from './js/models.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20270102hftoken1';
+import chatModule from './js/chat.js?v=20270102terminal1';
 import compareModule from './js/compare/index.js?v=20261231release104';
 import documentModule from './js/document.js?v=20261231release104';
 import searchChatModule from './js/search-chat.js';

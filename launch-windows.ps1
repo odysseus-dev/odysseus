@@ -284,7 +284,7 @@ $env:APP_BIND = $BindHost
 & $venvPy setup.py
 if ($LASTEXITCODE -ne 0) { Fail "setup.py failed." }
 
-# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+# Opening web pages needs its own small program and the ungoogled-chromium browser (about 200 MB, first run only).
 Write-Step "Checking the web browser tool"
 $ErrorActionPreference = "Continue"
 $browserBin = & $venvPy scripts\install_agent_browser.py (Join-Path $PSScriptRoot "venv\agent-browser")
