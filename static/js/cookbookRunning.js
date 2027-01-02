@@ -23,7 +23,7 @@ import { _parseServePhase } from './cookbook/domain/running/servePhase.js';
 import { shellQuote as _shQuote, sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { _describeStoppedServer, _serverWorkedUntilItExited } from './cookbook/domain/running/stoppedServer.js';
 import {
-  _downloadRepoKey, _downloadHostKey, _downloadDedupeKey, _pruneQueuedDownloadDuplicates,
+  _downloadDedupeKey, _pruneQueuedDownloadDuplicates,
 } from './cookbook/domain/running/downloadQueueRules.js';
 
 export { _parseServePhase };
