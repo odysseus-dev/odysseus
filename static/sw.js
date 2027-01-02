@@ -456,6 +456,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/mask-ops.js',
   '/static/js/editor/retouch.js',
   '/static/js/editor/export-dialog.js',
+  '/static/js/editor/export-formats.js',
   '/static/js/editor/selection-mask.js',
   '/static/js/editor/pixel-clipboard.js',
   '/static/js/editor/text-controls.js',

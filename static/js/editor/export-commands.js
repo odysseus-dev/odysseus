@@ -27,7 +27,7 @@
 import { state } from './state.js';
 import spinnerModule from '../spinner.js';
 import { attachColorPicker } from '../colorPicker.js?v=20261231release104';
-import { encodeExportCanvas as _encodeExportCanvas, openExportDialog as _openExportDialog } from './export-dialog.js';
+import { GALLERY_FORMATS, encodeExportCanvas as _encodeExportCanvas, openExportDialog as _openExportDialog } from './export-dialog.js';
 import {
   EDITOR_PROJECT_MAX_BYTES as _EDITOR_PROJECT_MAX_BYTES,
   normalizeEditorView as _normalizeEditorView,
@@ -116,6 +116,7 @@ export function createExportCommands({
       defaultName: _defaultExportName(),
       title: 'Save Copy',
       submitLabel: 'Save Copy',
+      formats: GALLERY_FORMATS,
       attachColorPicker,
       returnFocus: document.getElementById('ge-save-menu-btn'),
     });

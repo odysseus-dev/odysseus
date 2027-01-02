@@ -26,7 +26,7 @@ def test_export_dialog_offers_psd():
     assert "from './psd.js';" in EXPORT
     assert "exportPsd(" in EXPORT
     assert "psd:" in EXPORT
-    assert 'data-format="psd"' in EXPORT
+    assert "label: 'PSD'" in EXPORT
 
 
 def test_import_handles_psd():

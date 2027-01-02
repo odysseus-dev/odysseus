@@ -5033,26 +5033,25 @@ body.ge-editor-open textarea.ge-direct-text-editor {
 .ge-export-field input:focus { outline: none; border-color: var(--red); }
 .ge-export-format {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  overflow: hidden;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
 }
 .ge-export-format button {
   min-height: 30px;
-  border: 0;
-  border-right: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 5px;
   background: var(--bg);
   color: var(--fg);
   font: inherit;
   font-size: 10px;
   cursor: pointer;
 }
-.ge-export-format button:last-child { border-right: 0; }
 .ge-export-format button.active {
+  border-color: var(--red);
   background: color-mix(in srgb, var(--red) 18%, var(--bg));
   color: var(--red);
 }
+.ge-export-quality[hidden] { display: none; }
 .ge-export-dimensions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
