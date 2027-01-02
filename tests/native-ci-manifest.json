@@ -6,6 +6,7 @@
     "tests/chatImageDeletion.test.mjs",
     "tests/chatPhotoEditorIntegrity.test.mjs",
     "tests/chatProcessingHandoff.test.mjs",
+    "tests/cookbookDownloadQueueRules.test.mjs",
     "tests/cookbookRunningPresentation.test.mjs",
     "tests/cookbookServeModelMetadata.test.mjs",
     "tests/cookbookServeResume.test.mjs",

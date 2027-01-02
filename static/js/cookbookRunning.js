@@ -22,6 +22,9 @@ import {
 import { _parseServePhase } from './cookbook/domain/running/servePhase.js';
 import { shellQuote as _shQuote, sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { _describeStoppedServer, _serverWorkedUntilItExited } from './cookbook/domain/running/stoppedServer.js';
+import {
+  _downloadDedupeKey, _pruneQueuedDownloadDuplicates,
+} from './cookbook/domain/running/downloadQueueRules.js';
 
 export { _parseServePhase };
 
@@ -679,47 +682,6 @@ function _normalizeTaskForDisplay(task) {
 export function _loadTasks() {
   try { return (JSON.parse(localStorage.getItem(TASKS_KEY)) || []).map(_normalizeTaskForDisplay); }
   catch { return []; }
-}
-
-function _downloadRepoKey(task) {
-  return String(task?.payload?.repo_id || task?.repo_id || task?.repo || task?.name || '').trim();
-}
-
-function _downloadHostKey(task) {
-  return String(task?.remoteHost || task?.payload?.remote_host || 'local').trim() || 'local';
-}
-
-function _downloadDedupeKey(task) {
-  if (!task || task.type !== 'download') return '';
-  const repo = _downloadRepoKey(task);
-  if (!repo) return '';
-  // Two quants of one repository are two downloads.
-  return `${_downloadHostKey(task)}\n${repo}\n${task?.payload?.include || ''}`;
-}
-
-function _pruneQueuedDownloadDuplicates(tasks) {
-  if (!Array.isArray(tasks) || !tasks.length) return tasks || [];
-  const launched = new Set();
-  for (const task of tasks) {
-    if (task?.type !== 'download' || task.status === 'queued') continue;
-    const key = _downloadDedupeKey(task);
-    if (key) launched.add(key);
-  }
-
-  let changed = false;
-  const seenQueued = new Set();
-  const next = tasks.filter(task => {
-    if (task?.type !== 'download' || task.status !== 'queued') return true;
-    const key = _downloadDedupeKey(task);
-    if (!key) return true;
-    if (launched.has(key) || seenQueued.has(key)) {
-      changed = true;
-      return false;
-    }
-    seenQueued.add(key);
-    return true;
-  });
-  return changed ? next : tasks;
 }
 
 function _loadPrunedTasks() {
