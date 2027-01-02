@@ -39,19 +39,28 @@ try {
         }
         if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
             $winget = $null
-            $wingetCommand = Get-Command winget -ErrorAction SilentlyContinue
-            if ($wingetCommand) { $winget = $wingetCommand.Source }
-            if (-not $winget) {
+            if ($env:LOCALAPPDATA) {
                 $candidate = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
                 if (Test-Path $candidate) { $winget = $candidate }
             }
             if (-not $winget) {
-                throw 'OpenSSH is not installed. Windows Update failed, and winget is not available. Install OpenSSH Server, then run this command again.'
+                $wingetCommand = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue
+                if ($wingetCommand) { $winget = $wingetCommand.Source }
+            }
+            if (-not $winget) {
+                throw 'OpenSSH is not installed. Windows Update failed, and winget is not available for the elevated account. Install OpenSSH Server, then run this command again.'
             }
             Write-Host 'Installing OpenSSH with winget instead. This can take a few minutes.'
-            & $winget install --id Microsoft.OpenSSH.Preview -e --silent --accept-source-agreements --accept-package-agreements
+            & $winget install --id Microsoft.OpenSSH.Preview -e --source winget --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
+            $wingetExit = $LASTEXITCODE
             if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-                throw "winget could not install OpenSSH (exit $LASTEXITCODE)."
+                if ($wingetExit -eq 3010) {
+                    throw 'OpenSSH was installed by winget, but Windows needs a restart before sshd is available. Restart Windows, then run this command again.'
+                }
+                if ($wingetExit -in 0, -1978335189) {
+                    throw "winget reported OpenSSH Preview is already installed (exit $wingetExit), but the sshd service is missing. Repair or reinstall Microsoft.OpenSSH.Preview with the Server feature enabled, then run this command again."
+                }
+                throw "winget could not install OpenSSH (exit $wingetExit)."
             }
         }
     }
