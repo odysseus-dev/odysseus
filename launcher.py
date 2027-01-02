@@ -26,6 +26,7 @@ if __name__ == "__main__":
 # Define a dummy NullWriter to suppress standard stream crashes (isatty etc.) in GUI mode
 class NullWriter:
     _devnull = None
+    _lock = threading.Lock()
 
     def write(self, text):
         pass
@@ -35,9 +36,10 @@ class NullWriter:
         return False
     def fileno(self):
         # Child processes, such as MCP servers, get this stream as their stderr.
-        if NullWriter._devnull is None:
-            NullWriter._devnull = open(os.devnull, "w")
-        return NullWriter._devnull.fileno()
+        with NullWriter._lock:
+            if NullWriter._devnull is None or NullWriter._devnull.closed:
+                NullWriter._devnull = open(os.devnull, "w")
+            return NullWriter._devnull.fileno()
 
 if sys.stdout is None:
     sys.stdout = NullWriter()
@@ -52,31 +54,121 @@ def run_as_python(args):
     ``[sys.executable, script]`` (built-in MCP servers, the Python tool) would
     otherwise open another copy of the whole app.
     """
+    import builtins
+    import io
     import runpy
     import traceback
+    import types
 
     args = list(args)
     isolated = False
-    while args and args[0].startswith("-") and args[0] not in ("-c", "-m"):
-        flag = args.pop(0)
-        isolated = isolated or flag == "-I"
-        if flag in ("-X", "-W") and args:
-            args.pop(0)
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+    ignore_env = False
+    no_user_site = False
+    unbuffered = False
+    mode = None
+    target = None
     try:
-        if not args:
+        while args and args[0].startswith("-") and args[0] != "-":
+            flag = args.pop(0)
+            if flag == "--":
+                break
+            if flag == "--check-hash-based-pycs":
+                if not args:
+                    raise SystemExit(f"Argument expected for the {flag} option")
+                args.pop(0)
+                continue
+            if flag.startswith("--"):
+                continue
+            chars = flag[1:]
+            for idx, ch in enumerate(chars):
+                if ch in ("c", "m"):
+                    rest = chars[idx + 1:]
+                    if rest:
+                        mode, target = f"-{ch}", rest
+                    elif args:
+                        mode, target = f"-{ch}", args.pop(0)
+                    else:
+                        raise SystemExit(f"Argument expected for the -{ch} option")
+                    break
+                if ch in ("X", "W"):
+                    if not chars[idx + 1:]:
+                        if not args:
+                            raise SystemExit(f"Argument expected for the -{ch} option")
+                        args.pop(0)
+                    break
+                if ch == "I":
+                    isolated = ignore_env = no_user_site = True
+                elif ch == "P":
+                    isolated = True
+                elif ch == "E":
+                    ignore_env = True
+                elif ch in ("s", "S"):
+                    no_user_site = True
+                elif ch == "u":
+                    unbuffered = True
+            if mode is not None:
+                break
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                try:
+                    kwargs = {"encoding": "utf-8"}
+                    if unbuffered and stream is not sys.stdin:
+                        kwargs["write_through"] = True
+                    stream.reconfigure(**kwargs)
+                except (ValueError, OSError, io.UnsupportedOperation):
+                    pass
+        if isolated or ignore_env or no_user_site:
+            blocked = set()
+            if isolated:
+                blocked.update({"", os.getcwd()})
+            if ignore_env:
+                blocked.update(p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p)
+            if no_user_site:
+                site_mod = sys.modules.get("site")
+                user_site = getattr(site_mod, "USER_SITE", None) if site_mod is not None else None
+                if user_site:
+                    blocked.add(user_site)
+            if blocked:
+                meipass = getattr(sys, "_MEIPASS", None)
+                norm_meipass = os.path.normcase(os.path.abspath(meipass)) if meipass else None
+                norm_blocked = {os.path.normcase(os.path.abspath(p)) if p else "" for p in blocked}
+                if norm_meipass:
+                    norm_blocked.discard(norm_meipass)
+                sys.path[:] = [
+                    p for p in sys.path
+                    if (os.path.normcase(os.path.abspath(p)) if p else "") not in norm_blocked
+                ]
+
+        def _exec_main(code_text, filename):
+            main_mod = types.ModuleType("__main__")
+            main_mod.__dict__["__builtins__"] = builtins
+            prev_main = sys.modules.get("__main__")
+            sys.modules["__main__"] = main_mod
+            try:
+                exec(compile(code_text, filename, "exec"), main_mod.__dict__)
+            finally:
+                if prev_main is not None:
+                    sys.modules["__main__"] = prev_main
+                else:
+                    sys.modules.pop("__main__", None)
+
+        if mode == "-c":
+            sys.argv = ["-c", *args]
+            if not isolated:
+                sys.path.insert(0, "")
+            _exec_main(target, "<string>")
+        elif mode == "-m":
+            sys.argv = ["-m", *args]
+            if not isolated:
+                sys.path.insert(0, "")
+            runpy.run_module(target, run_name="__main__", alter_sys=True)
+        elif not args:
             raise SystemExit("Interactive Python is not available in the packaged app.")
-        if args[0] in ("-c", "-m"):
-            if len(args) < 2:
-                raise SystemExit(f"Argument expected for the {args[0]} option")
-            mode, target = args[:2]
-            sys.argv = [mode, *args[2:]]
-            if mode == "-c":
-                exec(compile(target, "<string>", "exec"), {"__name__": "__main__"})
-            else:
-                runpy.run_module(target, run_name="__main__", alter_sys=True)
+        elif args[0] == "-":
+            sys.argv = args
+            if not isolated:
+                sys.path.insert(0, "")
+            _exec_main(sys.stdin.read(), "<stdin>")
         else:
             sys.argv = args
             if not isolated:
