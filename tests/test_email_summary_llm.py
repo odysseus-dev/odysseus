@@ -5,6 +5,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -368,7 +369,8 @@ async def test_manual_email_summary_never_exposes_provider_exception(
 
 
 @pytest.mark.asyncio
-async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail_first_write", [False, True])
+async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, monkeypatch, fail_first_write):
     import routes.email_helpers as email_helpers
     import routes.email_pollers as email_pollers
 
@@ -376,6 +378,13 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
     monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
     monkeypatch.setattr(email_pollers, "SCHEDULED_DB", db_path)
     email_helpers._init_scheduled_db()
+    if fail_first_write:
+        # The poller processes the newest UID first. ABORT leaves the transaction open.
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("""
+                CREATE TRIGGER reject_newest BEFORE INSERT ON email_summaries
+                WHEN NEW.uid = '2' BEGIN SELECT RAISE(ABORT, 'test write failure'); END
+            """)
 
     raw_email = (
         b"From: Sender <sender@example.com>\r\n"
@@ -397,8 +406,10 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
 
         def uid(self, command, *args):
             if command == "SEARCH":
-                return "OK", [b"1"]
+                return "OK", [b"1 2" if fail_first_write else b"1"]
             if command == "FETCH":
+                if args[0] == b"2":
+                    return "OK", [(b"2 (RFC822)", raw_email.replace(b"<scheduled@", b"<newest@"))]
                 return "OK", [(b"1 (RFC822)", raw_email)]
             raise AssertionError(f"unexpected uid command: {command!r} {args!r}")
 
@@ -418,6 +429,10 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
     helper_calls = {}
 
     async def fake_generate_email_summary(**kwargs):
+        if helper_calls:
+            # Another writer must be able to proceed before the next model call.
+            with closing(sqlite3.connect(db_path, timeout=0)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
         helper_calls.update(kwargs)
         return "- Scheduled summary"
 
@@ -431,7 +446,10 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
     result = await email_pollers._auto_summarize_pass_single(account_id="acct-alice")
 
     assert "summarized 1" in result
-    assert "summary failed" not in result
+    if fail_first_write:
+        assert "1 summary failed" in result
+    else:
+        assert "summary failed" not in result
     assert helper_calls["url"] == "https://chatgpt.com/backend-api/codex/responses"
     assert helper_calls["model"] == "gpt-5.5"
     assert helper_calls["headers"]["Authorization"] == "Bearer test"

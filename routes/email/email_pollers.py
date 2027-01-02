@@ -1142,14 +1142,13 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         )
                         require_current_owner()
                         if summary:
-                            _c = _sql3.connect(SCHEDULED_DB)
-                            _c.execute("""
-                                INSERT OR REPLACE INTO email_summaries
-                                (message_id, owner, uid, folder, subject, sender, summary, model_used, created_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (message_id, account_owner or "", uid.decode() if isinstance(uid, bytes) else str(uid), _folder, subject, sender, summary, model, datetime.utcnow().isoformat()))
-                            _c.commit()
-                            _c.close()
+                            with _contextlib.closing(_sql3.connect(SCHEDULED_DB)) as _c:
+                                _c.execute("""
+                                    INSERT OR REPLACE INTO email_summaries
+                                    (message_id, owner, uid, folder, subject, sender, summary, model_used, created_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """, (message_id, account_owner or "", uid.decode() if isinstance(uid, bytes) else str(uid), _folder, subject, sender, summary, model, datetime.utcnow().isoformat()))
+                                _c.commit()
                             _sum_existing.add(message_id)
                             _summaries_created += 1
                             _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
