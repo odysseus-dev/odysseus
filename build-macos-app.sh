@@ -164,6 +164,18 @@ chmod +x "$APP/Contents/MacOS/$APP_NAME"
 # Refresh Finder's icon cache for the new bundle.
 touch "$APP"
 
+# Ad-hoc sign the bundle so macOS has a valid local signature for the built
+# executable and sealed resources. Note: ad-hoc signing does not pass
+# Gatekeeper assessment for quarantined downloads — use a Developer ID
+# certificate and notarization when distributing to other Macs.
+if command -v codesign >/dev/null 2>&1; then
+  echo "  signature:   ad-hoc"
+  codesign --force --deep --sign - "$APP"
+  codesign --verify --deep --strict "$APP"
+else
+  echo "  signature:   (skipped - codesign not found)"
+fi
+
 # ── .dmg (drag-to-Applications) ──
 echo "Packaging dist/$APP_NAME.dmg"
 STAGE="$(mktemp -d)/dmg"
