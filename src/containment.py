@@ -40,15 +40,13 @@ deployment detail.
   ``unenforced_required``, logged once, and the command runs.
 
 The shipped default is enforcing. Linux hosts without functional namespaces,
-such as a Docker container, use Landlock instead (``landlock_launcher``). Hosts
-with neither refuse native agent execution requiring filesystem and process-tree
-containment.
+such as a Docker container, use Landlock instead (``landlock_launcher``).
 
-Windows and macOS have no such mechanism at all. There the admin setting
+Windows, macOS and a Linux kernel that allows neither have no such mechanism at all. There the admin setting
 ``agent_unsandboxed_commands`` decides: on, the default, a signed-in administrator's live
 chat runs them report-only and every grant says so; off, they are refused like
-anywhere else. It never applies to
-Linux, and the agent cannot change it.
+anywhere else. It never applies where
+a sandbox works, and the agent cannot change it.
 Report-only remains an explicit internal diagnostic posture, never a tool or
 deployment setting. Networking is inherited unless the spec requests isolation.
 """
@@ -99,8 +97,18 @@ MODE_REPORT_ONLY = "report_only"
 CONTAINMENT_MODE = MODE_ENFORCING
 
 
+_LINUX_SANDBOX: Optional[bool] = None
+
+
 def _platform_has_sandbox() -> bool:
-    return sys.platform.startswith("linux")
+    """Whether commands can be contained here. Checked once; some Linux kernels (Unraid) allow neither mechanism."""
+    global _LINUX_SANDBOX
+    if IS_WINDOWS or not sys.platform.startswith("linux"):
+        return False
+    if _LINUX_SANDBOX is None:
+        # A second try, so that one slow check on a busy machine does not count as no sandbox.
+        _LINUX_SANDBOX = any(_landlock_available() or _bwrap_available() for _ in range(2))
+    return _LINUX_SANDBOX
 
 
 def _effective_mode() -> str:
