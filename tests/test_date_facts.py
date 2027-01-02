@@ -41,6 +41,40 @@ def test_other_text_is_left_alone(text):
     assert date_facts(text, TODAY) == ""
 
 
+@pytest.mark.parametrize("text, fact", [
+    ("dentist Monday 9:00", "the coming Monday = Monday 2027-01-04 (2 days from today)"),
+    ("gym every wednesday", "the coming Wednesday = Wednesday 2027-01-06 (4 days from today)"),
+    ("lunch next Friday", "Friday next week = Friday 2027-01-08 (6 days from today)"),
+    ("Sunday brunch next week", "Sunday next week = Sunday 2027-01-10 (8 days from today)"),
+    ("what did I do last Friday", "last Friday = Friday 2027-01-01 (1 day ago)"),
+    ("Thursday last week", "Thursday last week = Thursday 2026-12-24 (9 days ago)"),
+    ("lunch on Saturday",
+     "the coming Saturday = Saturday 2027-01-02 (today) or Saturday 2027-01-09 (7 days from today)"),
+    ("Friday, 2027-01-15", "2027-01-15 = Friday 2027-01-15 (13 days from today)"),
+    ("Monday the 11th", ""),
+])
+def test_a_weekday_gets_its_date(text, fact):
+    assert date_facts(text, TODAY) == fact
+
+
+def test_every_weekday_in_a_list_is_counted():
+    facts = date_facts("Monday gym, Tuesday call, Wednesday gym, Thursday lunch, Friday haircut, Sunday brunch", TODAY)
+    assert facts.count("the coming") == 6
+
+
+@pytest.mark.parametrize("text, monday", [
+    ("put everything from that note in my calendar", "the coming Monday = Monday 2027-01-04"),
+    ("put that note in my calendar for next week", "Monday next week = Monday 2027-01-04"),
+])
+def test_plans_get_the_week_as_the_days_may_stand_in_a_note(text, monday):
+    facts = date_facts(text, TODAY)
+    assert monday in facts and facts.count(" = ") == 7
+
+
+def test_a_time_is_not_a_day_of_the_month():
+    assert date_facts("15 January 9:00 dentist", TODAY).startswith("15 January = ")
+
+
 def test_the_end_of_a_month_stays_in_the_next_month():
     assert "2027-02-28" in date_facts("in one month", date(2027, 1, 31))
 
