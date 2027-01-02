@@ -216,7 +216,9 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
         ("workspace", "local computer task request", r"\b(?:on|from|in|using|with)\s+(?:this|my|the)\s+(?:computer|machine|pc|laptop|device|system)\b|\b(?:local|host)\s+(?:computer|machine|files?|system)\b"),
         ("workspace", "named computer task request", NAMED_COMPUTER_TASK),
         ("workspace", "explicit terminal request", _TERMINAL_REQUEST),
-        ("workspace", "terminal workspace request", rf"\b(?:shell|workspace|tmux|docker|container|git|branch|commit|diff|pytest|stacktrace|traceback|{_BENCHMARK_COMMAND}|eval(?:uation)?s?)\b"),
+        ("workspace", "terminal workspace request", rf"\b(?:workspace|tmux|docker|git|pytest|stacktrace|traceback|{_BENCHMARK_COMMAND})\b"),
+        # These are everyday words too ("a bank branch", "Ghost in the Shell"), so they only count in a request.
+        ("workspace", "repository or container request", rf"(?:{_PLEASE}|{_ACTION_QUESTION})(?:(?:commit|diff)\b|(?:show|list|create|make|switch|check|merge|rebase|push|pull|compare|review|open|use|run|start|stop|restart|inspect|delete|remove|build)\b.{{0,80}}\b(?:shell|container|branch|commit|diff|eval(?:uation)?)s?\b)"),
 
         # Shell / remote-host intent.
         ("shell", "ssh request", r"\bssh\s+(?:in)?to\b"),
