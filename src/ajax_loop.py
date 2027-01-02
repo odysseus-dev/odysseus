@@ -4,6 +4,7 @@ Other models use the canonical engine in src/agent_runtime.
 """
 from __future__ import annotations
 
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
 from itertools import count
@@ -1116,7 +1117,7 @@ async def stream_ajax_turn(
         from src.turn_contract import _ACTIVE_CONTRACT
         _ACTIVE_CONTRACT.set(turn_contract)
         with staged_attachments(uploaded_files if is_ajax_model(model) else None, workspace) as turn_files:
-            async for chunk in _say_when_not_checked(stream_preview(
+            async with aclosing(stream_preview(
                 endpoint_url=endpoint_url, model=model, messages=messages, headers=headers,
                 turn_contract=turn_contract, session_id=session_id, owner=owner,
                 disabled_tools=set(disabled_tools) | _caller_hard_denials, tool_policy=tool_policy,
@@ -1142,7 +1143,8 @@ async def stream_ajax_turn(
                 context_resolution=context_resolution,
                 uploaded_files=turn_files,
                 files_attached=bool(uploaded_files),
-            ), tools_off_note):
-                yield chunk
+            )) as preview, aclosing(_say_when_not_checked(preview, tools_off_note)) as stream:
+                async for chunk in stream:
+                    yield chunk
         return
     raise NotAnAjaxTurn

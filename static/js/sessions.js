@@ -3422,7 +3422,10 @@ async function _checkServerStream(sessionId) {
     // Skip if the SSE reader is still actively connected — it handles rendering
     if (window.chatModule && window.chatModule.hasActiveStream && window.chatModule.hasActiveStream(sessionId)) return;
 
+    const checkIsCurrent = () => getCurrentSessionId() === sessionId
+      && !window.chatModule?.hasActiveStream?.(sessionId);
     const res = await fetch(`${API_BASE}/api/chat/stream_status/${sessionId}`);
+    if (!checkIsCurrent()) return;
     if (!res.ok) {
       if (res.status === 404) {
         _serverStreamAbsentUntil.set(sessionId, Date.now() + SERVER_STREAM_ABSENT_TTL_MS);
@@ -3431,6 +3434,7 @@ async function _checkServerStream(sessionId) {
       return; // 404 = no active stream
     }
     const info = await res.json();
+    if (!checkIsCurrent()) return;
     if (info.status !== 'streaming') {
       _serverStreamAbsentUntil.set(sessionId, Date.now() + SERVER_STREAM_ABSENT_TTL_MS);
       _clearRunningState(sessionId);
@@ -3445,7 +3449,7 @@ async function _checkServerStream(sessionId) {
     // (#2539). Falls back to the spinner+poll path below if unavailable.
     if (window.chatModule && window.chatModule.resumeStream) {
       const attached = await window.chatModule.resumeStream(sessionId);
-      if (attached) return;
+      if (attached || window.chatModule.hasActiveStream?.(sessionId)) return;
     }
 
     // Fallback: server is still streaming, show spinner and poll.
@@ -3458,6 +3462,7 @@ async function _checkServerStream(sessionId) {
     const bodyDiv = holder.querySelector('.body');
 
     const spinnerMod = await import('./spinner.js');
+    if (!checkIsCurrent()) return;
     const spinner = spinnerMod.default.create('Generating response...', 'right');
     bodyDiv.appendChild(spinner.createElement());
     spinner.start();
@@ -3468,37 +3473,41 @@ async function _checkServerStream(sessionId) {
     // may not be set yet when _checkServerStream first runs. Retry resumeStream
     // on the first poll tick where it becomes available.
     let _resumeRetried = false;
+    let polling = false;
+    const stopPolling = () => {
+      clearInterval(pollId);
+      spinner.destroy();
+      holder.remove();
+    };
+    const shouldPoll = () => holder.isConnected && checkIsCurrent();
     const pollId = setInterval(async () => {
-      if (getCurrentSessionId() !== sessionId) {
-        clearInterval(pollId);
-        spinner.destroy();
-        if (holder.parentNode) holder.remove();
+      if (polling) return;
+      if (!shouldPoll()) {
+        stopPolling();
         return;
       }
-      if (!_resumeRetried && window.chatModule && window.chatModule.resumeStream) {
-        _resumeRetried = true;
-        const attached = await window.chatModule.resumeStream(sessionId);
-        if (attached) {
-          clearInterval(pollId);
-          spinner.destroy();
-          if (holder.parentNode) holder.remove();
-          return;
-        }
-      }
+      polling = true;
       try {
+        if (!_resumeRetried && window.chatModule?.resumeStream) {
+          _resumeRetried = true;
+          const attached = await window.chatModule.resumeStream(sessionId, holder);
+          if (attached || !shouldPoll()) {
+            stopPolling();
+            return;
+          }
+        }
         const r = await fetch(`${API_BASE}/api/chat/stream_status/${sessionId}`);
         if (!r.ok || (await r.json()).status !== 'streaming') {
-          clearInterval(pollId);
-          spinner.destroy();
-          if (holder.parentNode) holder.remove();
-          // Reload session to show the completed response + docs
-          selectSession(sessionId);
+          const reload = shouldPoll();
+          stopPolling();
+          if (reload) selectSession(sessionId);
         }
       } catch (_) {
-        clearInterval(pollId);
-        spinner.destroy();
-        if (holder.parentNode) holder.remove();
-        selectSession(sessionId);
+        const reload = shouldPoll();
+        stopPolling();
+        if (reload) selectSession(sessionId);
+      } finally {
+        polling = false;
       }
     }, 1500);
   } catch (_) {

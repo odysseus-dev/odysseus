@@ -1530,7 +1530,7 @@ import { invalidateSettings } from './appConfig.js';
   // Background streaming support
   const _backgroundStreams = new Map(); // sessionId -> { status, accumulated, sourcesHtml, abortCtrl, query, metrics }
   const _activeStreams = new Map();     // sessionId -> { abortCtrl, holder, query, startedAt, cancelViewWork, finalizeView }
-  const _resumingStreams = new Set();   // sessionId -> a resumeStream() reader is live (re-attach lock)
+  const _resumingStreams = new Map();   // sessionId -> local resume AbortController
   const _terminalSavedStreams = new Set(); // sessionId -> canonical terminal event seen by active reader
   const _streamRunIds = new Map();      // sessionId -> opaque identity of the current send's detached run
   const _streamGenerations = new Map(); // sessionId -> generation of the current (latest) send
@@ -1541,6 +1541,14 @@ import { invalidateSettings } from './appConfig.js';
   let _webLockRelease = null;  // Function to release the Web Lock held during streaming
   let _staleStreamProbeInFlight = false;
   const STALE_LOCAL_STREAM_MS = 15000;
+
+  function _cancelResumedStream(sessionId) {
+    const controller = _resumingStreams.get(sessionId);
+    if (!controller) return false;
+    _resumingStreams.delete(sessionId);
+    controller.abort();
+    return true;
+  }
 
   /** Check if an SSE reader is still actively connected for a session. */
   function hasActiveStream(sessionId) {
@@ -2654,6 +2662,7 @@ import { invalidateSettings } from './appConfig.js';
     const streamSessionId = sessionModule.getCurrentSessionId();
     const streamGeneration = (_streamGenerations.get(streamSessionId) || 0) + 1;
     _streamGenerations.set(streamSessionId, streamGeneration);
+    _cancelResumedStream(streamSessionId);
     const _sendState = { generation: streamGeneration, abortCtrl: null };
     _sendStates.set(streamSessionId, _sendState);
     // The previous send's run identity dies with its ownership: a Stop after
@@ -6109,6 +6118,7 @@ import { invalidateSettings } from './appConfig.js';
         if (!_pendingContinue) {
           const _needsCanonicalTurnRebuild = !!(
             lastToolThread
+            || roundHolder !== holder
             || terminalFinalResponseRendered
             || _generatedImagesForTurn.length
           );
@@ -6582,7 +6592,8 @@ import { invalidateSettings } from './appConfig.js';
       // never attach the recovery reader to the wrong conversation.
       if (sessionId && sessionModule.getCurrentSessionId() !== sessionId) return;
       const resumed = await resumeStream(sessionId, holder || null);
-      if (!resumed && holder && holder.isConnected) {
+      if (!resumed && holder?.isConnected && sessionModule.getCurrentSessionId() === sessionId
+          && !hasActiveStream(sessionId)) {
         const body = holder.querySelector('.body');
         if (body) typewriterInto(body, 'Connection lost. The existing run could not be resumed.');
       }
@@ -6606,7 +6617,6 @@ import { invalidateSettings } from './appConfig.js';
         credentials: 'same-origin',
         cache: 'no-store',
       });
-      if (!_getForegroundStreamState() || _backgroundStreams.has(sid)) return;
       // The server now reports "no active stream" as 200 {status:"idle"} (an
       // older server used 404); a body with status "streaming" means it is NOT
       // stale. Accept both so the watchdog keeps working across deploys.
@@ -6615,7 +6625,8 @@ import { invalidateSettings } from './appConfig.js';
       try { _probe = await res.json(); } catch (_) { _probe = null; }
       const _noActiveStream = res.status === 404 || (res.ok && _probe &&
         typeof _probe.status === 'string' && _probe.status !== 'streaming');
-      if (!_noActiveStream) return;
+      if (!_noActiveStream || _getForegroundStreamState() !== active
+          || sessionModule.getCurrentSessionId() !== sid || _backgroundStreams.has(sid)) return;
 
       console.warn('[stream-watchdog] Local stream was stale and server has no active stream. Unlocking composer.');
       if (active.abortCtrl && !active.abortCtrl.signal.aborted) {
@@ -6711,6 +6722,11 @@ import { invalidateSettings } from './appConfig.js';
    * Called when user switches sessions mid-stream.
    */
   export function detachCurrentStream(sessionId) {
+    if (_cancelResumedStream(sessionId)) {
+      const foreground = _syncForegroundStreamGlobals();
+      if (!foreground && !_sendInFlight) updateSubmitButton('idle', document.querySelector('.send-btn'));
+      return;
+    }
     const active = sessionId ? _activeStreams.get(sessionId) : _getForegroundStreamState();
     if (!active || !active.abortCtrl) {
       // Not streaming — fall through to abort
@@ -6762,35 +6778,42 @@ import { invalidateSettings } from './appConfig.js';
   /**
    * Live-resume a chat run still streaming detached on the server (#2539).
    *
-   * On session re-entry, GET /api/chat/resume/{id} replays the run's buffer then
-   * streams live; reply tokens render as they arrive. On completion a plain text
-   * reply is finalized in place (canonical bubble via chatRenderer.addMessage, no
-   * reload); a "rich" reply (tool calls, sources, doc streaming, multi-round) is
-   * reloaded from the DB so its full render stays faithful. Returns true if it
-   * attached, false to let the caller fall back to spinner+poll.
+   * Reconcile the replay with saved messages in place so open tool cards
+   * survive. Return false when the caller should fall back to polling.
    */
-  export async function resumeStream(sessionId, replaceHolder = null) {
-    if (!sessionId) return false;
-    if (hasActiveStream(sessionId)) return false;
+export async function resumeStream(sessionId, replaceHolder = null) {
+  if (!sessionId || sessionModule.getCurrentSessionId() !== sessionId
+      || _resumingStreams.has(sessionId) || hasActiveStream(sessionId)) return false;
 
+  const controller = new AbortController();
+  const { signal } = controller;
+  _resumingStreams.set(sessionId, controller);
+  const ownsReplay = () => _resumingStreams.get(sessionId) === controller
+    && !signal.aborted && sessionModule.getCurrentSessionId() === sessionId;
+  try {
+    return await attach();
+  } finally {
+    if (_resumingStreams.get(sessionId) === controller) _resumingStreams.delete(sessionId);
+  }
+
+  async function attach() {
     let res;
     try {
-      res = await fetch(`${API_BASE}/api/chat/resume/${sessionId}`);
-    } catch (e) {
+      res = await fetch(`${API_BASE}/api/chat/resume/${sessionId}`, { signal });
+    } catch (_) {
       return false;
     }
     if (!res.ok || !res.body) return false;
-    const resumeRunId = res.headers.get('X-Odysseus-Run-Id') || '';
-    if (resumeRunId) _streamRunIds.set(sessionId, resumeRunId);
 
     const box = document.getElementById('chat-history');
-    if (!box) return false;
+    if (!box || !ownsReplay()) {
+      void res.body.cancel().catch(() => {});
+      return false;
+    }
+    const resumeRunId = res.headers.get('X-Odysseus-Run-Id') || '';
+    if (resumeRunId) _streamRunIds.set(sessionId, resumeRunId);
     if (replaceHolder && replaceHolder.parentNode) replaceHolder.remove();
 
-    // Block duplicate re-attach attempts while this reader is live. A dedicated
-    // set (not _backgroundStreams) so checkBackgroundStream doesn't mistake this
-    // for a same-tab POST stream and spawn its own spinner+poll on re-entry.
-    _resumingStreams.add(sessionId);
     _backgroundStreams.delete(sessionId);
     const submitBtn = document.querySelector('.send-btn');
     if (submitBtn) updateSubmitButton('streaming', submitBtn);
@@ -6810,8 +6833,9 @@ import { invalidateSettings } from './appConfig.js';
     let roundHolder = holder;
     let contentDiv = holder.querySelector('.stream-content');
     const replayMarker = document.createComment('live-stream-turn');
+    const replayMarkers = [replayMarker];
     box.appendChild(replayMarker);
-    const replayRendering = createTurnRendering({ root: box, start: replayMarker });
+    let replayRendering = createTurnRendering({ root: box, start: replayMarker });
     box.appendChild(holder);
     const replayNodes = [holder];
 
@@ -6821,14 +6845,18 @@ import { invalidateSettings } from './appConfig.js';
     uiModule.scrollHistory();
 
     const reader = res.body.getReader();
+    const cancelReader = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener('abort', cancelReader, { once: true });
     const decoder = new TextDecoder();
     let buffer = '';
     let roundText = '';
     let replayThinking = '';
     let replayMessageId = '';
+    let savedHolder = null;
+    let replayFollowups = null;
+    let replayImages = null;
     let docFenceOpened = false;
     let gotDelta = false;
-    let leftSession = false;
     let metricsData = null;
     let replayError = null;
     let canonicalTerminalSeen = false;
@@ -6838,20 +6866,27 @@ import { invalidateSettings } from './appConfig.js';
     // settles, with the same card the live stream and a reload show, so a chat
     // opened while its run was still going can still be answered with a click.
     let replayAskUser = null;
-    // "Rich" responses (tool calls, sources, doc streaming, multi-round) need the
-    // full canonical render, which is rebuilt from the saved DB record on reload.
-    // Plain text replies can be finalized in place without a reload.
-    let rich = false;
+    const isReplayCurrent = () => ownsReplay() && replayMarker.parentNode === box
+      && (!resumeRunId || _streamRunIds.get(sessionId) === resumeRunId);
 
     const cleanup = () => {
-      replayRendering.settle();
       try { spinner.destroy(); } catch (_) {}
-      _resumingStreams.delete(sessionId);
-      if (sessionModule.getCurrentSessionId && sessionModule.getCurrentSessionId() === sessionId) {
+      if (isReplayCurrent()) {
+        replayRendering.settle();
         if (submitBtn) updateSubmitButton('idle', submitBtn);
         if (sessionModule && sessionModule.clearStreaming) sessionModule.clearStreaming(sessionId);
         const input = uiModule.el && uiModule.el('message');
         if (input) input.disabled = false;
+      }
+    };
+
+    const renderExtras = (target) => {
+      if (replayFollowups?.length && !target.querySelector('.followup-suggestions')) {
+        target.insertAdjacentHTML('beforeend', chatRenderer.buildFollowups(replayFollowups));
+      }
+      const body = target.querySelector('.body');
+      if (body && replayImages?.length && !body.querySelector('.chat-images')) {
+        body.insertAdjacentHTML('beforeend', chatRenderer.buildImageResults(replayImages));
       }
     };
 
@@ -6880,9 +6915,13 @@ import { invalidateSettings } from './appConfig.js';
       if (scroll) uiModule.scrollHistory();
     };
 
+    const removeReplayMarkers = () => {
+      replayMarkers.forEach(marker => { if (marker && marker.parentNode) marker.remove(); });
+    };
+
     const removeReplayNodes = () => {
       replayNodes.forEach(node => { if (node && node.parentNode) node.remove(); });
-      replayMarker.remove();
+      removeReplayMarkers();
     };
 
     const startReplayRound = () => {
@@ -6947,29 +6986,76 @@ import { invalidateSettings } from './appConfig.js';
       readLoop:
       while (true) {
         // User left this session: stop rendering, the run continues server-side.
-        if (sessionModule.getCurrentSessionId &&
-            sessionModule.getCurrentSessionId() !== sessionId) {
-          leftSession = true;
-          try { await reader.cancel(); } catch (_) {}
+        if (!isReplayCurrent()) {
+          cancelReader();
           break;
         }
         const { done, value } = await reader.read();
+        if (!isReplayCurrent()) {
+          cancelReader();
+          break;
+        }
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const parts = buffer.split('\n\n');
         buffer = parts.pop();
         for (const part of parts) {
           const eventIsError = part.split('\n').some(l => l.trim() === 'event: error');
-          if (eventIsError) rich = true;
           const line = part.split('\n').find(l => l.startsWith('data: '));
           if (!line) continue;
           const payload = line.slice(6);
           if (payload === '[DONE]') {
-            try { await reader.cancel(); } catch (_) {}
+            cancelReader();
             break readLoop;
           }
           let json;
           try { json = JSON.parse(payload); } catch (_) { continue; }
+          if (!json || typeof json !== 'object' || Array.isArray(json)) continue;
+          if (json.type === 'followups') {
+            if (Array.isArray(json.data)) replayFollowups = json.data;
+            continue;
+          }
+          if (json.type === 'images') {
+            if (Array.isArray(json.data)) replayImages = json.data;
+            continue;
+          }
+          if (json.type === 'message_saved') {
+            replayMessageId = String(json.id || '');
+            if (replayMessageId) {
+              for (let node = replayMarker.previousElementSibling; node; node = node.previousElementSibling) {
+                if (node.matches('.msg-user')) break;
+                if (node.matches('.msg-ai') && node.dataset.dbId === replayMessageId) {
+                  savedHolder = node;
+                  replayNodes.forEach(replayNode => replayNode.remove());
+                  try { spinner.destroy(); } catch (_) {}
+                  break;
+                }
+              }
+            }
+            continue;
+          }
+          if (json.type === 'teacher_takeover') {
+            replayRendering.settle();
+            savedHolder = null;
+            replayMessageId = '';
+            metricsData = null;
+            replayFollowups = null;
+            replayImages = null;
+            replayError = null;
+            replayAskUser = null;
+            docFenceOpened = false;
+            canonicalTerminalSeen = false;
+            const note = chatRenderer.takeoverNote(json);
+            box.appendChild(note);
+            replayNodes.push(note);
+            const teacherMarker = document.createComment('live-stream-turn');
+            box.appendChild(teacherMarker);
+            replayMarkers.push(teacherMarker);
+            replayRendering = createTurnRendering({ root: box, start: teacherMarker });
+            startReplayRound();
+            continue;
+          }
+          if (savedHolder) continue;
           if (json.images_as_links) markdownModule.setImagesAsLinks(true);
           if (eventIsError || ['stable', 'complete', 'error', 'agent_terminal', 'chat_terminal'].includes(json.type)) replayRendering.settle();
           if (eventIsError) {
@@ -6995,15 +7081,12 @@ import { invalidateSettings } from './appConfig.js';
             roundText += json.delta;
             if (!docFenceOpened && (roundText.includes('```create_document\n') || roundText.includes('```document\n') || roundText.includes('```documen\n'))) {
               docFenceOpened = true;
-              rich = true;
             }
             if (!gotDelta) { gotDelta = true; try { spinner.destroy(); } catch (_) {} }
             renderDelta(json);
           } else if (json.type === 'doc_stream_open') {
-            rich = true;
             if (documentModule) documentModule.streamDocOpen(json.title || '', json.lang || '');
           } else if (json.type === 'doc_stream_delta') {
-            rich = true;
             if (documentModule) documentModule.streamDocDelta(json.content || json.delta || '');
           } else if (json.type === 'metrics') {
             metricsData = json.data || metricsData;
@@ -7013,16 +7096,10 @@ import { invalidateSettings } from './appConfig.js';
             if (metricsData) {
               chatRenderer.recordSessionMetricsCost(metricsData, sessionId);
             }
-          } else if (json.type === 'message_saved') {
-            replayMessageId = String(json.id || '');
           } else if (json.type === 'ask_user') {
-            rich = true;
             replayAskUser = json.data || null;
           } else if (json.type === 'fallback') {
             // Replay can attach after the selected route has already failed.
-            // Reflect the fallback immediately, then reload the canonical
-            // multi-round record when the detached run completes.
-            rich = true;
             const fallbackHolder = applyModelRouteEventState(json, holder, null, meta && meta.model);
             if (fallbackHolder) {
               _setRoleModelLabel(
@@ -7044,7 +7121,6 @@ import { invalidateSettings } from './appConfig.js';
               6000,
             );
           } else if (json.type === 'model_actual') {
-            rich = true;
             const modelHolder = applyModelRouteEventState(json, holder, null, meta && meta.model);
             if (modelHolder) {
               _setRoleModelLabel(
@@ -7063,7 +7139,6 @@ import { invalidateSettings } from './appConfig.js';
             // The server has already persisted canonical partial content plus
             // a sanitized failure note and actual route provenance.  Do not
             // finalize replayed deltas as a successful local-only answer.
-            rich = true;
             canonicalTerminalSeen = true;
             metricsData = json.data || metricsData;
             if (metricsData && resumeRunId) {
@@ -7071,11 +7146,7 @@ import { invalidateSettings } from './appConfig.js';
             }
             if (metricsData) displayMetrics(holder, metricsData);
           } else if (json.type === 'tool_start' || json.type === 'tool_output' ||
-                     json.type === 'tool_progress' || json.type === 'agent_step' ||
-                     json.type === 'web_sources' || json.type === 'rag_sources' ||
-                     json.type === 'research_progress' || json.type === 'research_sources' ||
-                     json.type === 'research_findings' || json.type === 'research_done') {
-            rich = true;
+                     json.type === 'tool_progress' || json.type === 'agent_step') {
             if (json.type === 'tool_start') {
               startReplayTool(json);
             } else if (json.type === 'tool_output') {
@@ -7091,51 +7162,54 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 progress.textContent = String(json.tail || json.message || '');
               }
-            } else if (json.type === 'teacher_takeover') {
-              const note = chatRenderer.takeoverNote(json);
-              box.appendChild(note);
-              replayNodes.push(note);
-              startReplayRound();
             } else if (json.type === 'agent_step') {
               if (replayRendering.accepts(json) && startsContinuationRound(json)) startReplayRound();
             }
           }
         }
       }
-    } catch (e) {
-      // Network drop or parse failure: fall through to the canonical reload.
-      rich = true;
+    } catch (_) {
+      cancelReader();
+    } finally {
+      signal.removeEventListener('abort', cancelReader);
     }
 
     cleanup();
+    if (!isReplayCurrent()) {
+      removeReplayNodes();
+      return true;
+    }
     if (docFenceOpened) _finishDocumentWritingStatus(holder, true);
-    if (leftSession) { removeReplayNodes(); return true; }
+    if (savedHolder?.isConnected) {
+      renderExtras(savedHolder);
+      removeReplayNodes();
+      return true;
+    }
 
-    const onThisSession = sessionModule.getCurrentSessionId &&
-                          sessionModule.getCurrentSessionId() === sessionId;
-
-    // A failure before substantive output has no persisted assistant record to
-    // recover through a canonical reload. Keep its sanitized provider/request
-    // error visible in the replay holder instead of deleting the only evidence.
-    if (onThisSession && replayError && !canonicalTerminalSeen) {
+    // The viewer can receive the error before a saved failure is available.
+    if (replayError && !canonicalTerminalSeen) {
+      if (roundHolder.style.display === 'none') {
+        roundHolder.style.display = '';
+        contentDiv = roundHolder.querySelector('.body') || contentDiv;
+      }
+      if (replayMessageId && !roundHolder.dataset.dbId) {
+        roundHolder.dataset.dbId = replayMessageId;
+      }
       const errorDiv = document.createElement('div');
       errorDiv.style.cssText = 'color: var(--color-error); font-style: italic; padding: 4px 0;';
       errorDiv.textContent = `[Error: ${replayError.message}]`;
       contentDiv.appendChild(errorDiv);
+      removeReplayMarkers();
       uiModule.scrollHistory();
       return true;
     }
 
-    const isReplayCurrent = () => sessionModule.getCurrentSessionId() === sessionId
-      && replayMarker.parentNode === box
-      && (!resumeRunId || _streamRunIds.get(sessionId) === resumeRunId);
-    if (!onThisSession || !isReplayCurrent()) { removeReplayNodes(); return true; }
     const scrollSnapshot = uiModule.captureHistoryScroll?.();
     // Reconcile only this saved answer. Rebuilding history would discard open
     // tool cards and resurrect drafts in clients with older history renderers.
     if (replayMessageId) {
       try {
-        const savedResponse = await fetch(`${API_BASE}/api/history/${encodeURIComponent(sessionId)}?limit=12`);
+        const savedResponse = await fetch(`${API_BASE}/api/history/${encodeURIComponent(sessionId)}?limit=12`, { signal });
         if (savedResponse.ok && isReplayCurrent()) {
           const data = await savedResponse.json();
           if (!isReplayCurrent()) { removeReplayNodes(); return true; }
@@ -7174,14 +7248,16 @@ import { invalidateSettings } from './appConfig.js';
           body.insertAdjacentHTML('beforeend', chatRenderer.buildRagSourcesBox(metricsData.rag_sources));
         }
       }
+      renderExtras(target);
       if (metricsData) displayMetrics(target, metricsData);
     }
     replayRendering.settle(replayAskUser?.kind === 'tool_approval' ? replayAskUser.question : '');
-    replayMarker.remove();
+    removeReplayMarkers();
     uiModule.restoreHistoryScroll?.(scrollSnapshot);
     if (replayAskUser) chatRenderer.renderAskUserCard(replayAskUser, { history: true });
     return true;
   }
+}
 
   /**
    * Check for background streams when switching to a session.

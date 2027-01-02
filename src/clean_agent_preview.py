@@ -13,7 +13,7 @@ import os
 import re
 import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -5335,6 +5335,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                       }
                       and (message.get('metadata') or {}).get('trusted') is False]
     groups = []
+    cancelled = set()
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
@@ -5346,6 +5347,10 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
             groups.append([{'role': 'user', 'content': _conversation_user_text(content), '_attachment_metadata': metadata or {}}])
         elif role == 'assistant' and groups:
             from src.background_tool_jobs import background_result_context
+            if (metadata or {}).get('stopped_before_answer') is True and len(groups[-1]) == 1:
+                cancelled.add(len(groups) - 1)
+            else:
+                cancelled.discard(len(groups) - 1)
             groups[-1].extend(background_result_context(metadata))
             saved = (metadata or {}).get('clean_v3_turn')
             if isinstance(saved, list):
@@ -5367,6 +5372,15 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
     current_text = _conversation_user_text(current.get('content', '')) if current else ''
     if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
         groups.append([{'role': 'user', 'content': current.get('content', '')}])
+    if cancelled:
+        from src.stopped_answers import asks_to_resume
+
+        # An interruption notice alone can still prompt the model to finish a
+        # cancelled task. Keep that pair only if the next turn resumed it.
+        groups = [
+            group for index, group in enumerate(groups)
+            if index not in cancelled or index + 1 == len(groups) or asks_to_resume(groups[index + 1][0])
+        ]
     # Preserve a small reference projection before whole-turn trimming can
     # discard a large search result. Never scan older unrelated topics.
     from src.turn_contract import result_reference_followup
@@ -6970,6 +6984,7 @@ async def preview_lines_until_finish(response, finish_event=None):
         return
     iterator = response.aiter_lines().__aiter__()
     finish_task = asyncio.create_task(finish_event.wait())
+    read_task = None
     try:
         while True:
             if finish_task.done():
@@ -6977,8 +6992,6 @@ async def preview_lines_until_finish(response, finish_event=None):
             read_task = asyncio.create_task(iterator.__anext__())
             done, _ = await asyncio.wait({read_task, finish_task}, return_when=asyncio.FIRST_COMPLETED)
             if finish_task in done:
-                read_task.cancel()
-                await asyncio.gather(read_task, return_exceptions=True)
                 return
             try:
                 yield read_task.result()
@@ -6986,7 +6999,11 @@ async def preview_lines_until_finish(response, finish_event=None):
                 return
     finally:
         finish_task.cancel()
-        await asyncio.gather(finish_task, return_exceptions=True)
+        if read_task is None:
+            await asyncio.gather(finish_task, return_exceptions=True)
+        else:
+            read_task.cancel()
+            await asyncio.gather(finish_task, read_task, return_exceptions=True)
 
 
 from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authority
@@ -8393,7 +8410,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 async with (_ReadyToolCall('ui_control', panel_args) if opens_panel else preview_model_response(
                     client, endpoint_url, headers, request, context_recovery,
                     omit_max_tokens=omit_max_tokens_this_round,
-                )) as response:
+                )) as response, AsyncExitStack() as response_readers:
                     # vLLM without a reasoning parser sends Ajax's thinking as text, tagged only at its end.
                     untagged_thinking = (
                         progressive_thinking and is_ajax_model(model)
@@ -8405,7 +8422,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         agent_runs.get_finish_event(session_id)
                         if active_editor_target and successful_write else None
                     )
-                    async for line in preview_lines_until_finish(response, finish_event):
+                    lines = await response_readers.enter_async_context(
+                        aclosing(preview_lines_until_finish(response, finish_event)),
+                    )
+                    async for line in lines:
                         if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                             finish_during_stream = True
                             break
@@ -11238,10 +11258,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         return
     except httpx.TimeoutException as exc:
         logging.getLogger(__name__).warning('Clean v3 provider request timed out: %s', type(exc).__name__)
-        detail = (
-            'The model did not reply in time. It may still be busy reading a long prompt or loading. '
-            'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
-        )
+        if isinstance(exc, httpx.ReadTimeout):
+            detail = (
+                'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+                'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
+            )
+        else:
+            detail = 'The selected model provider timed out. Retry or choose another model.'
         yield f'event: error\ndata: {json.dumps({"status": 504, "error": detail, "error_category": "provider_timeout"})}\n\n'
         return
     except Exception:
