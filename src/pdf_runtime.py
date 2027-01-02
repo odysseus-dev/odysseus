@@ -1,9 +1,11 @@
 """Small helpers for optional PDF runtime dependencies."""
 
-PDF_VIEWER_PYMUPDF_MISSING = (
-    "PDF viewer requires PyMuPDF. Install optional PDF dependencies with "
-    "`pip install -r requirements-optional.txt` (PyMuPDF is AGPL-3.0)."
+PYMUPDF_INSTALL_HINT = (
+    "It is not installed by default because of its licence (AGPL-3.0). An administrator can "
+    "install `pymupdf` in Cookbook > Dependencies and then restart Odysseus. "
+    "Without Docker, `pip install -r requirements-optional.txt` works too."
 )
+PDF_VIEWER_PYMUPDF_MISSING = f"The PDF viewer needs PyMuPDF. {PYMUPDF_INSTALL_HINT}"
 
 
 def load_pymupdf_for_pdf_viewer():

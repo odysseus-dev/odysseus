@@ -9,6 +9,8 @@ import logging
 import re
 from typing import Any
 
+from src.pdf_runtime import PYMUPDF_INSTALL_HINT
+
 # PyMuPDF is an OPTIONAL dependency (AGPL-3.0), required ONLY for the PDF
 # form-filling feature implemented in this module. The MIT core imports fine
 # without it; calling these functions without PyMuPDF raises a clear error.
@@ -20,10 +22,7 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
-_PYMUPDF_MISSING = (
-    "PDF form features require PyMuPDF, an optional dependency. Install it with "
-    "`pip install -r requirements-optional.txt` (note: PyMuPDF is AGPL-3.0)."
-)
+_PYMUPDF_MISSING = f"PDF form features need PyMuPDF. {PYMUPDF_INSTALL_HINT}"
 
 # Reserved PDF appearance-state name for an unchecked checkbox.
 _PDF_OFF_STATE = "Off"

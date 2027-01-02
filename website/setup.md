@@ -37,7 +37,9 @@ cd odysseus
 cp .env.example .env       # optional, but recommended for explicit defaults
 docker compose up -d --build
 ```
-To include optional extras in the image (PDF viewer; AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
+**PDF pages and forms:** the image does not include PyMuPDF (AGPL-3.0), which Odysseus needs to show PDF pages and to fill in and sign PDF forms. Without it, Odysseus still reads the text of a PDF. To add it, sign in as an administrator, open **Cookbook > Dependencies**, install `pymupdf` and run `docker compose restart odysseus`. It is stored in `APP_COOKBOOK_DIR` (default `./cookbook-data`), so it stays when the container is recreated. If a later image uses a newer Python version, install it again.
+
+If you build the image yourself, `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up` adds all optional extras instead. Pulling a published image replaces that build.
 
 **Official Docker images.** The compose files reference the official multi-arch image `ghcr.io/odysseus-dev/odysseus`, which CI (the `ci / docker publish` workflow) publishes on every push to `main` and `dev`. When the image is reachable, Compose pulls it instead of building — so the same files work on hosts without a build toolchain (Portainer stacks, Coolify, etc.). `--build` forces a local build regardless.
 
@@ -619,7 +621,7 @@ A grab-bag of small gotchas that otherwise turn into long debugging sessions.
 | Package | Feature unlocked |
 |---------|-----------------|
 | `kokoro`, `soundfile` | Local Kokoro-82M text-to-speech on a CUDA GPU. The pinned Kokoro release supports Odysseus installs on Python 3.11-3.12; these packages are intentionally skipped on Python 3.13+ (including the Python 3.14 container image). |
-| `PyMuPDF` | PDF page rendering in the side viewer panel and form-filling. (Note: AGPL-3.0) |
+| `PyMuPDF` | Showing PDF pages in the side panel, and filling in and signing PDF forms. (Note: AGPL-3.0) Can also be installed in **Cookbook > Dependencies**; restart Odysseus afterwards. |
 
 Install the optional set only when you need these features:
 
