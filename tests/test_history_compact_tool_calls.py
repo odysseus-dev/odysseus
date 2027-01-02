@@ -292,6 +292,20 @@ def test_registered_manual_compact_route_uses_session_owner(monkeypatch):
     )
 
 
+def test_compacting_a_discuss_chat_keeps_its_report(monkeypatch):
+    text = "=== REPORT ===\n" + "finding " * 1000
+    report = ChatMessage("system", text, metadata={"research_spinoff_from": "rp-1"})
+    turns = [ChatMessage(role, f"{role} {number}") for number in range(5) for role in ("user", "assistant")]
+    response, captured, manager = _registered_compact_response(monkeypatch, [report, *turns])
+
+    assert response.status_code == 200
+    kept_report, summary, *recent = manager.replaced_messages
+    assert kept_report is report and report.content == text
+    assert summary.metadata["compacted"] is True
+    assert recent == turns[-4:]
+    assert "REPORT" not in captured["messages"][1]["content"]
+
+
 def test_registered_manual_compact_route_rejects_active_agent_run(monkeypatch):
     response, captured, manager = _registered_compact_response(
         monkeypatch,
