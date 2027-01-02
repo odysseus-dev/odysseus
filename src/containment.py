@@ -103,7 +103,7 @@ _LINUX_SANDBOX: Optional[bool] = None
 def _platform_has_sandbox() -> bool:
     """Whether commands can be contained here. Checked once; some Linux kernels (Unraid) allow neither mechanism."""
     global _LINUX_SANDBOX
-    if not sys.platform.startswith("linux"):
+    if IS_WINDOWS or not sys.platform.startswith("linux"):
         return False
     if _LINUX_SANDBOX is None:
         # A second try, so that one slow check on a busy machine does not count as no sandbox.
