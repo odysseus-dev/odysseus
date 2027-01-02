@@ -179,6 +179,16 @@ _PLAN_MODE_KNOWN_MUTATORS = {
 } | whatsapp.DRAFT_TOOLS | whatsapp.SEND_TOOLS
 
 
+def browser_window_disabled_tools() -> Set[str]:
+    """Every tool but the private browser, for a message typed in the browser window."""
+    import src.agent_tools  # noqa: F401
+    from src.tool_capabilities import KNOWN_CAPABILITY_TOOLS
+    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+
+    names = {(schema.get("function") or {}).get("name") for schema in FUNCTION_TOOL_SCHEMAS}
+    return ({name for name in names if name} | set(KNOWN_CAPABILITY_TOOLS)) - {"private_browser"}
+
+
 def plan_mode_disabled_tools() -> Set[str]:
     """Tool names to add to the denylist in plan mode.
 

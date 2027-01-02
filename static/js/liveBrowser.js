@@ -3,6 +3,7 @@
 
 import * as Modals from './modalManager.js';
 import { makeWindowDraggable } from './windowDrag.js';
+import markdownModule from './markdown.js?v=20261231release104a';
 
 const STYLE_ID = 'live-browser-styles';
 const MODAL_ID = 'live-browser-modal';
@@ -61,6 +62,7 @@ let wheelTimer = 0;
 let wheelAcc = null;
 let tabs = [];
 let tabsTimer = 0;
+let agentTab = '';
 let tabsEl = null;
 let mobileViewportKey = '';
 let viewportTimer = 0;
@@ -77,12 +79,6 @@ function ensureStyles() {
   style.textContent = `
   #live-browser-modal .modal-content.lb-shell{width:min(1180px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);display:flex;flex-direction:column;padding:0;overflow:hidden;position:relative;background:var(--bg);}
   .lb-head{display:flex;align-items:flex-end;background:var(--bg);padding:6px 8px 0;border-bottom:1px solid var(--border,#2a2a2c);}
-  .lb-priv{display:flex;align-items:center;gap:6px;flex:none;color:var(--muted,#8a8a8f);padding-bottom:7px;margin-right:8px;}
-  .lb-priv-icon,.lb-priv-fallback{width:16px;height:16px;flex:none;display:block;border-radius:3px;object-fit:contain;}
-  .lb-priv-fallback{opacity:.8;}
-  .lb-priv-icon[hidden],.lb-priv-fallback[hidden]{display:none;}
-  .lb-dot{width:7px;height:7px;border-radius:50%;background:#666;flex-shrink:0;position:relative;left:-2px;}
-  .lb-dot.on{background:var(--green,#98c379);box-shadow:0 0 8px rgba(152,195,121,.5);}
   .lb-status{font-size:11px;color:var(--muted,#8a8a8f);}
   .lb-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
   .lb-head-actions{display:flex;align-items:center;gap:2px;margin-left:auto;flex-shrink:0;align-self:center;}
@@ -97,6 +93,7 @@ function ensureStyles() {
   .lb-tab{display:flex;align-items:center;gap:5px;max-width:190px;min-width:72px;height:30px;padding:0 5px 0 10px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--muted,#8a8a8f);font-size:11px;cursor:pointer;white-space:nowrap;margin-bottom:-1px;}
   .lb-tab:hover{background:rgba(255,255,255,.05);color:var(--text,#e6e6e6);}
   .lb-tab.active{background:var(--panel,#141415);border-color:var(--border,#2a2a2c);color:var(--text,#e6e6e6);}
+  .lb-tab.lb-tab-agent{box-shadow:inset 0 2px 0 var(--red,#e06c5a);}
   .lb-tab-icon{position:relative;width:11px;height:11px;flex:none;display:inline-flex;align-items:center;justify-content:center;opacity:.65;}
   .lb-tab.active .lb-tab-icon{opacity:.9;}
   .lb-tab-favicon{position:absolute;inset:0;width:11px;height:11px;border-radius:2px;object-fit:contain;background:transparent;}
@@ -141,30 +138,43 @@ function ensureStyles() {
   .lb-agent-model svg{flex:none;opacity:.65;}
   .lb-agent-input{flex:1;min-width:0;height:32px;background:transparent;border:0;border-radius:0;color:var(--text,#e6e6e6);padding:0 2px;font-size:13px;outline:none;}
   .lb-agent-input::placeholder{color:color-mix(in srgb,var(--muted,#8a8a8f) 88%,transparent);}
-  .lb-agent-input:focus{outline:none;}
-  .lb-agent-send{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;background:linear-gradient(180deg,color-mix(in srgb,var(--red,#e06c5a) 92%,#fff 8%),var(--red,#e06c5a));color:#fff;cursor:pointer;padding:0;box-shadow:0 2px 7px color-mix(in srgb,var(--red,#e06c5a) 32%,transparent);transition:transform .15s,filter .15s,box-shadow .15s;}
-  .lb-agent-send:hover{filter:brightness(1.07);transform:translateY(-1px);box-shadow:0 4px 11px color-mix(in srgb,var(--red,#e06c5a) 38%,transparent);}
-  .lb-agent-send:active{transform:translateY(0);filter:brightness(.97);}
+  .lb-agent-input:focus{outline:none;background:transparent!important;box-shadow:none!important;}
+  .lb-agent-send{flex:none;width:32px;min-width:32px;height:32px;display:flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:var(--send-btn-bg,var(--red,#e06c5a));color:#fff;cursor:pointer;padding:0;overflow:hidden;transition:background .25s,color .25s,opacity .1s;}
+  .lb-agent-send:hover{background:var(--send-btn-hover,color-mix(in srgb,var(--red,#e06c5a) 80%,white));}
+  .lb-agent-send.lb-send-empty{background:color-mix(in srgb,var(--send-btn-bg,var(--red,#e06c5a)) 30%,var(--panel,#2a2a2a));color:var(--fg,#e6e6e6);border:1px solid var(--border,#2a2a2c);}
+  .lb-agent-send.anim-launch{overflow:visible;}
+  .lb-agent-send.anim-launch svg{animation:btn-launch .3s cubic-bezier(.6,0,.4,1) forwards;}
+  .lb-agent-send.anim-land svg{animation:btn-land .25s cubic-bezier(.34,1.56,.64,1);}
+  .lb-agent-send[data-phase="processing"]:not(.anim-launch):not(.anim-land) svg{animation:siren-icon 1.5s ease-in-out infinite;}
+  .lb-agent-send[data-phase="receiving"]:not(.anim-launch):not(.anim-land) svg{animation:quarter-turn 2s cubic-bezier(.4,0,.2,1) infinite;}
+  @media (prefers-reduced-motion:reduce){.lb-agent-send svg{animation:none!important;}}
   .lb-agent-last-btn{position:relative;flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:1px solid var(--border,#2a2a2c);border-radius:9px;color:var(--muted,#8a8a8f);padding:0;cursor:pointer;transition:color .15s,border-color .15s,background .15s;}
   .lb-agent-last-btn:hover{color:var(--text,#e6e6e6);border-color:color-mix(in srgb,var(--red,#e06c5a) 40%,var(--border,#2a2a2c));background:color-mix(in srgb,var(--bg,#211f23) 90%,transparent);}
   .lb-agent-last-btn.has-new::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--red,#e06c5a);box-shadow:0 0 0 2px var(--panel,#141415);pointer-events:none;}
-  .lb-agent-last-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:8;max-height:300px;overflow:auto;padding:10px 12px;background:var(--panel,#141415);border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 80%,var(--red,#e06c5a) 20%);border-radius:12px;color:var(--text,#e6e6e6);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 10px 30px rgba(0,0,0,.4);}
+  .lb-agent-last-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:8;max-height:min(300px,45vh);overflow:auto;padding:10px 14px;background:var(--panel,#141415);border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 80%,var(--red,#e06c5a) 20%);border-radius:12px;color:var(--fg,#e6e6e6);font-size:13px;line-height:1.5;overflow-wrap:anywhere;box-shadow:0 10px 30px rgba(0,0,0,.4);}
   .lb-agent-last-pop[hidden]{display:none;}
-  .lb-agent-last-pop p{margin:0 0 6px;}
-  .lb-agent-last-pop ul,.lb-agent-last-pop ol{margin:4px 0 6px;padding-left:18px;}
-  .lb-agent-last-pop li{margin:2px 0;}
+  .lb-reply-step{color:var(--muted,#8a8a8f);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .lb-reply-step:empty,.lb-reply:empty{display:none;}
+  .lb-reply-step:not(:empty) + .lb-reply:not(:empty){margin-top:6px;}
+  .lb-reply > *,.lb-reply .stream-content > *{margin:8px 0;}
+  .lb-reply > :first-child,.lb-reply .stream-content > :first-child{margin-top:0;}
+  .lb-reply > :last-child,.lb-reply .stream-content > :last-child{margin-bottom:0;}
+  .lb-reply p:empty{display:none;}
+  .lb-reply ul,.lb-reply ol{padding-left:20px;}
+  .lb-reply li{margin:3px 0;}
+  .lb-reply li > p{margin:0;}
+  .lb-reply table{border-collapse:collapse;max-width:100%;}
+  .lb-reply th,.lb-reply td{border:1px solid var(--border,#2a2a2c);padding:4px 8px;text-align:left;vertical-align:top;}
+  .lb-reply blockquote{padding-left:10px;border-left:2px solid var(--border,#2a2a2c);}
+  .lb-reply img{max-width:100%;height:auto;}
   .lb-agent-last-pop a{color:var(--red,#e06c5a);text-decoration:underline;word-break:break-word;}
   .lb-agent-last-pop strong{font-weight:700;color:var(--text,#e6e6e6);}
   .lb-agent-last-pop code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;background:color-mix(in srgb,var(--fg,#e6e6e6) 10%,transparent);padding:1px 4px;border-radius:4px;}
   .lb-agent-last-pop pre{white-space:pre-wrap;margin:6px 0;padding:8px;border-radius:6px;background:color-mix(in srgb,var(--fg,#e6e6e6) 8%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;}
   .lb-agent-last-pop h1,.lb-agent-last-pop h2,.lb-agent-last-pop h3{font-size:13px;margin:8px 0 4px;}
-  .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
   .lb-agent-working{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));}
   .lb-agent-working .lb-agent-spark{animation:lb-spark-pulse .7s ease-in-out infinite;opacity:1;}
-  .lb-agent-send.lb-agent-stop{background:linear-gradient(180deg,color-mix(in srgb,var(--fg,#e6e6e6) 30%,#000 10%),color-mix(in srgb,var(--fg,#e6e6e6) 18%,#000 20%));color:#fff;animation:lb-stop-pulse 1.2s ease-in-out infinite;}
-  @keyframes lb-stop-pulse{0%,100%{transform:scale(1);box-shadow:0 2px 7px rgba(0,0,0,.25);}50%{transform:scale(.94);box-shadow:0 0 0 3px color-mix(in srgb,var(--red,#e06c5a) 18%,transparent);}}
   .lb-agent-working .lb-agent-input{opacity:.65;}
-  @keyframes lb-agent-spin{to{transform:rotate(360deg);}}
   .lb-blocked{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:10001;max-width:calc(100% - 24px);background:color-mix(in srgb,var(--panel,#141415) 92%,var(--red,#e06c5a));border:1px solid color-mix(in srgb,var(--red,#e06c5a) 45%,var(--border,#2a2a2c));border-radius:8px;padding:9px 12px;font-size:12px;line-height:1.45;color:var(--text,#e6e6e6);box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center;pointer-events:none;}
   .lb-blocked[hidden]{display:none;}
   .lb-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#0b0b0c;z-index:1;}
@@ -191,7 +201,6 @@ function ensureStyles() {
   @media (max-width:720px),(pointer:coarse){
     #live-browser-modal#live-browser-modal > .modal-content.lb-shell{width:100vw!important;max-width:100vw!important;height:var(--sheet-height)!important;max-height:var(--sheet-height)!important;border-radius:14px 14px 0 0!important;border:0!important;margin-bottom:0!important;align-self:flex-end!important;}
     .lb-head{padding:5px 8px 0 10px;}
-    .lb-priv{margin-right:5px;padding-bottom:6px;}
     .lb-bar{padding:6px;gap:4px;}
     .lb-tab{min-width:0;max-width:118px;height:28px;padding-left:6px;}
     .lb-tab-new{width:24px;height:24px;margin-bottom:2px;}
@@ -210,13 +219,6 @@ function ensureStyles() {
 
 function setStatus(text, on) {
   if (statusEl) statusEl.textContent = text;
-  overlay?.querySelector('.lb-dot')?.classList.toggle('on', !!on);
-  const badge = overlay?.querySelector('.lb-priv');
-  if (badge) {
-    const label = `Browser — ${text}`;
-    badge.title = label;
-    badge.setAttribute('aria-label', label);
-  }
 }
 
 function setNavEnabled(on) {
@@ -724,12 +726,7 @@ function build() {
   overlay.innerHTML = `
     <div class="modal-content lb-shell" role="dialog" aria-modal="true" aria-label="Browser">
       <div class="modal-header lb-head">
-        <span class="lb-priv" title="Browser — Not running" aria-label="Browser">
-          <img class="lb-priv-icon" width="16" height="16" alt="" referrerpolicy="no-referrer" hidden>
-          <svg class="lb-priv-fallback" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20"/><circle cx="6" cy="6.5" r="0.7" fill="currentColor"/><circle cx="9" cy="6.5" r="0.7" fill="currentColor"/></svg>
-          <span class="lb-dot"></span>
-          <span class="lb-status lb-sr">Not running</span>
-        </span>
+        <span class="lb-status lb-sr" role="status">Not running</span>
         <div class="lb-tabs" role="tablist"></div>
         <button type="button" class="lb-icon lb-tab-new" title="New tab" aria-label="New tab">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -793,7 +790,7 @@ function build() {
         <button type="button" class="lb-agent-last-btn" title="Read last agent reply" aria-label="Read last agent reply" aria-expanded="false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         </button>
-        <div class="lb-agent-last-pop" hidden></div>
+        <div class="lb-agent-last-pop" hidden><div class="lb-reply-step" role="status"></div><div class="lb-reply"></div></div>
       </form>
       <div class="lb-bookmarks hidden">
         <div class="lb-bm-head"><span>Favorites</span><button type="button" class="lb-icon lb-bm-close" title="Close" aria-label="Close favorites">✖</button></div>
@@ -843,23 +840,61 @@ function build() {
   const agentSendBtn = overlay.querySelector('.lb-agent-send');
   const agentLastBtn = overlay.querySelector('.lb-agent-last-btn');
   const agentLastPop = overlay.querySelector('.lb-agent-last-pop');
+  const agentStepEl = overlay.querySelector('.lb-reply-step');
+  const agentReplyEl = overlay.querySelector('.lb-reply');
   let agentReplySeen = null;
   let agentWorking = false;
+  let agentPreviousPrompt = null;
+  let agentRefreshTimer = 0;
+  const AGENT_STEPS = { open: 'Opening', goto: 'Opening', navigate: 'Opening', search: 'Searching', click: 'Clicking', fill: 'Typing', type: 'Typing', press: 'Pressing', scroll: 'Scrolling', read: 'Reading the page', snapshot: 'Reading the page', screenshot: 'Looking at the page' };
+  const latestTurn = () => {
+    const rows = [...(document.getElementById('chat-history')?.children || [])];
+    const at = rows.findLastIndex(row => row.classList.contains('msg-user'));
+    if (agentWorking && rows[at] === agentPreviousPrompt) return [];
+    return rows.slice(at + 1);
+  };
   // `nodes` are copies of what the chat already shows. Writing their HTML back
   // would parse the reply a second time.
-  const readLastAgentReply = () => {
-    if (agentWorking) return { key: '', nodes: ['Agent is still working…'] };
-    const msgs = [...document.querySelectorAll('#chat-history .msg-ai')];
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const body = msgs[i].querySelector('.body') || msgs[i];
-      const clone = body.cloneNode(true);
-      clone.querySelectorAll('.thinking-section,.msg-footer,.msg-actions,.followup-suggestions,.msg-sources,button,script,style,.typing-indicator').forEach(n => n.remove());
-      const text = String(clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-      if (text && !/^Generating response\b/i.test(text)) return { key: clone.innerHTML, nodes: [...clone.childNodes] };
+  const replyOf = (row) => {
+    if (!row?.classList.contains('msg-ai')) return null;
+    const body = row.querySelector('.body') || row;
+    const clone = body.cloneNode(true);
+    clone.querySelectorAll('.thinking-section,.msg-footer,.msg-actions,.followup-suggestions,.msg-sources,.sources-section,.ai-spinner,button,script,style,.typing-indicator').forEach(n => n.remove());
+    clone.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
+    const wrapped = clone.querySelectorAll('pre > code.language-markdown, pre > code.language-md');
+    if (wrapped.length === 1 && wrapped[0].textContent.trim() === clone.textContent.trim()) {
+      // Some models put the whole reply in one Markdown block.
+      clone.innerHTML = markdownModule.mdToHtml(wrapped[0].textContent);
     }
-    return { key: '', nodes: ['No agent reply yet.'] };
+    return clone.textContent.trim() || clone.querySelector('img') ? { key: clone.innerHTML, nodes: [...clone.childNodes] } : null;
   };
-  const showLastAgentReply = () => agentLastPop.replaceChildren(...readLastAgentReply().nodes);
+  const currentAgentStep = (rows) => {
+    const last = rows.at(-1);
+    if (replyOf(last)) return '';
+    const node = last?.querySelector('.agent-thread-node.running');
+    if (node) {
+      const raw = (node.querySelector('.private-browser-preview-status')?.textContent || '').trim();
+      const [, action, detail] = raw.match(/^(\w+)(?::\s*(.*))?$/s) || [];
+      const verb = AGENT_STEPS[action?.toLowerCase()];
+      if (!verb) return raw || 'Working…';
+      return /page$/.test(verb) ? `${verb}…` : `${verb} ${detail || ''}`.trim() + '…';
+    }
+    return last?.querySelector('.live-think-toggle') ? 'Thinking…' : 'Working…';
+  };
+  const readLastAgentReply = () => {
+    for (const row of latestTurn().reverse()) {
+      const reply = replyOf(row);
+      if (reply) return reply;
+    }
+    return { key: '', nodes: [] };
+  };
+  const showLastAgentReply = () => {
+    const atEnd = agentLastPop.scrollHeight - agentLastPop.scrollTop - agentLastPop.clientHeight < 24;
+    const { nodes } = readLastAgentReply();
+    agentReplyEl.replaceChildren(...nodes);
+    agentStepEl.textContent = agentWorking ? currentAgentStep(latestTurn()) : (nodes.length ? '' : 'No agent reply yet.');
+    if (agentWorking && atEnd) agentLastPop.scrollTop = agentLastPop.scrollHeight;
+  };
   const refreshAgentLastPop = () => {
     if (!agentLastPop || agentLastPop.hidden) return;
     showLastAgentReply();
@@ -869,17 +904,30 @@ function build() {
     agentLastBtn?.classList.remove('has-new');
   };
   markAgentReplySeen();
+  const setAgentPopOpen = (open) => {
+    agentLastPop.hidden = !open;
+    agentLastBtn?.setAttribute('aria-expanded', String(open));
+    if (open) showLastAgentReply();
+  };
+  const chatHistory = document.getElementById('chat-history');
+  const agentReplyWatch = new MutationObserver(() => {
+    if (agentRefreshTimer) return;
+    agentRefreshTimer = setTimeout(() => {
+      agentRefreshTimer = 0;
+      if (agentWorking) {
+        const phase = document.querySelector('.send-btn')?.dataset.phase;
+        if (phase === 'processing' || phase === 'receiving') agentSendBtn.dataset.phase = phase;
+      }
+      refreshAgentLastPop();
+    }, 100);
+  });
   const toggleAgentLastPop = (e) => {
     if (!agentLastPop) return;
     e?.preventDefault?.();
     e?.stopPropagation?.();
     const nextOpen = agentLastPop.hidden;
-    agentLastPop.hidden = !nextOpen;
-    agentLastBtn?.setAttribute('aria-expanded', String(nextOpen));
-    if (nextOpen) {
-      showLastAgentReply();
-      markAgentReplySeen();
-    }
+    setAgentPopOpen(nextOpen);
+    if (nextOpen) markAgentReplySeen();
   };
   agentLastBtn?.addEventListener('click', toggleAgentLastPop);
   agentLastPop?.addEventListener('click', async (e) => {
@@ -889,8 +937,7 @@ function build() {
     if (!/^https?:\/\//i.test(href)) return;
     e.preventDefault();
     e.stopPropagation();
-    agentLastPop.hidden = true;
-    agentLastBtn?.setAttribute('aria-expanded', 'false');
+    setAgentPopOpen(false);
     if (running) {
       await tabAction('new', null, href);
     } else if (urlInput) {
@@ -901,23 +948,48 @@ function build() {
   });
   document.addEventListener('click', (e) => {
     if (!agentLastPop || agentLastPop.hidden) return;
-    if (agentLastPop.contains(e.target) || agentLastBtn?.contains(e.target)) return;
-    agentLastPop.hidden = true;
-    agentLastBtn?.setAttribute('aria-expanded', 'false');
+    if (!stage?.contains(e.target)) return;
+    setAgentPopOpen(false);
   });
-  const AGENT_SEND_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+  const AGENT_SEND_ICON = window._odysseusBtnIcons?.send
+    || '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
   const AGENT_STOP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+  const swapSendIcon = (icon, anim) => {
+    agentSendBtn.classList.remove('anim-launch', 'anim-land');
+    agentSendBtn.innerHTML = icon;
+    if (!anim) return;
+    void agentSendBtn.offsetWidth;
+    agentSendBtn.classList.add(anim);
+  };
+  const syncSendEmpty = () => agentSendBtn?.classList.toggle('lb-send-empty', !agentWorking && !agentInput?.value.trim());
+  agentInput?.addEventListener('input', syncSendEmpty);
+  if (agentSendBtn) swapSendIcon(AGENT_SEND_ICON);
+  syncSendEmpty();
+  agentSendBtn?.addEventListener('animationend', () => agentSendBtn.classList.remove('anim-land'));
   const setAgentWorking = (on) => {
     agentWorking = !!on;
     agentForm?.classList.toggle('lb-agent-working', agentWorking);
+    if (agentWorking) {
+      agentReplyWatch.observe(chatHistory, { childList: true, subtree: true, characterData: true });
+      setAgentPopOpen(true);
+    } else {
+      agentReplyWatch.disconnect();
+    }
     if (agentSendBtn) {
-      agentSendBtn.disabled = false;
-      agentSendBtn.classList.toggle('lb-agent-stop', agentWorking);
-      agentSendBtn.innerHTML = agentWorking ? AGENT_STOP_ICON : AGENT_SEND_ICON;
+      if (agentWorking) {
+        agentSendBtn.dataset.phase = 'processing';
+        swapSendIcon(AGENT_SEND_ICON, 'anim-launch');
+        setTimeout(() => { if (agentWorking) swapSendIcon(AGENT_STOP_ICON, 'anim-land'); }, 300);
+      } else {
+        delete agentSendBtn.dataset.phase;
+        swapSendIcon(AGENT_SEND_ICON, 'anim-land');
+      }
       const label = agentWorking ? 'Stop agent' : 'Send to agent';
       agentSendBtn.title = label;
       agentSendBtn.setAttribute('aria-label', label);
     }
+    syncSendEmpty();
+    renderTabs();
     if (agentInput) {
       agentInput.disabled = agentWorking;
       agentInput.placeholder = agentWorking ? 'Agent is working…' : 'Ask the agent to use this browser';
@@ -928,13 +1000,19 @@ function build() {
     if (!agentWorking) return;
     if (!e.detail?.active) {
       setAgentWorking(false);
-      if (agentLastPop?.hidden) {
-        const latest = readLastAgentReply().key;
-        if (latest && latest !== agentReplySeen) agentLastBtn?.classList.add('has-new');
-      } else {
-        refreshAgentLastPop();
-        markAgentReplySeen();
-      }
+      const finish = () => {
+        if (agentWorking) return;
+        if (agentLastPop?.hidden) {
+          const latest = readLastAgentReply().key;
+          if (latest && latest !== agentReplySeen) agentLastBtn?.classList.add('has-new');
+        } else {
+          refreshAgentLastPop();
+          markAgentReplySeen();
+        }
+      };
+      finish();
+      // The chat renders the finished message once more after the stream ends.
+      setTimeout(finish, 600);
     }
   });
   const submitAgentForm = async () => {
@@ -943,7 +1021,8 @@ function build() {
     if (!text) return;
     const sendPrompt = window.chatModule?.sendAgentPrompt;
     if (!sendPrompt) { setStatus('Chat is not ready', false); return; }
-    const result = await sendPrompt(`Use private_browser: ${text}`);
+    agentPreviousPrompt = [...document.querySelectorAll('#chat-history > .msg-user')].at(-1) || null;
+    const result = await sendPrompt(`Use private_browser: ${text}`, { toolScope: 'browser' });
     if (result?.ok) {
       agentInput.value = '';
       setAgentWorking(true);
@@ -1252,10 +1331,11 @@ function renderTabs() {
   tabsEl.innerHTML = '';
   for (const tab of tabs) {
     const el = document.createElement('div');
-    el.className = 'lb-tab' + (tab.active ? ' active' : '');
+    const agentHere = tab.id === agentTab && !!overlay?.querySelector('.lb-agent-working');
+    el.className = 'lb-tab' + (tab.active ? ' active' : '') + (agentHere ? ' lb-tab-agent' : '');
     el.setAttribute('role', 'tab');
     el.setAttribute('aria-selected', tab.active ? 'true' : 'false');
-    el.title = tab.url || _tabLabel(tab);
+    el.title = (agentHere ? 'The agent is working in this tab\n' : '') + (tab.url || _tabLabel(tab));
     const icon = document.createElement('span');
     icon.className = 'lb-tab-icon';
     icon.setAttribute('aria-hidden', 'true');
@@ -1278,11 +1358,6 @@ function renderTabs() {
     tabsEl.appendChild(el);
   }
   const activeTab = tabs.find((tab) => tab.active);
-  _applyFavicon(
-    overlay?.querySelector('.lb-priv-icon'),
-    overlay?.querySelector('.lb-priv-fallback'),
-    activeTab?.url || '',
-  );
   if (activeTab) _syncTabAudio(activeTab.id);
 }
 
@@ -1293,6 +1368,7 @@ async function loadTabs() {
     if (!res.ok) throw new Error('tabs');
     const data = await res.json();
     tabs = Array.isArray(data?.tabs) ? data.tabs : [];
+    agentTab = data?.agent_tab || '';
     renderTabs();
     const active = tabs.find((tab) => tab.active);
     if (active?.url && document.activeElement !== urlInput) {
@@ -1304,6 +1380,11 @@ async function loadTabs() {
 
 async function tabAction(action, id, url = null) {
   if (!running) return;
+  if (action === 'select') {
+    // A step of the agent can hold the browser for a moment; show the choice right away.
+    tabs = tabs.map((tab) => ({ ...tab, active: tab.id === id }));
+    renderTabs();
+  }
   try {
     const payload = { action, id };
     if (url) payload.url = url;
@@ -1316,6 +1397,7 @@ async function tabAction(action, id, url = null) {
     if (!res.ok) { setStatus(String(data.detail || 'Tab action failed'), false); return; }
     if (Array.isArray(data?.tabs)) {
       tabs = data.tabs;
+      agentTab = data.agent_tab || '';
       renderTabs();
       const active = tabs.find((tab) => tab.active);
       if (action === 'new') {

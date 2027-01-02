@@ -1670,8 +1670,11 @@ async def _legacy_private_browser(operation, transport, *, progress_cb=None, ses
     try:
         if shared:
             async with live_browser.lock:
-                await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
-                result = await PrivateBrowserTool().execute(operation.input, ctx)
+                try:
+                    await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
+                    result = await PrivateBrowserTool().execute(operation.input, ctx)
+                finally:
+                    await live_browser.leave_agent_tab()
         else:
             result = await PrivateBrowserTool().execute(operation.input, ctx)
     except asyncio.CancelledError:
