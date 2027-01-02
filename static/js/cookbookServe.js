@@ -25,7 +25,7 @@ import {
 import {
   _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
   _serveTaskDisplayName, _adapterGgufFiles, _savedFileChoice, _withCurrentSnapshot,
-  _hasReadyGgufModel, _resumeDownloadFilter,
+  _hasReadyGgufModel, _primaryGgufFiles, _resumeDownloadFilter,
 } from './cookbook/domain/serve/ggufFiles.js';
 import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
 import { sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
@@ -846,7 +846,8 @@ function _isIncompleteCachedModel(model) {
 function _canServeCachedModel(model) {
   return !!model && (
     model.status === 'ready'
-    || (_isIncompleteCachedModel(model) && _hasReadyGgufModel(model, isAjaxModel(model.repo_id)))
+    || (!(model.status === 'downloading' && _isActivelyDownloading(model.repo_id))
+      && _isIncompleteCachedModel(model) && _hasReadyGgufModel(model, isAjaxModel(model.repo_id)))
   );
 }
 
@@ -1291,6 +1292,14 @@ function _rerenderCachedModels() {
           _fetchCachedModels(true);
           return;
         }
+        if (!_canServeCachedModel(m)) {
+          if (_isIncompleteCachedModel(m)) {
+            await _promptResumeIncompleteModel(m, item);
+          } else {
+            uiModule.showToast?.(`${(m.name || m.repo_id || 'Model').split('/').pop()} is not ready yet.`);
+          }
+          return;
+        }
       }
 
       // Toggle — close if already open
@@ -1384,7 +1393,8 @@ function _rerenderCachedModels() {
       const _kvSelected = svx('vllm_kv_cache_dtype', _kvAutoDefault);
       const vllmKvCacheOpts = ['auto','fp8'].map(d => `<option value="${d}"${_kvSelected===d?' selected':''}>${d}</option>`).join('');
       const _l = (name, tip) => `<span>${name}<span class="hwfit-hint" title="${tip}">?</span></span>`;
-      const _ggufChoices = _runnableGgufFiles(m);
+      const _readyChoices = _primaryGgufFiles(m);
+      const _ggufChoices = _readyChoices.length ? _readyChoices : _runnableGgufFiles(m);
       const _savedGguf = _savedFileChoice(_ggufChoices, String(sv('gguf_file', '') || ''));
       const _preferredGgufInclude = String(sv('_preferredGgufInclude', '') || '').replace(/\*/g, '').toLowerCase();
       const _preferredGguf = _preferredGgufInclude
@@ -1866,7 +1876,8 @@ function _rerenderCachedModels() {
         const backend = f.backend || 'vllm';
         const serveModel = (f.model_path || '').trim() || (m.is_local_dir && m.path ? `${m.path}/${repo}` : repo);
         if (backend === 'llamacpp') {
-          const ggufChoices = _runnableGgufFiles(m);
+          const readyChoices = _primaryGgufFiles(m);
+          const ggufChoices = readyChoices.length ? readyChoices : _runnableGgufFiles(m);
           const selectedGguf = ggufChoices.find(file => file.rel_path === f.gguf_file);
           // For multi-part GGUFs, llama.cpp requires the first split
           // (-00001-of-NNNNN.gguf). Prefer it (sorted, so UD-IQ4_XS/001 comes
@@ -4040,6 +4051,10 @@ function _openGgufPickerForResume(repo, short) {
   const dlTab = modal?.querySelector('.cookbook-tab[data-backend="Search"]')
     || document.querySelector('.cookbook-tab[data-backend="Search"]');
   if (dlTab && !dlTab.classList.contains('active')) dlTab.click();
+  const dlFoldBody = document.getElementById('cookbook-dl-tab-fold-body');
+  if (dlFoldBody?.classList.contains('is-folded')) {
+    document.getElementById('cookbook-dl-tab-fold')?.click();
+  }
   const dlInput = document.getElementById('cookbook-dl-repo');
   if (dlInput) {
     dlInput.value = repo;

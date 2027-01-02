@@ -110,4 +110,63 @@ test('resume filter prefers host-matching newest task, then any host, then singl
   assert.equal(_resumeDownloadFilter(ajaxModel, [], ''), null);
   assert.equal(_resumeDownloadFilter({ repo_id: 'pewdsiepie/Ajax-9B-GGUF', is_gguf: true, gguf_files: [] }, [], ''), null);
   assert.equal(_resumeDownloadFilter({ repo_id: '', is_gguf: true, gguf_files: [ajaxQ4] }, tasks, ''), null);
+
+  // Unfinished task beats a newer already-completed download on the same host
+  const statusTasks = [
+    { type: 'download', status: 'crashed', ts: 50, payload: { repo_id: 'org/repo', include: '*Q8_0*' } },
+    { type: 'download', status: 'done', ts: 100, payload: { repo_id: 'org/repo', include: '*Q4_K_M*' } },
+  ];
+  assert.deepEqual(
+    _resumeDownloadFilter({ repo_id: 'org/repo', is_gguf: true, gguf_files: [ajaxQ4] }, statusTasks, ''),
+    { include: '*Q8_0*' },
+  );
+
+  // Anchored quant label (including parent folder) takes precedence over unanchored backend quant field
+  const misleadingQuant = {
+    rel_path: 'abc123/base-BF16-to-Q4_K_M.gguf',
+    name: 'base-BF16-to-Q4_K_M.gguf',
+    role: 'model',
+    quant: 'BF16',
+  };
+  assert.deepEqual(
+    _resumeDownloadFilter({ repo_id: 'org/repo', is_gguf: true, gguf_files: [misleadingQuant] }, [], ''),
+    { include: '*Q4_K_M*' },
+  );
+  const folderQuant = {
+    rel_path: 'abc123/Q5_K_S/model-00001-of-00002.gguf',
+    name: 'model-00001-of-00002.gguf',
+    role: 'model',
+    quant: '',
+  };
+  assert.deepEqual(
+    _resumeDownloadFilter({ repo_id: 'org/repo', is_gguf: true, gguf_files: [folderQuant] }, [], ''),
+    { include: '*Q5_K_S*' },
+  );
+});
+
+test('incomplete split shards and helper GGUFs are not treated as ready models', () => {
+  const partialSplit = {
+    rel_path: 'abc123/model-Q4_K_M-00001-of-00003.gguf',
+    name: 'model-Q4_K_M-00001-of-00003.gguf',
+    role: 'model',
+    split: true,
+    parts: 3,
+    parts_present: 1,
+    parts_complete: false,
+  };
+  const completeSplit = { ...partialSplit, parts_present: 3, parts_complete: true };
+  const helperImatrix = { rel_path: 'abc123/model-imatrix-Q4_K_M.gguf', name: 'model-imatrix-Q4_K_M.gguf', role: 'model' };
+  const helperDraft = { rel_path: 'abc123/draft-Q4_K_M.gguf', name: 'draft-Q4_K_M.gguf', role: 'model' };
+
+  assert.equal(_hasReadyGgufModel({ is_gguf: true, has_incomplete: true, gguf_files: [partialSplit] }, false), false);
+  assert.equal(_hasReadyGgufModel({ is_gguf: true, has_incomplete: true, gguf_files: [completeSplit] }, false), true);
+  assert.equal(_hasReadyGgufModel({ is_gguf: true, has_incomplete: true, gguf_files: [helperImatrix, helperDraft] }, false), false);
+  assert.deepEqual(
+    _resumeDownloadFilter({ repo_id: 'org/repo', is_gguf: true, gguf_files: [ajaxQ8, partialSplit] }, [], ''),
+    { include: '*Q4_K_M*' },
+  );
+  assert.deepEqual(
+    _resumeDownloadFilter({ repo_id: 'org/repo', is_gguf: true, gguf_files: [partialSplit] }, [], ''),
+    { include: '*Q4_K_M*' },
+  );
 });

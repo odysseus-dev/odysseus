@@ -36,7 +36,7 @@ export function _projectorGgufFiles(model) {
 }
 
 function _isProjectorGguf(file) {
-  return (file.role || '') === 'projector' || /(^|\/)mmproj[^/]*\.gguf$/i.test(file.rel_path || file.name || '');
+  return (file.role || '') === 'projector' || /(?:^|[-_/.])mmproj/i.test(file.rel_path || file.name || '');
 }
 
 function _isAdapterGguf(file) {
@@ -44,10 +44,32 @@ function _isAdapterGguf(file) {
     || /(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)/i.test(String(file.rel_path || file.name || '').split('/').pop());
 }
 
-function _primaryGgufFiles(model) {
-  return _ggufFilesForModel(model).filter(
-    f => (f.role || 'model') === 'model' && !_isAdapterGguf(f) && !_isProjectorGguf(f),
+function _isHelperGguf(file) {
+  return /(?:imatrix|(?:^|\/)(?:mtp|dflash|eagle\d?|draft)[-_\/])/i.test(
+    String(file.rel_path || file.name || '').replace(/\.gguf$/i, ''),
   );
+}
+
+function _isCompleteGgufShard(file) {
+  if (!file?.split) return true;
+  if (file.parts_complete === false) return false;
+  const parts = Number(file.parts || 0);
+  const present = Number(file.parts_present || 0);
+  if (parts > 1 && present > 0 && present < parts) return false;
+  return true;
+}
+
+function _modelGgufFiles(model) {
+  return _ggufFilesForModel(model).filter(
+    f => (f.role || 'model') === 'model'
+      && !_isHelperGguf(f)
+      && !_isAdapterGguf(f)
+      && !_isProjectorGguf(f),
+  );
+}
+
+export function _primaryGgufFiles(model) {
+  return _modelGgufFiles(model).filter(_isCompleteGgufShard);
 }
 
 const _GGUF_QUANT_TOKEN_RE = /(?:^|[-_. ])((?:UD-)?(?:I?Q\d+(?:_[A-Z0-9]+)*|TQ\d(?:_\d)?|(?:MX|NV)FP4(?:_MOE)?|BF16|FP?16|FP?32))(?=[-. ]|$)/gi;
@@ -91,14 +113,17 @@ export function _resumeDownloadFilter(model, tasks = [], targetHost = '') {
     if (!include && !exclude) continue;
     const taskHost = _normalizeResumeHost(task.remoteHost || task.payload?.remote_host);
     const hostMatch = taskHost === host ? 1 : 0;
+    const status = String(task.status || '').toLowerCase();
+    const unfinished = (status === 'done' || status === 'completed') ? 0 : 1;
     const ts = Number(task.ts);
     const rankTs = Number.isFinite(ts) ? ts : -Infinity;
-    const candidate = { hostMatch, rankTs, index: i, include, exclude };
+    const candidate = { hostMatch, unfinished, rankTs, index: i, include, exclude };
     if (
       !best
       || candidate.hostMatch > best.hostMatch
-      || (candidate.hostMatch === best.hostMatch && candidate.rankTs > best.rankTs)
-      || (candidate.hostMatch === best.hostMatch && candidate.rankTs === best.rankTs && candidate.index > best.index)
+      || (candidate.hostMatch === best.hostMatch && candidate.unfinished > best.unfinished)
+      || (candidate.hostMatch === best.hostMatch && candidate.unfinished === best.unfinished && candidate.rankTs > best.rankTs)
+      || (candidate.hostMatch === best.hostMatch && candidate.unfinished === best.unfinished && candidate.rankTs === best.rankTs && candidate.index > best.index)
     ) {
       best = candidate;
     }
@@ -110,9 +135,12 @@ export function _resumeDownloadFilter(model, tasks = [], targetHost = '') {
     return filter;
   }
   if (model?.is_gguf) {
+    const modelFiles = _modelGgufFiles(model);
+    const incompleteSplits = modelFiles.filter(f => !_isCompleteGgufShard(f));
+    const candidates = incompleteSplits.length ? incompleteSplits : modelFiles;
     const quants = new Set();
-    for (const file of _primaryGgufFiles(model)) {
-      const label = String(file.quant || '').trim().toUpperCase() || _ggufQuantLabel(file.name || file.rel_path);
+    for (const file of candidates) {
+      const label = _ggufQuantLabel(file.rel_path || file.name) || String(file.quant || '').trim().toUpperCase();
       if (label) quants.add(label);
     }
     if (quants.size === 1) {
