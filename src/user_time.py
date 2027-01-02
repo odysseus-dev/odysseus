@@ -7,6 +7,7 @@ can then resolve relative dates against the user's clock instead of the server.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Dict, Optional
@@ -59,6 +60,20 @@ def clear_user_time_context() -> None:
     """Clear user-local time context for tests and non-browser entry points."""
     _USER_TZ_OFFSET_MIN.set(None)
     _USER_TZ_NAME.set(None)
+
+
+@contextmanager
+def user_time_context(iana_name: str | None, offset_min: int | str | None = None):
+    """Temporarily bind user timezone ContextVars (clearing first) and restore on exit."""
+    name_token = _USER_TZ_NAME.set(None)
+    offset_token = _USER_TZ_OFFSET_MIN.set(None)
+    try:
+        if iana_name or offset_min not in (None, ""):
+            set_user_timezone(iana_name, offset_min)
+        yield
+    finally:
+        _USER_TZ_NAME.reset(name_token)
+        _USER_TZ_OFFSET_MIN.reset(offset_token)
 
 
 def format_utc_offset(offset_min: Optional[int]) -> str:
