@@ -266,3 +266,17 @@ def test_router_reports_non_calendar_categories():
     assert classify_tool_intent("reply to that email").category == "email"
     assert classify_tool_intent("open my calendar").category == "ui"
     assert classify_tool_intent("research cost effective local models").category == "research"
+
+
+@pytest.mark.parametrize("text, switches", [
+    ("Which bank branch is open on Saturday?", False),
+    ("Does a turtle feel pain in its shell?", False),
+    ("What is the plot of Ghost in the Shell?", False),
+    ("Is a glass container microwave safe?", False),
+    ("Please create a branch called test", True),
+    ("show me the diff", True),
+    ("Can you restart the container?", True),
+    ("Commit these changes", True),
+])
+def test_everyday_words_switch_to_the_agent_only_in_a_request(text, switches):
+    assert classify_tool_intent(text).needs_tools is switches
