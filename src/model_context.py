@@ -592,7 +592,7 @@ def estimate_tokens(messages: List[Dict]) -> int:
             total += estimate_text_tokens(content)
         elif isinstance(content, list):
             for item in content:
-                if isinstance(item, dict) and item.get("type") == "text":
+                if isinstance(item, dict) and item.get("type") in ("text", "input_text", "output_text"):
                     total += estimate_text_tokens(item.get("text", ""))
         # Tool calls carry real payload too: a tool-only assistant turn is stored
         # with content=None and the actual args (e.g. a create_document body) in
