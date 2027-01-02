@@ -1,12 +1,14 @@
 """Opt-in v3 tool loop. No intent routing or argument substitutions."""
 import asyncio
 import copy
+import difflib
 import calendar as month_calendar
 import base64
 import importlib.util
 import io
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -28,6 +30,7 @@ from src.context_compactor import (
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
+from src.date_facts import date_facts
 from src.first_prompt_warm_up import SavedStart, wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.tls_overrides import llm_verify
@@ -1288,6 +1291,17 @@ def shell_output_terminal_response(raw, *, maximum=4000):
     return text[:maximum] + ('\n…' if len(text) > maximum else '')
 
 
+# "Run ls, then tell me which file is the smallest" wants an answer, not the output of ls.
+_ASKS_BEYOND_OUTPUT = re.compile(
+    r"\b(?:and|then|after(?:wards?)?|next|why|which|how|whether|if|explain|summari[sz]e|compare|count|check|fix|find)\b"
+    r"|[.!?;]\s+\w", re.I)
+
+
+def asks_beyond_output(user_text):
+    """Whether a request needs more than the output of its first shell command."""
+    return bool(_ASKS_BEYOND_OUTPUT.search(str(user_text or '').strip()))
+
+
 def direct_shell_output_request(user_text):
     """Whether raw stdout itself is the deliverable requested by the user."""
     text = str(user_text or '')
@@ -1864,8 +1878,35 @@ def add_clock(history, note=''):
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
         if message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is not False:
+            content = message.get('content')
+            dates = date_facts(content, now.date()) if isinstance(content, str) else ''
+            if dates:
+                clock['content'] += f'\n[Context: {dates}]'
             history.insert(index, clock)
             return
+
+
+_RECORD_ID = re.compile(r'(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])')
+
+
+def fit_copied_ids(args, history):
+    """Use the record id the chat shows when the model copied one with a wrong character.
+
+    Only an id that no message holds is changed, and only to the single shown id
+    with the same first eight characters and nearly the same rest.
+    """
+    wrong = {key: value for key, value in args.items()
+             if (key == 'uid' or key.endswith('id')) and isinstance(value, str)
+             and re.match(r'[0-9a-f]{8}-', value) and 30 <= len(value) <= 42}
+    if not wrong:
+        return
+    shown = {found for message in history or () if isinstance(message, dict)
+             for found in _RECORD_ID.findall(str(message.get('content') or ''))}
+    for key, value in wrong.items():
+        near = [found for found in shown if found[:8] == value[:8]]
+        if (value not in shown and len(near) == 1
+                and difflib.SequenceMatcher(None, near[0], value, autojunk=False).ratio() >= 0.9):
+            args[key] = near[0]
 
 
 def fit_preview_size(name, args, schema):
@@ -1995,6 +2036,7 @@ def match_one_off_task(args, user_text):
     if args.get('action') != 'create':
         return
     text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    from src.reminder_text import REMINDER_TASK, reminder_task_prompt
     asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
     if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
             and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
@@ -2005,10 +2047,8 @@ def match_one_off_task(args, user_text):
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
     reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
                 and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
-    if reminder and not prompt.startswith(_REMINDER_TASK):
-        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
-                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
-                          'reminder. Look something up only when the reminder asks for information.')
+    if reminder and not prompt.startswith(REMINDER_TASK):
+        args['prompt'] = reminder_task_prompt(prompt)
         args['output_target'] = 'notification'
     if args.get('trigger_type') not in (None, '', 'schedule'):
         return
@@ -2032,8 +2072,6 @@ def match_one_off_task(args, user_text):
 
 _ASKS_FOR_INFORMATION = re.compile(
     r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
-# Read on its own when the task runs, "Check the oven" looks like an order to do it.
-_REMINDER_TASK = 'It is time to remind the user of this:'
 
 
 def _single_moment(args, text):
@@ -2450,6 +2488,25 @@ def tool_deliberation_reason(name, args):
     return ''
 
 
+# What is left of a tool call when the server could not read its start.
+_CUT_CALL_TAG = re.compile(r'</(?:parameter|function|tool_call|tool_response)>\Z', re.I)
+
+
+def without_cut_call(content):
+    """The text before the tail of an unreadable tool call, or None when there is no such tail."""
+    text = content.rstrip()
+    if not text.lower().endswith(('</tool_call>', '</tool_response>')) or re.search(
+            r'<tool_(?:call|response)>', text, re.I):
+        return None
+    while tag := _CUT_CALL_TAG.search(text):
+        text = text[:tag.start()].rstrip()
+    return text.lstrip()
+
+
+# Models whose server sends the thought inside the text instead of apart from it.
+_INLINE_THINKING = set()
+
+
 def visible_content_after_qwen_thinking(content):
     """Remove private Qwen reasoning when the server lacks a reasoning parser."""
 
@@ -2684,6 +2741,16 @@ def prior_collection_repeat_answer(user_text, history):
     return renderer(payload, user_text=text) if renderer else str(payload).strip()
 
 
+# "What is left on it?" is about the note, "did that work?" about the operation.
+_ASKS_HOW_IT_WENT = re.compile(
+    r"\bdid(?:n['’]?t)?\b[^?!.]{0,40}\b(?:work|succeed|fail|launch|run|start|happen|finish|save|send|go\s+through)\b"
+    r"|\b(?:is|was|has)\b[^?!.]{0,30}\b(?:done|running|working|successful|saved|sent|finished|launched|started|failed)\b"
+    r"|\bwhat\b[^?!.]{0,12}\b(?:happened|wrong|error)\b"
+    r"|\bwhy\b[^?!.]{0,40}\b(?:not|fail(?:ed)?|error)\b|\bwhy\b[^?!.]{0,20}n['’]t\b|\bstatus\b", re.I)
+# The call was not run because its result was already there. Nothing went wrong.
+_REPEATED_CALL = ('This exact successful call already returned evidence.', 'An equivalent search already returned evidence.')
+
+
 def prior_failed_operation_answer(user_text, history):
     """Ground a referential status follow-up in the latest failed operation."""
     text = str(user_text or '')
@@ -2691,11 +2758,7 @@ def prior_failed_operation_answer(user_text, history):
         # "It is 5591" gives the detail that was missing. It does not ask what went wrong.
         (text.rstrip().endswith('?') or re.match(r"\W*(?:did|does|is|was|what|why|status)\b", text, re.I))
         and re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
-        and re.search(
-            r"\b(?:did|does|is|was|what(?:['’]?s|\s+is|\s+would)|why|status|happen(?:ed)?)\b",
-            text,
-            re.I,
-        )
+        and _ASKS_HOW_IT_WENT.search(text)
         and not re.search(r'\b(?:retry|try|run|launch|do)\b[^?!.]{0,40}\bagain\b', text, re.I)
     ):
         return ''
@@ -2721,6 +2784,8 @@ def prior_failed_operation_answer(user_text, history):
         failed = isinstance(decoded, dict) and (
             decoded.get('error') or decoded.get('exit_code') not in (None, 0)
         )
+        if failed and str(decoded.get('error') or '').startswith(_REPEATED_CALL):
+            continue
         if failed:
             error = re.sub(r'\s+', ' ', str(decoded.get('error') or raw)).strip()
             latest_failure = (name, error[:500])
@@ -2903,8 +2968,18 @@ def document_suggestions_event(result, *, failed=False):
 
 def preview_http_timeout(*, native_workspace_enabled=False):
     """Allow long multimodal generations without weakening interactive turns."""
-    read_timeout = 600 if native_workspace_enabled else 90
-    return httpx.Timeout(read_timeout, connect=10)
+    default_read = 600.0 if native_workspace_enabled else 90.0
+    raw = os.getenv('ODYSSEUS_FIRST_TOKEN_TIMEOUT', '').strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+        if value is not None and math.isfinite(value):
+            if value <= 0:
+                return httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
+            return httpx.Timeout(value, connect=10.0)
+    return httpx.Timeout(default_read, connect=10.0)
 
 
 def preview_http_limits():
@@ -6811,7 +6886,7 @@ async def preview_model_response(
     """
     from src.generation_budget import (
         context_safety_margin, estimate_multimodal_image_tokens,
-        estimate_tool_schema_tokens, plan_context_recovery,
+        estimate_tool_schema_tokens, fit_output_token_budget, plan_context_recovery,
     )
     transport_attempts = 0
     while True:
@@ -6819,17 +6894,25 @@ async def preview_model_response(
         # resolved at turn preparation.
         limit = recovery.get('context_limit') or recovery.get('budget_limit')
         if limit:
+            margin = context_safety_margin(limit)
             message_context = max(1, limit
                 - estimate_tool_schema_tokens(request.get('tools'))
                 - estimate_multimodal_image_tokens(request['messages']))
+            # A long tool list can leave less than the full answer allowance. The
+            # conversation keeps most of that room, or the model never sees its tool results.
+            answer = min(request['max_tokens'], max(1024, (message_context - margin) // 3))
             request['messages'] = trim_for_context(
                 request['messages'], max(1, int(message_context * recovery.get('scale', 1))),
-                reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+                reserve_tokens=answer + margin)
         # Server-only provenance guides trimming, not the model's wire schema.
         provider_request = {
             **request,
             'messages': provider_wire_messages(request['messages']),
         }
+        if limit and answer < request['max_tokens']:
+            provider_request['max_tokens'] = max(answer, fit_output_token_budget(
+                request['max_tokens'], limit, request['messages'], request.get('tools')))
+        sent_max_tokens = provider_request['max_tokens']
         apply_sampling(provider_request, endpoint_url, request.get('model'))
         if omit_max_tokens:
             provider_request.pop('max_tokens', None)
@@ -6847,7 +6930,8 @@ async def preview_model_response(
                         response.text[:1000].replace('\n', ' '),
                     )
                     plan = plan_context_recovery(
-                        response.text, request['max_tokens'], request['messages'], request.get('tools'))
+                        response.text, sent_max_tokens, request['messages'], request.get('tools'),
+                        requested_max_tokens=request['max_tokens'])
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
@@ -6863,6 +6947,10 @@ async def preview_model_response(
                 response_started = True
                 yield response
                 return
+        except httpx.TimeoutException:
+            # Do not replay a timed-out request onto a busy local server; a second
+            # attempt doubles the wait and queues duplicate prompt processing.
+            raise
         except httpx.TransportError:
             # A disconnect before response headers/content is safe to replay:
             # no model output or tool proposal could have reached the harness.
@@ -7122,8 +7210,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
     )
+    recalled_value = None
     if is_ajax_model(model):
         add_uploaded_file_paths(history, uploaded_files)
+        if (tool_policy and tool_policy.block_all_tool_calls and history[-1].get('role') == 'user'
+                and history[-1].get('content') == direct_user_text):
+            from src.turn_contract import clarify_arithmetic_signs, recalled_fact_value
+
+            history[-1]['content'] = clarify_arithmetic_signs(direct_user_text)
+            recalled_value = recalled_fact_value(direct_user_text, getattr(history_session, 'history', []) or [])
     from src.turn_contract import corrected_browser_target
     browser_correction = corrected_browser_target(direct_user_text, history)
     if browser_correction:
@@ -7479,6 +7574,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         })
         yield event({'type': 'metrics', 'data': {
             'model': model, 'rounds': 0, 'round_texts': [_editor_guidance],
+            'tool_events': [], 'tool_calls': 0, 'agent_rounds': 0,
+        }})
+        yield 'data: [DONE]\n\n'
+        return
+    if recalled_value is not None:
+        # A literal identifier must survive recall byte for byte, including case.
+        yield event({'delta': recalled_value})
+        yield event({'type': 'metrics', 'data': {
+            'model': model, 'rounds': 0, 'round_texts': [recalled_value],
             'tool_events': [], 'tool_calls': 0, 'agent_rounds': 0,
         }})
         yield 'data: [DONE]\n\n'
@@ -8460,6 +8564,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if progressive_thinking:
                     if is_ajax_model(model) and not round_reasoning and '</think>' in content:
                         round_reasoning = content.split('</think>')[0].replace('<think>', '').strip()
+                    if '</think>' in content:
+                        _INLINE_THINKING.add((endpoint_url, model))
+                    elif (is_ajax_model(model) and (endpoint_url, model) in _INLINE_THINKING
+                            and not round_reasoning and not pending and content.strip()
+                            and '<tool_call' not in content):
+                        # The chat template opens the thought, so text that never closes it holds no answer.
+                        round_reasoning, content = content.strip(), ''
+                        thinking_runaway_seen = True
                     content = visible_content_after_qwen_thinking(content)
                     if think_answer_streamed or streamed_round_text:
                         # The answer already went out as live deltas during the
@@ -8546,6 +8658,17 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )})
                         continue
                     content = content or 'I could not finish this with the tools available. Please try again.'
+                cut_call_text = without_cut_call(content) if is_ajax_model(model) and not proposed else None
+                if cut_call_text is not None:
+                    replace_streamed_draft_on_finish = True
+                    if not tool_markup_retry_used and round_number < round_limit:
+                        tool_markup_retry_used = True
+                        history.append({'role': 'user', '_harness_control': True, 'content': (
+                            'Your last tool call could not be read, so nothing was done. Send the complete call again, '
+                            'or answer now if no tool is needed.'
+                        )})
+                        continue
+                    content = cut_call_text or 'I could not finish this. Please try again.'
                 if _spec_direct_empty_menu and content:
                     # Option B: show the answer text without any tool-call
                     # markup the model may still have written (nothing offered).
@@ -9788,6 +9911,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             raise ValueError(asked_only)
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
+                        fit_copied_ids(args, history)
                         fit_preview_size(name, args, schema)
                         fit_argument_types(args, schema)
                         if args != asked:
@@ -10715,12 +10839,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and canonical(block.tool_type) == 'bash'
                         and not failed
                     ):
-                        shell_terminal_response = shell_listing_terminal_response(
-                            output, user_text=latest_user,
-                            command=args.get('command') or args.get('cmd') or '',
-                        )
-                        if not shell_terminal_response and direct_shell_output_request(latest_user):
-                            shell_terminal_response = shell_output_terminal_response(output)
+                        shell_terminal_response = ''
+                        if not asks_beyond_output(latest_user):
+                            shell_terminal_response = shell_listing_terminal_response(
+                                output, user_text=latest_user,
+                                command=args.get('command') or args.get('cmd') or '',
+                            )
+                            if not shell_terminal_response and direct_shell_output_request(latest_user):
+                                shell_terminal_response = shell_output_terminal_response(output)
                         artifact_pending = bool(
                             required_artifacts and not successful_artifact_write
                         )
@@ -11109,6 +11235,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             detail = f'The selected model provider rejected the request (HTTP {status}). Check the provider or choose another model.'
         logging.getLogger(__name__).warning('Clean v3 provider request failed with HTTP %s', status)
         yield f'event: error\ndata: {json.dumps({"status": status, "error": detail})}\n\n'
+        return
+    except httpx.TimeoutException as exc:
+        logging.getLogger(__name__).warning('Clean v3 provider request timed out: %s', type(exc).__name__)
+        detail = (
+            'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+            'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
+        )
+        yield f'event: error\ndata: {json.dumps({"status": 504, "error": detail, "error_category": "provider_timeout"})}\n\n'
         return
     except Exception:
         logging.getLogger(__name__).exception('Clean v3 preview failed')
