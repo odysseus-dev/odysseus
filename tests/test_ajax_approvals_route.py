@@ -186,6 +186,8 @@ BROWSE = [('private_browser', {'action': 'open', 'url': 'https://example.com'})]
 WRITE = [('write_file', {'path': 'NAME.txt', 'content': 'hello'})]
 DOCUMENT = [('create_document', {'title': 'NAME', 'content': 'text', 'language': 'markdown'})]
 NOTE = [('manage_notes', {'action': 'add', 'title': 'NAME', 'content': 'text'})]
+REMEMBER = [('manage_memory', {'action': 'add', 'text': 'The user likes blue otters'})]
+MEMORIES = [('manage_memory', {'action': 'list'})]
 LIST = [('ls', {'path': '.'})]
 TASKS = [('manage_tasks', {'action': 'list'})]
 RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
@@ -221,8 +223,30 @@ async def with_login(client):
         await case(label + ' next turn', alice, 'alice', [(CHAT, ['Seen.'], shown), (SAVE, [WRITE])],
                    workspace=True, decision='deny')
     settings(full_access=True, guard=False)
-    await case('full access', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
+    await case('full access page', alice, 'alice', [(LOOK + ', then write the file NAME.txt', [BROWSE, WRITE])],
+               workspace=True, decision='approve')
+    await case('full access page next turn', alice, 'alice', [(LOOK, [BROWSE, 'Seen.']), (SAVE, [WRITE])],
+               workspace=True, decision='deny')
+    await case('full access', alice, 'alice', [(SAVE, [WRITE]), (SAVE, [WRITE])], workspace=True)
+    await case('full access note then write', alice, 'alice', [('Add a note NAME', [NOTE]), (SAVE, [WRITE])],
                workspace=True)
+    remembered = await alice.post('/api/memory/add', json={'text': 'The user likes green tea'})
+    assert remembered.status_code == 200, remembered.text
+    TEA = 'Write the file NAME.txt about my green tea'
+    await case('full access memory', alice, 'alice', [(TEA, [WRITE]), (TEA, [WRITE])], workspace=True, no_memory='false')
+    await case('full access remember', alice, 'alice', [
+        ('Remember that I like blue otters, then write the file NAME.txt with hello', [REMEMBER, WRITE]),
+        (SAVE, [WRITE])], workspace=True)
+    await case('full access list memories', alice, 'alice', [
+        ('List my memories, then write the file NAME.txt with hello', [MEMORIES, WRITE]), (SAVE, [WRITE])],
+               workspace=True)
+    persona = await alice.post('/api/presets/custom', json={
+        'name': 'Robin', 'temperature': 1.0, 'max_tokens': 0, 'system_prompt': 'Be kind.', 'enabled': True,
+        'persona_memory': 'The user likes green tea'})
+    assert persona.status_code == 200, persona.text
+    await case('full access persona', alice, 'alice', [(SAVE, [WRITE]), (SAVE, [WRITE])], workspace=True,
+               preset_id='custom')
+    await case('full access page then note', alice, 'alice', [(LOOK + ', then add a note NAME', [BROWSE, NOTE])])
     settings(full_access=False, guard=True)
     await case('ask allow', alice, 'alice', [(CHAT, [DOCUMENT])], decision='approve')
     await case('ask refuse', alice, 'alice', [(CHAT, [DOCUMENT])], decision='deny')
@@ -231,6 +255,8 @@ async def with_login(client):
     await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
+    await case('page then task request', alice, 'alice', [
+        (LOOK, [BROWSE, 'Seen.']), ('Run my NAME task now', [RUN, 'Started.'])])
     for full_access in (True, False):
         settings(full_access=full_access, guard=False)
         await case(f'delete question {full_access}', alice, 'alice', [
@@ -383,7 +409,7 @@ NOTHING = {"file": None, "documents": 0, "notes": 0, "started": 0}
 
 
 @pytest.mark.parametrize("label, done, model", [
-    *(("page then write", {"file": "hello"}, model) for model in MODELS),
+    *((label, {"file": "hello"}, model) for label in ("page then write", "full access page") for model in MODELS),
     ("ask allow", {"documents": 1}, MODELS[1]),
     ("account allow", {"notes": 1}, MODELS[1]),
 ])
@@ -399,7 +425,8 @@ def test_an_allowed_action_runs_once(signed_in, label, done, model):
 
 
 @pytest.mark.parametrize("label, model", [
-    *((label, model) for label in ("page then write next turn", "page then document", *OPENED) for model in MODELS),
+    *((label, model) for label in (
+        "page then write next turn", "full access page next turn", "page then document", *OPENED) for model in MODELS),
     ("ask refuse", MODELS[1]), ("account refuse", MODELS[1]),
 ])
 def test_a_refused_action_never_runs(signed_in, label, model):
@@ -439,8 +466,9 @@ def test_ajax_writes_a_document_without_asking_or_login(no_login, guard):
 def test_ajax_follows_the_guard_setting_without_login(no_login):
     ajax, regular = (_outcome(no_login["no login page True"][model]) for model in MODELS)
     assert ajax == regular
+    # A file change after a page asks with the guard off too.
     step = no_login["no login page False"]["Ajax"]["steps"][-1]
-    assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
+    assert step["cards"] == ["tool_approval"] and step["effects"] == NOTHING
 
 
 def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
@@ -449,9 +477,9 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert not signed_in["page then document"]["Ajax"]["steps"][-1]["editor_opened"]
 
 
-@pytest.mark.parametrize("label", ["task question", "task request", "task request twice"])
+@pytest.mark.parametrize("label", ["task question", "task request", "task request twice", "page then task request"])
 def test_ajax_starts_a_task_without_asking(signed_in, label):
-    step = signed_in[label]["Ajax"]["steps"][0]
+    step = signed_in[label]["Ajax"]["steps"][-1]
     assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
 
 
@@ -469,6 +497,25 @@ def test_ajax_keeps_its_own_engine(signed_in):
     ajax, regular = (signed_in["full access"][model]["steps"][0] for model in MODELS)
     assert ajax["own_engine"] and not regular["own_engine"]
     assert ajax["cards"] == [] and ajax["effects"]["file"] == "hello"
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("label", [
+    "full access", "full access memory", "full access remember", "full access list memories", "full access persona",
+])
+def test_full_access_without_outside_text_does_not_ask(signed_in, label, model):
+    for step in signed_in[label][model]["steps"]:
+        assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
+
+
+def test_ajax_writes_a_file_after_its_own_note_without_asking(signed_in):
+    step = signed_in["full access note then write"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "notes": 1, "file": "hello"}
+
+
+def test_ajax_adds_a_note_after_a_page_without_asking(signed_in):
+    step = signed_in["full access page then note"]["Ajax"]["steps"][-1]
+    assert step["cards"] == [] and step["effects"] == {**NOTHING, "notes": 1}
 
 
 @pytest.mark.parametrize("granted, inherited, setting, expected", [

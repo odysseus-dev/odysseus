@@ -629,6 +629,7 @@ class ChatProcessor:
                     preface.append(untrusted_context_message(
                         "web page fetch failure",
                         f"A linked page was not read: {status}.",
+                        arm_tool_gate=False,
                     ))
 
         # Skills index — progressive disclosure. Only injected when the

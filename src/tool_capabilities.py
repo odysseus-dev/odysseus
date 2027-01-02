@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Optional
 
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_own_account_tool, is_public_blocked_tool
 
@@ -1185,10 +1185,36 @@ _UNNAMED_RESULT_SOURCES = frozenset({
     "compacted tool context", "malformed history", "merged assistant context",
     "prior tool results", "replayed compact tool context", "replayed context", "tool result",
 })
+# Marks a whole stored turn of Ajax, next to the names of the tools that it used.
+_REPLAYED_TURN_SOURCE = "replayed compact tool context"
 # What a manage_notes result counts as when a note in it has a collaborator.
 SHARED_NOTES_SOURCE = "shared notes"
 # Names of the tools behind one "prior tool results" record, in the order they ran.
 REPLAYED_TOOLS_KEY = "replayed_tools"
+
+
+# Source recorded when write_file/edit_file/apply_patch returns a diff showing existing file lines.
+WORKSPACE_DIFF_SOURCE = "workspace file diff"
+
+
+def _result_has_existing_file_diff(result: Any) -> bool:
+    """Whether a file-change tool result includes diff lines from a pre-existing file."""
+    if not isinstance(result, Mapping):
+        return False
+    diff = result.get("diff")
+    if isinstance(diff, str):
+        return bool(diff.strip())
+    if not isinstance(diff, Mapping):
+        return False
+    if diff.get("removed"):
+        return True
+    text = diff.get("text")
+    if isinstance(text, str) and text.strip():
+        return any(
+            bool(line) and not line.startswith(("+", "@@", "---", "+++"))
+            for line in text.splitlines()
+        )
+    return False
 
 
 def result_source(tool_name: Any, result: Any) -> Any:
@@ -1201,6 +1227,8 @@ def result_source(tool_name: Any, result: Any) -> Any:
 
     if tool_name == "manage_notes" and isinstance(result, Mapping) and result.get(SHARED_NOTE_RESULT_KEY) is True:
         return SHARED_NOTES_SOURCE
+    if tool_name in {"write_file", "edit_file", "apply_patch"} and _result_has_existing_file_diff(result):
+        return WORKSPACE_DIFF_SOURCE
     return tool_name
 
 
@@ -1210,8 +1238,11 @@ def stored_result_source(tool_name: Any, metadata: Any) -> Any:
     Nothing else in an unsigned name is believed: this one can only restrict.
     """
     source = metadata.get("source") if isinstance(metadata, Mapping) else None
-    shared = tool_name == "manage_notes" and source == f"tool result: {SHARED_NOTES_SOURCE}"
-    return SHARED_NOTES_SOURCE if shared else tool_name
+    if tool_name == "manage_notes" and source == f"tool result: {SHARED_NOTES_SOURCE}":
+        return SHARED_NOTES_SOURCE
+    if tool_name in {"write_file", "edit_file", "apply_patch"} and source == f"tool result: {WORKSPACE_DIFF_SOURCE}":
+        return WORKSPACE_DIFF_SOURCE
+    return tool_name
 
 
 def _reads_own_data(tool_name: Any) -> bool:
@@ -1238,6 +1269,70 @@ def _written_outside(source: str) -> bool:
 def can_hold_outside_text(source: str) -> bool:
     """Like :func:`_written_outside`, and also true for a file or mail that the user opened."""
     return source.casefold() in _OPENED_FILE_SOURCES or _written_outside(source.casefold())
+
+
+# These report the workspace's name or the change that the model just made.
+_OWN_CHANGE_TOOLS = frozenset({"apply_patch", "edit_file", "get_workspace", "write_file"})
+# Summary emitted by context compaction when every summarized source was own/saved memory only.
+COMPACTED_OWN_CONTEXT_SOURCE = "compacted own context"
+# Saved memories and the notes of a persona, as the chat adds them, and the tool for memories.
+_SAVED_MEMORY_SOURCES = frozenset({
+    "manage_memory", "persona memory: continuity notes",
+    "saved memory: pinned context", "saved memory: retrieved context",
+})
+# One saves to a cache folder that the app chooses, the other only looks at jobs or stops them.
+_NO_COMMAND_OR_CHOSEN_FILE_TOOLS = frozenset({"download_attachment", "manage_bg_jobs"})
+
+
+def _asks_before_commands(source: str) -> bool:
+    """Whether commands and file changes ask after this context source, with the guard off too."""
+    normalized = source.casefold().removeprefix("tool result: ")
+    if normalized in _SAVED_MEMORY_SOURCES | _OWN_CHANGE_TOOLS | {COMPACTED_OWN_CONTEXT_SOURCE}:
+        return False
+    return can_hold_outside_text(source)
+
+
+def _manage_tasks_runs_code(content: Any) -> bool:
+    """Whether a manage_tasks call creates an action task, or edits a task into one."""
+    if _action_from_content("manage_tasks", content) not in {"create", "edit"}:
+        return False
+    payload: Any = content
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload) if payload.strip() else {}
+        except (TypeError, ValueError):
+            return True
+    if not isinstance(payload, Mapping):
+        return True
+    if len(payload) == 1 and isinstance(payload.get("body"), Mapping):
+        payload = payload["body"]
+    task_type = str(payload.get("task_type") or "").strip().lower()
+    action_name = str(payload.get("action_name") or payload.get("task_action") or "").strip().lower()
+    return task_type == "action" or bool(action_name) or payload.get("action_params") is not None
+
+
+def _runs_code_or_writes_files(tool_name: Any, content: Any) -> bool:
+    """Whether a call runs code or a command, or writes a file where the model chooses.
+
+    Tools of unknown kind, such as those of most added MCP servers, do not count.
+    """
+    if tool_name in {"serve_model", "serve_preset"}:
+        return True  # launches local tmux or remote SSH commands
+    if tool_name == "manage_mcp":
+        return _action_from_content(tool_name, content) in {"add", "reconnect"}  # starts configured program
+    if tool_name == "manage_tasks":
+        return _manage_tasks_runs_code(content)
+    if tool_name == "manage_memory":
+        # Saved memories are exempted from arming prompts in later chats, so writing
+        # a memory after outside text must ask to prevent cross-chat laundering.
+        action = _action_from_content(tool_name, content)
+        action = _ACTION_ALIASES.get("manage_memory", {}).get(action or "", action)
+        return action not in {"list", "search", "delete"}
+    if not isinstance(tool_name, str) or tool_name.rsplit("__", 1)[-1] in _NO_COMMAND_OR_CHOSEN_FILE_TOOLS:
+        return False
+    capabilities = capabilities_for_action(tool_name, content)
+    return capabilities.known and bool(
+        capabilities.effects & {ToolEffect.EXECUTE_CODE, ToolEffect.WRITE_WORKSPACE})
 
 
 def gate_sources(metadata: Mapping[str, Any]) -> list[str]:
@@ -1313,6 +1408,9 @@ class ToolGateDecision:
     # whose grant does not include the network: that execution must run with
     # the network namespace isolated, or not at all.
     isolate_network: bool = False
+    # False when the refusal came from the guard-off command/file prompt rather than
+    # the prompt-injection guard setting being enabled.
+    guard_enabled: bool = True
 
 
 _EXTERNAL_MESSAGE_SOURCES = frozenset(
@@ -1725,6 +1823,11 @@ class ToolRunSecurityContext:
     # A file, document or mail that the user opened or attached is in this run.
     # Tools do not ask because of it, but it can still hold text from outside.
     opened_file_seen: bool = False
+    # A stored turn of Ajax used a tool that can return outside text, or one without a name.
+    replayed_outside_text: bool = False
+    # Explicitly inherited replayed_outside_text from a parent run or approval card.
+    # None fails closed to True when _REPLAYED_TURN_SOURCE is in inherited_sources.
+    inherited_replayed_outside_text: Optional[bool] = None
     # Owner and workspace a replayed observation's signature must match.
     provenance_owner: str = ""
     provenance_workspace: str = ""
@@ -1739,6 +1842,12 @@ class ToolRunSecurityContext:
         if self.external_untrusted_context_seen and not self.all_sources:
             # Unknown counts as outside text, also when known sources join it.
             self.inherited_sources = ("prior tool results",)
+        if self.inherited_replayed_outside_text is True:
+            self.replayed_outside_text = True
+        elif self.inherited_replayed_outside_text is None and any(
+            str(s).strip().casefold() == _REPLAYED_TURN_SOURCE for s in self.inherited_sources
+        ):
+            self.replayed_outside_text = True
         if self.untrusted_beyond_note is None:
             self.untrusted_beyond_note = bool(self.external_untrusted_context_seen)
         if self.external_origin_seen is None or not self.external_untrusted_context_seen:
@@ -1784,6 +1893,11 @@ class ToolRunSecurityContext:
             for source in gate_sources(metadata) or ["replayed context"]:
                 self._note_private_read(source.removeprefix("tool result: "))
                 source = source.casefold()
+                if source == _REPLAYED_TURN_SOURCE:
+                    from src.tool_history import _compact_trace_gate_sources
+
+                    used = _compact_trace_gate_sources(message)
+                    self.replayed_outside_text |= not used or any(map(_asks_before_commands, used))
                 if source not in self.external_sources:
                     self.external_sources.append(source)
                 # Set with each source: a record can name a page and then a private read.
@@ -1806,6 +1920,21 @@ class ToolRunSecurityContext:
     def _outside_text_seen(self) -> bool:
         return self.external_untrusted_context_seen and (
             not self.all_sources or any(map(_written_outside, self.all_sources)))
+
+    @property
+    def outside_text_seen_for_commands(self) -> bool:
+        """Whether observed/inherited context contains outside text that arms guard-off prompts."""
+        sources = tuple(
+            source for source in (*self.inherited_sources, *self.external_sources)
+            if str(source).strip().casefold() != _REPLAYED_TURN_SOURCE
+        )
+        return self.external_untrusted_context_seen and (
+            self.replayed_outside_text or not self.all_sources or any(map(_asks_before_commands, sources))
+        )
+
+    def _asks_with_guard_off(self, tool_name: Any, content: Any) -> bool:
+        """Commands and file changes ask after outside text, whatever the guard setting says."""
+        return self.outside_text_seen_for_commands and _runs_code_or_writes_files(tool_name, content)
 
     @property
     def images_as_links(self) -> bool:
@@ -1929,14 +2058,16 @@ class ToolRunSecurityContext:
             if (current_note_edit_scope() is not None
                     and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
                 return ToolGateDecision(False, "Calendar changes from a note require approval.")
-        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
-        if gate_enabled and self._can_disable_external_context_gate(tool_name):
+        if not TOOL_APPROVAL_GATE_ENABLED:
+            return ToolGateDecision(True)
+        gate_enabled = True
+        if self._can_disable_external_context_gate(tool_name):
             try:
                 from src.settings import get_setting
                 gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
             except Exception:
                 gate_enabled = True
-        if not gate_enabled:
+        if not gate_enabled and not self._asks_with_guard_off(tool_name, content):
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
                 isinstance(tool_name, str) and tool_name in self.unattended_tools)):
@@ -1954,7 +2085,8 @@ class ToolRunSecurityContext:
             return ToolGateDecision(
                 False,
                 "external untrusted context blocks browser actions other than looking at the open page"
-                + _GUARD_HELP,
+                + (_GUARD_HELP if gate_enabled else ""),
+                guard_enabled=gate_enabled,
             )
         lift = self._autonomy_lift(tool_name, content, allow_autonomy=allow_autonomy)
         if lift is not None:
@@ -1995,13 +2127,17 @@ class ToolRunSecurityContext:
         if not capabilities.known:
             return ToolGateDecision(
                 False,
-                "external untrusted context blocks unknown/high-impact tool" + _GUARD_HELP,
+                "external untrusted context blocks unknown/high-impact tool"
+                + (_GUARD_HELP if gate_enabled else ""),
+                guard_enabled=gate_enabled,
             )
         if (self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS) or (
                 self._private_data_beside_outside_text and _is_open_world_mcp_read_tool(tool_name)):
             return ToolGateDecision(
                 False,
-                "opening an address after reading private data needs approval" + _GUARD_HELP,
+                "opening an address after reading private data needs approval"
+                + (_GUARD_HELP if gate_enabled else ""),
+                guard_enabled=gate_enabled,
             )
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
@@ -2014,7 +2150,8 @@ class ToolRunSecurityContext:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
                 False,
-                f"external untrusted context blocks {effects}" + _GUARD_HELP,
+                f"external untrusted context blocks {effects}" + (_GUARD_HELP if gate_enabled else ""),
+                guard_enabled=gate_enabled,
             )
         return ToolGateDecision(True)
 
@@ -2049,7 +2186,7 @@ class ToolRunSecurityContext:
             self.external_sources.append(source)
 
 
-def blocked_tool_result(tool_name: Any, reason: str) -> tuple[str, dict]:
+def blocked_tool_result(tool_name: Any, reason: str, *, guard_enabled: bool = True) -> tuple[str, dict]:
     return (
         f"{tool_name}: BLOCKED",
         {
@@ -2057,5 +2194,6 @@ def blocked_tool_result(tool_name: Any, reason: str) -> tuple[str, dict]:
             "exit_code": 1,
             "blocked": True,
             "policy": "external_untrusted_context",
+            "guard_enabled": bool(guard_enabled),
         },
     )

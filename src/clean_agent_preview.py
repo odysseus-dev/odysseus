@@ -5177,7 +5177,10 @@ def observe_conversation(security, messages, history_session):
                                       provenance_workspace=security.provenance_workspace)
     replayed.observe_messages(retained_history_provenance(stored))
     # The route can trim a turn from the request that conversation() still replays.
-    if not set(replayed.external_sources) <= set(security.external_sources):
+    if (
+        not set(replayed.external_sources) <= set(security.external_sources)
+        or (replayed.replayed_outside_text and not security.replayed_outside_text)
+    ):
         security.observe_messages(retained_history_provenance(stored))
 
 
@@ -7079,7 +7082,8 @@ from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authorit
 async def stream_preview(*, endpoint_url, model, messages, headers, turn_contract,
                          session_id, owner, disabled_tools, tool_policy,
                          history_session=None, external_untrusted_context_seen=False,
-                         external_origin_seen=None, inherited_sources=(), own_data_read=False,
+                         external_origin_seen=None, inherited_sources=(),
+                         replayed_outside_text=None, own_data_read=False,
                          delegated_credential=False, workload='foreground',
                          active_document=None, active_email=None, workspace=None,
                          client_runtime_context=None, max_tokens=768, max_rounds=8,
@@ -7398,6 +7402,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
         external_origin_seen=external_origin_seen,
         inherited_sources=tuple(inherited_sources or ()),
+        inherited_replayed_outside_text=(
+            replayed_outside_text if type(replayed_outside_text) is bool else None
+        ),
         own_data_read=bool(own_data_read),
         delegated_credential=bool(delegated_credential),
         unattended=bool(native_workspace_enabled or workload == 'background'
@@ -10197,7 +10204,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'email_backend_unavailable': True,
                             }
                         policy_denied = bool(result.get('blocked') or result.get('failure_kind') == 'turn_contract_denied')
-                        if isinstance(result, dict) and result.get('policy') == 'external_untrusted_context':
+                        if (
+                            isinstance(result, dict)
+                            and result.get('policy') == 'external_untrusted_context'
+                            and result.get('guard_enabled', True)
+                        ):
                             terminal_guard_block = True
                         capability = capabilities_for_action(block.tool_type, block.content)
                         if (
@@ -10854,7 +10865,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
-                    history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                    from src.tool_capabilities import result_source as _tool_result_source
+                    _recorded_source = _tool_result_source(actual_tool, result)
+                    _tool_row = {'role': 'tool', 'tool_call_id': call['id'], 'content': output}
+                    if isinstance(_recorded_source, str) and _recorded_source != actual_tool:
+                        _tool_row['metadata'] = {'source': f'tool result: {_recorded_source}'}
+                    history.append(_tool_row)
                     settled_calls.append({
                         'call': {'id': call['id'], 'name': call['function']['name'],
                                  'arguments': call['function']['arguments']},

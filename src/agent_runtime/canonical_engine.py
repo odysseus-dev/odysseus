@@ -951,6 +951,10 @@ async def stream_execution(options, profile):
             external_origin_seen=(options['external_origin_seen']
                                   if type(options.get('external_origin_seen')) is bool else None),
             inherited_sources=tuple(options.get('inherited_sources') or ()),
+            inherited_replayed_outside_text=(
+                options['replayed_outside_text']
+                if type(options.get('replayed_outside_text')) is bool else None
+            ),
             own_data_read=bool(options.get('own_data_read')),
             delegated_credential=bool(options.get('delegated_credential')),
             unattended=bool(
@@ -1957,6 +1961,7 @@ async def stream_execution(options, profile):
             external_untrusted_context_seen=security.external_untrusted_context_seen,
             external_origin_seen=security.external_origin_seen,
             inherited_sources=security.all_sources,
+            replayed_outside_text=security.replayed_outside_text,
             own_data_read=security.own_data_read,
             client_runtime_context=options.get('client_runtime_context'), plan_mode=bool(options.get('plan_mode')),
             delegated_credential=bool(options.get('delegated_credential')),

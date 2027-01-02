@@ -546,11 +546,14 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     )
     sec = ToolRunSecurityContext(external_untrusted_context_seen=True, external_sources=["read_email"])
 
-    # 1. Live signed-in owner chat gets the default-off behavior.
+    # 1. Live signed-in owner chat gets the default-off behavior. Only commands and file changes ask.
     live_auth = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
     with bind_request_authority(live_auth):
-        for tool in ("bash", "send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
+        for tool in ("send_email", "manage_notes", "web_fetch", "trigger_research", "update_document"):
             assert sec.decision_for(tool, "{}").allowed is True, tool
+        for tool in ("bash", "python", "write_file"):
+            decision = sec.decision_for(tool, "{}")
+            assert not decision.allowed and "guard is on" not in decision.reason, tool
 
     # 2. Scheduled task keeps the guard ON under default settings.
     snap = seal_task_authority("Run nightly check", "llm", None, owner="admin")
@@ -625,6 +628,269 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     with bind_request_authority(live_auth):
         for tool in ("bash", "send_email", "manage_notes"):
             assert unattended_sec.decision_for(tool, "{}").allowed is False, tool
+
+
+@pytest.mark.parametrize("sources, tool, content, asks", [
+    *((["read_email"], tool, "{}", True) for tool in (
+        "bash", "python", "host_shell", "write_file", "edit_file", "apply_patch", "serve_model", "serve_preset")),
+    (["read_email"], "manage_mcp", '{"action": "add", "name": "x", "command": "y"}', True),
+    (["read_email"], "manage_mcp", '{"action": "reconnect", "name": "x"}', True),
+    (["read_email"], "manage_mcp", '{"action": "list"}', False),
+    (["read_email"], "manage_tasks", '{"action": "run", "task_id": "t1"}', False),
+    (["read_email"], "manage_tasks", '{"action": "resume", "task_id": "t1"}', False),
+    (["read_email"], "manage_tasks", '{"action": "edit", "task_id": "t1", "schedule": "cron"}', False),
+    (["read_email"], "manage_tasks", '{"action": "edit", "task_id": "t1", "action_name": "run_local"}', True),
+    (["read_email"], "manage_tasks", '{"action": "create", "name": "x", "task_type": "action", "action_name": "run_local"}', True),
+    (["read_email"], "manage_tasks", '{"action": "create", "name": "n", "prompt": "p", "schedule": "daily"}', False),
+    (["read_email"], "manage_tasks", '{"action": "list"}', False),
+    (["read_email"], "manage_memory", '{"action": "add", "content": "injected"}', True),
+    (["read_email"], "manage_memory", '{"action": "edit", "id": "m1", "content": "injected"}', True),
+    (["read_email"], "manage_memory", "remember\ninjected", True),
+    (["read_email"], "manage_memory", '{"action": "list"}', False),
+    (["read_email"], "manage_memory", '{"action": "search", "query": "tea"}', False),
+    (["read_email"], "manage_memory", '{"action": "delete", "id": "m1"}', False),
+    (["saved memory: retrieved context"], "manage_memory", '{"action": "add", "content": "user pref"}', False),
+    (["read_email"], "private_browser", '{"action": "evaluate", "script": "1+1"}', False),
+    (["read_email"], "private_browser", '{"action": "screenshot", "path": "/workspace/out.png"}', False),
+    (["read_email"], "private_browser", '{"action": "snapshot", "path": "/workspace/snap.txt"}', False),
+    (["read_email"], "private_browser", '{"action": "batch", "commands": [["eval", "alert(1)"]]}', False),
+    (["read_email"], "private_browser", '{"action": "screenshot"}', False),
+    (["read_email"], "private_browser", '{"action": "snapshot"}', False),
+    (["read_email"], "private_browser", '{"action": "open", "url": "https://example.com"}', False),
+    (["read_email"], "manage_bg_jobs", '{"action": "list"}', False),
+    (["list_emails"], "mcp__email__download_attachment", "{}", False),
+    (["read_email"], "mcp__added__tool", "{}", False),
+    *(([source], "bash", "ls", True) for source in (
+        "web_search", "read_file", "bash", "tool result: web_fetch",
+        "current chat uploaded files", "active email reader", "active editor document")),
+    (["skills", "saved memory: pinned context", "saved memory: retrieved context"], "bash", "ls", False),
+    (["persona memory: continuity notes", "manage_memory", "tool result: manage_memory"], "bash", "ls", False),
+    (["compacted own context"], "bash", "ls", False),
+    (["compacted tool context"], "bash", "ls", True),
+    (["saved memory: retrieved context", "web_fetch"], "bash", "ls", True),
+    (["manage_memory", "web_fetch"], "bash", "ls", True),
+    (["manage_notes", "manage_tasks"], "bash", "ls", False),
+    (["get_workspace", "write_file", "tool result: edit_file"], "write_file", "{}", False),
+    (["write_file", "read_file"], "write_file", "{}", True),
+    ([], "bash", "ls", False),
+])
+def test_commands_and_file_changes_ask_after_outside_text_with_the_guard_off(
+        monkeypatch, sources, tool, content, asks):
+    from src.agent_runtime.authority import bind_request_authority
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        False if key == "external_untrusted_context_gate" else default)
+    security = ToolRunSecurityContext(external_untrusted_context_seen=bool(sources), external_sources=sources)
+    chat = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+    with bind_request_authority(chat):
+        decision = security.decision_for(tool, content)
+        assert decision.allowed is not asks
+        if asks:
+            assert decision.guard_enabled is False
+            assert "#settings-tools--agent-limits" not in (decision.reason or "")
+    unknown = ToolRunSecurityContext(external_untrusted_context_seen=True)
+    with bind_request_authority(chat):
+        assert not unknown.decision_for("bash", "ls").allowed
+
+
+def test_observe_conversation_and_inherited_replayed_outside_text(monkeypatch):
+    from types import SimpleNamespace
+    from src.agent_runtime.authority import bind_request_authority
+    from src.clean_agent_preview import observe_conversation
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import capabilities_for_action
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        False if key == "external_untrusted_context_gate" else default)
+    chat = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+
+    # 1. observe_conversation must re-observe stored history when an older trimmed Ajax turn had outside text.
+    notes_turn = {
+        "role": "assistant",
+        "content": "Saved note.",
+        "metadata": {
+            "clean_v3_turn": [
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "manage_notes", "arguments": "{}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            ],
+        },
+    }
+    unnamed_turn = {
+        "role": "assistant",
+        "content": "Checked.",
+        "metadata": {
+            "clean_v3_turn": [
+                {"role": "tool", "tool_call_id": "orphan", "content": "outside text"},
+            ],
+        },
+    }
+    sec = ToolRunSecurityContext()
+    observe_conversation(sec, [notes_turn], SimpleNamespace(history=[unnamed_turn, notes_turn]))
+    assert sec.replayed_outside_text is True
+    with bind_request_authority(chat):
+        assert sec.decision_for("bash", "ls").allowed is False
+
+    # 2. Inherited replayed_outside_text=False avoids false positives across handoffs; None fails closed.
+    notes_only_sec = ToolRunSecurityContext()
+    observe_conversation(notes_only_sec, [notes_turn], SimpleNamespace(history=[notes_turn]))
+    assert notes_only_sec.replayed_outside_text is False
+    inherited_clean = ToolRunSecurityContext(
+        external_untrusted_context_seen=True,
+        inherited_sources=("replayed compact tool context",),
+        inherited_replayed_outside_text=False,
+    )
+    inherited_legacy = ToolRunSecurityContext(
+        external_untrusted_context_seen=True,
+        inherited_sources=("replayed compact tool context",),
+    )
+    inherited_dirty = ToolRunSecurityContext(
+        external_untrusted_context_seen=True,
+        inherited_sources=("replayed compact tool context",),
+        inherited_replayed_outside_text=True,
+    )
+    with bind_request_authority(chat):
+        assert inherited_clean.decision_for("bash", "ls").allowed is True
+        assert inherited_legacy.decision_for("bash", "ls").allowed is False
+        assert inherited_dirty.decision_for("bash", "ls").allowed is False
+
+    # 3. Approval store preserves replayed_outside_text on create and retire.
+    store = ToolApprovalStore()
+    pending = store.create(
+        owner="admin",
+        session_id="s",
+        origin_run_id="r1",
+        tool_name="manage_notes",
+        content='{"action": "add", "title": "t"}',
+        workspace=None,
+        external_untrusted_context_seen=True,
+        external_sources=notes_only_sec.all_sources,
+        replayed_outside_text=False,
+        capabilities=capabilities_for_action("manage_notes", '{"action": "add", "title": "t"}'),
+    )
+    assert pending.replayed_outside_text is False
+    taint, _, sources, _, replayed_out = store.retire_for_session_with_full_provenance(owner="admin", session_id="s")
+    assert taint is True and sources == notes_only_sec.all_sources and replayed_out is False
+
+
+def test_compaction_preserves_own_vs_outside_provenance_for_guard_off(monkeypatch):
+    from src import context_compactor as cc
+    from src.agent_runtime.authority import bind_request_authority
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    chat = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+
+    own_messages = [
+        {"role": "user", "content": "Write a note"},
+        {"role": "assistant", "content": "Done.", "metadata": {"context_sources": ["saved memory: pinned context"]}},
+    ]
+    untrusted_own, outside_own = cc._summary_provenance(own_messages)
+    assert untrusted_own is True and outside_own is False
+    own_meta = cc._summary_gate_metadata(untrusted_own, outside_text=outside_own)
+    assert own_meta == {"trusted": False, "source": "compacted own context", "tool_gate_untrusted": True}
+
+    sec_own = ToolRunSecurityContext()
+    sec_own.observe_messages([{"role": "system", "content": "[Conversation summary]\n...", "metadata": own_meta}])
+    # Guard OFF: own-only compacted summary does not arm command prompts.
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        False if key == "external_untrusted_context_gate" else default)
+    with bind_request_authority(chat):
+        assert sec_own.decision_for("bash", "ls").allowed is True
+    # Guard ON: summary still stays untrusted.
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        True if key == "external_untrusted_context_gate" else default)
+    with bind_request_authority(chat):
+        assert sec_own.decision_for("bash", "ls").allowed is False
+
+    outside_messages = [
+        {"role": "user", "content": "Read page"},
+        {"role": "assistant", "content": "Done.", "metadata": {"context_sources": ["web page: https://example.com"]}},
+    ]
+    untrusted_ext, outside_ext = cc._summary_provenance(outside_messages)
+    assert untrusted_ext is True and outside_ext is True
+    assert cc._summary_gate_metadata(untrusted_ext, outside_text=outside_ext)["source"] == "compacted tool context"
+
+
+@pytest.mark.asyncio
+async def test_existing_file_diff_arms_guard_off_and_fetch_failure_does_not(monkeypatch):
+    from types import SimpleNamespace
+    import src.chat_processor as chat_processor
+    from src.agent_runtime.authority import bind_request_authority
+
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None:
+                        False if key == "external_untrusted_context_gate" else default)
+    chat = create_request_authority("hello", owner="admin", session_id="s", live_owner_chat=True)
+
+    # 1. Creating a new file without removed/existing diff lines stays exempt; editing a pre-existing file with a diff arms guard-off prompts, including across Ajax replay and compaction.
+    from src import context_compactor as cc
+    from src.clean_agent_preview import observe_conversation
+    from src.tool_capabilities import WORKSPACE_DIFF_SOURCE
+
+    new_file_sec = ToolRunSecurityContext()
+    new_file_sec.observe_tool_result("write_file", {"output": "Wrote new.py", "exit_code": 0})
+    diff_sec = ToolRunSecurityContext()
+    diff_sec.observe_tool_result(
+        "edit_file",
+        {
+            "output": "Updated a.py",
+            "exit_code": 0,
+            "diff": {"text": "-SECRET_FILE_CONTENT\n+new", "added": 1, "removed": 1},
+        },
+    )
+    ajax_diff_turn = {
+        "role": "assistant",
+        "content": "Updated a.py.",
+        "metadata": {
+            "clean_v3_turn": [
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "edit_file", "arguments": "{}"}},
+                ]},
+                {
+                    "role": "tool",
+                    "tool_call_id": "c1",
+                    "content": "Updated a.py",
+                    "metadata": {"source": f"tool result: {WORKSPACE_DIFF_SOURCE}"},
+                },
+            ],
+        },
+    }
+    ajax_replayed_sec = ToolRunSecurityContext()
+    observe_conversation(ajax_replayed_sec, [ajax_diff_turn], SimpleNamespace(history=[ajax_diff_turn]))
+    assert ajax_replayed_sec.outside_text_seen_for_commands is True
+    assert f"tool result: {WORKSPACE_DIFF_SOURCE}" in ajax_replayed_sec.all_sources
+    assert cc._summary_provenance([ajax_diff_turn]) == (True, True)
+    with bind_request_authority(chat):
+        assert new_file_sec.decision_for("write_file", "{}").allowed is True
+        assert diff_sec.decision_for("bash", "ls").allowed is False
+        assert ajax_replayed_sec.decision_for("bash", "ls").allowed is False
+
+    # 2. Failed URL prefetch emits static status without arming the tool gate.
+    monkeypatch.setattr(
+        chat_processor,
+        "fetch_webpage_content",
+        lambda url: {"success": False, "error": "HTTP 404: not found"},
+    )
+    proc = chat_processor.ChatProcessor(
+        memory_manager=SimpleNamespace(load=lambda owner=None: []),
+        personal_docs_manager=SimpleNamespace(rag_manager=None),
+        skills_manager=None,
+    )
+    preface, _, _ = proc.build_context_preface(
+        message="Read https://example.test/missing",
+        session=SimpleNamespace(endpoint_url="", model="", headers={}),
+        use_web=False,
+        use_rag=False,
+        use_memory=False,
+    )
+    fetch_sec = ToolRunSecurityContext()
+    fetch_sec.observe_messages(preface)
+    assert fetch_sec.external_untrusted_context_seen is False
+    with bind_request_authority(chat):
+        assert fetch_sec.decision_for("bash", "ls").allowed is True
 
 
 @pytest.mark.asyncio

@@ -224,6 +224,7 @@ async def stream_agent_loop(
     external_origin_seen: Optional[bool] = None,
     # Names of the text that this taint comes from. Empty counts as outside text.
     inherited_sources: tuple[str, ...] = (),
+    replayed_outside_text: Optional[bool] = None,
     own_data_read: bool = False,
     delegated_credential: bool = False,
     exact_approval: Optional[ExactToolApproval] = None,

@@ -3169,6 +3169,7 @@ def setup_chat_routes(
         external_origin_seen = None
         # Names of the text that this taint comes from.
         inherited_sources = ()
+        inherited_replayed_outside_text = None
         inherited_own_data_read = False
         tool_approval_continuation = False
         # Workspace: confine the agent's file/shell tools to this folder.
@@ -3566,6 +3567,7 @@ def setup_chat_routes(
                 if pending_taint:
                     external_origin_seen = bool(pending_tool_approval.external_origin_seen)
                     inherited_sources = pending_tool_approval.external_sources
+                    inherited_replayed_outside_text = pending_tool_approval.replayed_outside_text
                     inherited_own_data_read = bool(pending_tool_approval.private_read_after_outside)
                 decision = str(tool_approval_decision or "").strip().lower()
                 if decision not in {"approve", "approve_task", "deny"}:
@@ -3639,7 +3641,8 @@ def setup_chat_routes(
                     retired_external_origin,
                     inherited_sources,
                     inherited_own_data_read,
-                ) = tool_approval_store.retire_for_session_with_provenance(
+                    inherited_replayed_outside_text,
+                ) = tool_approval_store.retire_for_session_with_full_provenance(
                     owner=owner,
                     session_id=session,
                 )
@@ -5767,6 +5770,7 @@ def setup_chat_routes(
                         external_origin_seen=(external_origin_seen
                                               if external_untrusted_context_seen else None),
                         inherited_sources=inherited_sources,
+                        replayed_outside_text=inherited_replayed_outside_text,
                         own_data_read=inherited_own_data_read,
                         delegated_credential=_delegated_credential,
                         exact_approval=exact_tool_approval,
