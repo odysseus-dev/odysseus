@@ -2210,7 +2210,7 @@ def _alias_harmony_tools(tools: Optional[List[Dict]], model: str) -> Optional[Li
 
 def _unalias_harmony_tool_name(name: str, model: str) -> str:
     """Map an aliased tool name in a model response back to the real name."""
-    if not _is_harmony_model(model):
+    if not _is_harmony_model(model) or not isinstance(name, str):
         return name
     # Servers can leave control tokens on the name: "ls<|channel|>commentary".
     name = name.split("<|")[0].strip()
@@ -3841,7 +3841,7 @@ def _native_stream_calls_valid(calls):
         return False
     for call in calls:
         try:
-            if not call.get("id") or not call.get("name"):
+            if not isinstance(call.get("id"), str) or not call.get("id") or not isinstance(call.get("name"), str) or not call.get("name"):
                 return False
             if not isinstance(json.loads(call.get("arguments")), dict):
                 return False
@@ -5117,6 +5117,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     # ── OpenAI-compatible streaming ──
     # Accumulate native tool_calls across streaming chunks
     _tc_acc: Dict[int, Dict] = {}  # index -> {id, name, arguments}
+    _tc_raw_names: Dict[int, str] = {}  # harmony raw name fragments across SSE deltas
     _termination = OpenAIStreamTermination()
     # Some OpenAI-compatible servers attach cumulative usage to output
     # deltas. Only the last output snapshot can describe the complete round.
@@ -5467,7 +5468,18 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                             # Map harmony aliases back to real
                                             # tool names before anything
                                             # downstream sees them.
-                                            _tc_acc[idx]["name"] = _unalias_harmony_tool_name(func["name"], model)
+                                            raw_name = func["name"]
+                                            if _is_harmony_model(model) and isinstance(raw_name, str):
+                                                prev_raw = _tc_raw_names.get(idx, "")
+                                                if prev_raw and len(prev_raw) > 1 and raw_name.startswith(prev_raw):
+                                                    combined = raw_name
+                                                else:
+                                                    combined = f"{prev_raw}{raw_name}"
+                                                _tc_raw_names[idx] = combined
+                                                _tc_acc[idx]["name"] = _unalias_harmony_tool_name(combined, model)
+                                            else:
+                                                _tc_raw_names.pop(idx, None)
+                                                _tc_acc[idx]["name"] = _unalias_harmony_tool_name(raw_name, model)
                                         if "arguments" in func:
                                             # Guard against a null arguments delta: `func` can be
                                             # {"arguments": None} (JSON null), and a raw `+= None`

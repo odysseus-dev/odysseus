@@ -15,8 +15,11 @@ python+bash as-is 2/6, python renamed 5/6, both renamed 6/6.
 The aliasing is transport-only and gpt-oss-only: every other model's tool
 schemas must pass through untouched, and real tool names must come back out.
 """
+import json
+
 import pytest
 
+from src import llm_core
 from src.llm_core import (
     _alias_harmony_tools,
     _unalias_harmony_tool_name,
@@ -64,11 +67,95 @@ def test_response_names_map_back_for_gpt_oss():
 @pytest.mark.parametrize("sent, name", [
     ("manage_calendar<|channel|>commentary", "manage_calendar"),
     ("manage_calendar <|constrain|>json", "manage_calendar"),
+    ("  manage_calendar <|constrain|>json", "manage_calendar"),
     ("run_python_code<|channel|>commentary", "python"),
+    ("<|channel|>commentary", ""),
 ])
 def test_control_tokens_are_cut_from_a_gpt_oss_tool_name(sent, name):
     assert _unalias_harmony_tool_name(sent, "openai/gpt-oss-20b") == name
     assert _unalias_harmony_tool_name(sent, "qwen3") == sent
+
+
+def test_non_string_tool_name_passes_through_without_crashing():
+    assert _unalias_harmony_tool_name(None, "openai/gpt-oss-20b") is None
+    assert _unalias_harmony_tool_name(123, "openai/gpt-oss-20b") == 123
+
+
+@pytest.mark.parametrize("fragments, expected", [
+    (["manage_calendar", "<|channel|>commentary"], "manage_calendar"),
+    (["manage_calendar<|", "channel|>commentary"], "manage_calendar"),
+    (["manage_calendar<", "|channel|>commentary"], "manage_calendar"),
+    (["manage_calendar", "manage_calendar<|channel|>commentary"], "manage_calendar"),
+    (["run_python", "_code<|channel|>commentary"], "python"),
+    (["manage_calendar", "manage_calendar"], "manage_calendar"),
+    (["s", "s", "h"], "ssh"),
+])
+async def test_stream_keeps_gpt_oss_tool_name_when_control_tokens_split_across_chunks(
+    monkeypatch, fragments, expected,
+):
+    lines = []
+    for i, frag in enumerate(fragments):
+        tc = {"index": 0, "function": {"name": frag}}
+        if i == 0:
+            tc["id"] = "call_1"
+        lines.append("data: " + json.dumps({"choices": [{"delta": {"tool_calls": [tc]}}]}))
+    lines.append(
+        "data: " + json.dumps({
+            "choices": [{
+                "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]},
+                "finish_reason": "tool_calls",
+            }]
+        })
+    )
+    lines.append("data: [DONE]")
+
+    class _FakeResp:
+        status_code = 200
+        headers = {"content-type": "text/event-stream"}
+
+        async def aiter_lines(self):
+            for line in lines:
+                yield line
+
+        async def aread(self):
+            return b""
+
+    class _FakeStreamCtx:
+        async def __aenter__(self):
+            return _FakeResp()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCtx()
+
+    monkeypatch.setattr(llm_core, "_identify_ollama", lambda *a, **kw: None)
+    monkeypatch.setattr(llm_core.httpx, "AsyncClient", _FakeClient)
+
+    events = []
+    async for chunk in llm_core.stream_llm(
+        "http://127.0.0.1:8080/v1/chat/completions",
+        "openai/gpt-oss-20b",
+        [{"role": "user", "content": "hi"}],
+        headers={"Authorization": "Bearer test-key"},
+    ):
+        if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
+            events.append(json.loads(chunk[len("data: "):]))
+
+    tool_events = [e for e in events if e.get("type") == "tool_calls"]
+    assert len(tool_events) == 1
+    assert tool_events[0]["calls"][0]["name"] == expected
 
 
 def test_response_names_untouched_for_other_models():
@@ -88,3 +175,8 @@ def test_harmony_detection():
 def test_empty_and_none_tools_are_safe():
     assert _alias_harmony_tools(None, "gpt-oss:20b") is None
     assert _alias_harmony_tools([], "gpt-oss:20b") == []
+
+
+def test_native_stream_calls_valid_rejects_non_string_tool_names():
+    assert llm_core._native_stream_calls_valid([{"id": "call_1", "name": ["ls"], "arguments": "{}"}]) is False
+    assert llm_core._native_stream_calls_valid([{"id": "call_1", "name": 123, "arguments": "{}"}]) is False
