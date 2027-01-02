@@ -132,7 +132,7 @@ def test_text_tool_is_retained_across_editor_subsystems():
     rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text(encoding="utf-8")
 
     assert "text: { label: 'Text'" in toolbar
-    assert "const key = TOOL_SHORTCUTS[id]" in toolbar
+    assert "const key = shortcuts[id]" in toolbar
     assert "toolKeyMap[key.toLowerCase()] = id" in toolbar
     assert "text: 'T'" in shortcuts
     assert 'id="ge-text-section"' in controls

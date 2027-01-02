@@ -21,7 +21,7 @@
  *   syncActive: (toolId: string) => void,
  * }}
  */
-import { TOOL_SHORTCUTS } from '../tool-shortcuts.js';
+import { PREFERENCES_EVENT, toolKeys } from '../preferences.js';
 import { loadBrushPresets } from '../brush-presets.js';
 
 const CLEAR_X = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
@@ -84,17 +84,35 @@ export function buildToolbar({ currentTool, onSelectTool, onClearSelection, sign
   const toolKeyMap = {};
   const slots = [];
 
-  for (const id of Object.keys(TOOLS)) {
-    const key = TOOL_SHORTCUTS[id];
-    if (key) toolKeyMap[key.toLowerCase()] = id;
-  }
+  let shortcuts = {};
+  const readKeys = () => {
+    shortcuts = toolKeys();
+    for (const key of Object.keys(toolKeyMap)) delete toolKeyMap[key];
+    for (const id of Object.keys(TOOLS)) {
+      const key = shortcuts[id];
+      if (key) toolKeyMap[key.toLowerCase()] = id;
+    }
+  };
+  readKeys();
+
+  const setTitle = (btn, toolId) => {
+    btn.title = TOOLS[toolId].label + (shortcuts[toolId] ? ` (${shortcuts[toolId]})` : '');
+    if (toolId === 'pen') btn.title += ' - Click anchors; drag for curves; close path or press Enter';
+    if (toolId === 'path') btn.title += ' - Click to add anchors; double-click or press Enter to finish';
+  };
+
+  document.addEventListener(PREFERENCES_EVENT, () => {
+    readKeys();
+    toolbar.querySelectorAll('.ge-tool-btn').forEach(btn => {
+      const id = btn.dataset.toolOption || btn.dataset.tool;
+      if (TOOLS[id]) setTitle(btn, id);
+    });
+  }, { signal });
 
   const setInner = (btn, toolId) => {
     const t = TOOLS[toolId];
     btn.dataset.tool = toolId;
-    btn.title = t.label + (TOOL_SHORTCUTS[toolId] ? ` (${TOOL_SHORTCUTS[toolId]})` : '');
-    if (toolId === 'pen') btn.title += ' - Click anchors; drag for curves; close path or press Enter';
-    if (toolId === 'path') btn.title += ' - Click to add anchors; double-click or press Enter to finish';
+    setTitle(btn, toolId);
     btn.classList.toggle('is-ai', !!t.ai);
     const aiStar = t.ai ? '<span class="ge-tool-ai" title="AI">✦</span>' : '';
     const clearTitle = toolId === 'sam' ? 'Open SAM prompt' : 'Clear selection';

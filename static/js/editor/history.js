@@ -23,6 +23,12 @@ import { normalizeLayerLocks as _normalizeLayerLocks, normalizeLayerGroups as _n
 import { normalizeLayerClipping as _normalizeLayerClipping } from './layer-clipping.js';
 import { getActiveMaskLayer as _getActiveMaskLayer } from './layer-model.js';
 import { createHistoryPanel } from './history-panel.js';
+import { undoLimits } from './preferences.js';
+
+function _trimHistory(stack) {
+  const { entries, bytes } = undoLimits();
+  return _trimHistoryStack(stack, entries, bytes);
+}
 
 // Undo/Redo snapshots are raw RGBA data, so entry count alone is not a safe
 // bound for large layered documents. history-budget.js applies both limits.
@@ -241,7 +247,7 @@ export function createHistory({
       snap._label = label || 'Edit';
       snap._ts = Date.now();
       state.undoStack.push(snap);
-      _trimHistoryStack(state.undoStack);
+      _trimHistory(state.undoStack);
       state.redoStack = [];
     } catch (e) {
       console.error('[gallery] saveState snapshot failed (continuing without this undo step):', e);
@@ -469,7 +475,7 @@ export function createHistory({
     cur._label = target._label || 'Edit';
     cur._ts = Date.now();
     state.redoStack.push(cur);
-    _trimHistoryStack(state.redoStack);
+    _trimHistory(state.redoStack);
     _restoreState(target);
     _schedulePersist();
     _refreshHistoryPanelIfOpen();
@@ -483,7 +489,7 @@ export function createHistory({
     cur._label = target._label || 'Edit';
     cur._ts = Date.now();
     state.undoStack.push(cur);
-    _trimHistoryStack(state.undoStack);
+    _trimHistory(state.undoStack);
     _restoreState(target);
     _schedulePersist();
     _refreshHistoryPanelIfOpen();
@@ -522,7 +528,7 @@ export function createHistory({
       cur._label = 'Before snapshot: ' + (snap._label || 'Snapshot');
       cur._ts = Date.now();
       state.undoStack.push(cur);
-      _trimHistoryStack(state.undoStack);
+      _trimHistory(state.undoStack);
       state.redoStack = [];
     } catch (e) { console.error('[gallery] snapshot restore push:', e); }
     _restoreState(snap);

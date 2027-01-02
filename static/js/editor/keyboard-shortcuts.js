@@ -422,7 +422,11 @@ export function wireKeyboardShortcuts(deps) {
       if (slotEl) {
         const firstMember = slotEl.querySelector('.ge-tool-flyout-item[data-tool-option]');
         const defaultTool = firstMember ? firstMember.dataset.toolOption : null;
-        if (toolId === defaultTool) toolBtn = slotEl.querySelector('.ge-tool-slot-face');
+        // A member with a key of its own (E for the eraser) does not take over
+        // the slot's key, so B always gets back to the brush after E.
+        const shown = slotEl.querySelector('.ge-tool-slot-face')?.dataset.tool;
+        const shownHasKey = shown !== toolId && Object.values(toolKeyMap).includes(shown);
+        if (toolId === defaultTool && !shownHasKey) toolBtn = slotEl.querySelector('.ge-tool-slot-face');
       }
       toolBtn = toolBtn || toolbar.querySelector(`[data-tool="${toolId}"]`) || flyoutItem;
       if (toolBtn) toolBtn.click();

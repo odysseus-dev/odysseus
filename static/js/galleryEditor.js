@@ -180,6 +180,7 @@ import { applyColorMode as _applyColorMode } from './editor/color-mode.js';
 import { createCommandPalette } from './editor/build/command-palette.js';
 import { applyWorkspace as _applyWorkspace } from './editor/workspaces.js';
 import { createPrecisionGuides } from './editor/precision-guides.js';
+import { loadPreferences, PREFERENCES_EVENT } from './editor/preferences.js';
 import { wireViewMenu } from './editor/wire-view-menu.js';
 import { followEditorWindowZ } from './toolWindowZOrder.js';
 
@@ -1637,6 +1638,7 @@ function _buildEditor(container) {
       state.rulersVisible = false;
     }
   } catch (_) {}
+  Object.assign(state, loadPreferences().view);
   _precisionGuides = createPrecisionGuides({
     canvasArea,
     composite,
@@ -2862,6 +2864,10 @@ function _buildEditor(container) {
 
   // Per-tool Opacity / Flow / Softness sliders (Eraser / Brush /
   // Clone) — full implementation in editor/stroke-tool-sliders.js.
+  document.addEventListener(PREFERENCES_EVENT, () => {
+    Object.assign(state, loadPreferences().view);
+    _precisionGuides?.syncVisibility();
+  }, { signal });
   wireStrokeToolSliders({
     signal,
     onSymmetryChanged: () => composite(),

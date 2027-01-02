@@ -436,6 +436,8 @@ const PANEL_PRECACHE = [
   '/static/js/editor/history-brush.js',
   '/static/js/editor/layer-filter.js',
   '/static/js/editor/paint-symmetry.js',
+  '/static/js/editor/preferences.js',
+  '/static/js/editor/preferences-card.js',
   '/static/js/editor/canvas-size-prompt.js',
   '/static/js/editor/cookbook-prompts.js',
   '/static/js/editor/crop-commands.js',

@@ -243,7 +243,7 @@ export function wireExtraMenus({ closeOtherTopbarMenus, registerDocClickAway, do
   bind('ge-help-menu-btn', 'ge-help-menu', (item) => {
     const action = item.dataset.helpAction;
     if (action === 'shortcuts') click('ge-shortcuts-btn');
-    else if (action === 'about') uiModule?.showToast?.('Ajax image editor — PhotoCraft parity');
+    else if (action === 'about') uiModule?.showToast?.('Photostop, the image editor in Odysseus');
   });
 
   bind('ge-3d-menu-btn', 'ge-3d-menu', (item) => {

@@ -11,6 +11,7 @@
  * @returns {{ toggleShortcuts: (show?: boolean) => void }}
  */
 import { shortcutsPopupHTML } from './build/popups.js';
+import { PREFERENCES_EVENT } from './preferences.js';
 
 export function createShortcutsPopover() {
   let pop = null;
@@ -26,7 +27,7 @@ export function createShortcutsPopover() {
       // what's behind. Layered with an inner translucent veil so
       // light themes also read clearly without losing the see-through
       // feel.
-      'background:color-mix(in srgb, var(--panel, #1a1a1a) 55%, transparent)',
+      'background:color-mix(in srgb, var(--panel, #1a1a1a) 94%, transparent)',
       'backdrop-filter:blur(18px) saturate(150%)',
       '-webkit-backdrop-filter:blur(18px) saturate(150%)',
       'color:var(--fg,#eee)',
@@ -40,6 +41,18 @@ export function createShortcutsPopover() {
     el.innerHTML = shortcutsPopupHTML();
     document.body.appendChild(el);
     el.querySelector('#ge-shortcuts-close').addEventListener('click', () => toggleShortcuts(false));
+    el.querySelector('#ge-shortcuts-edit').addEventListener('click', event => {
+      event.preventDefault();
+      toggleShortcuts(false);
+      document.querySelector('.gallery-tab[data-tab="settings"]')?.click();
+      document.getElementById('gallery-editor-settings')?.scrollIntoView({ block: 'start' });
+    });
+    // Built again on the next open, so changed tool keys show up.
+    document.addEventListener(PREFERENCES_EVENT, () => {
+      toggleShortcuts(false);
+      el.remove();
+      pop = null;
+    }, { once: true });
 
     // Drag by the header handle. Position survives across opens
     // (localStorage).
