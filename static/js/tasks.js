@@ -1350,7 +1350,7 @@ function _renderList() {
       const isErr = task.last_run_status === 'error' || task.last_run_status === 'failed';
       const color = isErr ? 'var(--red,#e06c75)' : 'var(--green,#50fa7b)';
       const result = (task.last_run_result || '').trim();
-      const prev = result.length > 200 ? result.slice(0, 200) + '…' : result;
+      const prev = _previewPreservingNotice(result, task.last_run_skipped_steps || '', 200);
       const lr = document.createElement('div');
       lr.style.cssText = `font-size:11px;margin-bottom:6px;padding:4px 8px;border-left:2px solid ${color};background:color-mix(in srgb, ${color} 8%, transparent);border-radius:2px;line-height:1.4;cursor:pointer;`;
       lr.innerHTML = `<span style="font-weight:600;color:${color};">${isErr ? '✗' : '✓'}</span> <span style="opacity:0.9;">${_esc(prev) || (isErr ? 'Failed (no detail)' : 'Success (no output)')}</span>`;
@@ -2223,14 +2223,18 @@ async function _showRunHistory(taskId, taskName) {
     html += '<div class="task-runs-list">';
     for (const run of runs) {
       const statusClass = run.status === 'success' ? 'task-run-success' : (run.status === 'error' || run.status === 'failed') ? 'task-run-error' : 'task-run-running';
+      const skipped = (run.skipped_steps || '').trim();
+      const collapsedResult = run.result
+        ? _previewPreservingNotice(run.result, skipped, 300)
+        : (run.error || '—');
       html += `<div class="task-run-item ${statusClass}">
         <div class="task-run-item-header">
           ${_statusDot(run.status === 'success' ? 'active' : run.status)}
-          <span>${run.status}</span>
+          <span>${_esc(run.status)}${skipped ? (/^One step\b/.test(skipped) ? ' (skipped step)' : ' (skipped steps)') : ''}</span>
           ${run.model ? `<span class="task-run-model" style="font-size:10px;opacity:0.5;">${_esc(run.model.split('/').pop())}</span>` : ''}
           <span class="task-run-time" title="${run.started_at ? _esc(_relativeTime(run.started_at)) : ''}">${run.started_at ? _absoluteTime(run.started_at) : ''}</span>
         </div>
-        <div class="task-run-result">${_esc(run.result ? (run.result.length > 300 ? run.result.slice(0, 300) + '…' : run.result) : run.error || '—')}</div>
+        <div class="task-run-result">${_esc(collapsedResult)}</div>
       </div>`;
     }
     html += '</div>';
@@ -2247,12 +2251,25 @@ async function _showRunHistory(taskId, taskName) {
   body.querySelectorAll('.task-run-item').forEach((item, i) => {
     const resultEl = item.querySelector('.task-run-result');
     const run = runs[i];
-    if (!run.result || run.result.length <= 300) return;
+    const skipped = (run.skipped_steps || '').trim();
+    const hasTrailingNotice = Boolean(
+      skipped && run.result && (
+        run.result.endsWith(`\n\n_${skipped}_`) ||
+        run.result.endsWith(`\n\n${skipped}`) ||
+        run.result.trim() === skipped ||
+        run.result.trim() === `_${skipped}_`
+      )
+    );
+    const fullText = run.result
+      ? (skipped && !hasTrailingNotice ? `${run.result}\n\n_${skipped}_` : run.result)
+      : '';
+    const collapsed = run.result ? _previewPreservingNotice(run.result, skipped, 300) : '';
+    if (!run.result || collapsed === fullText) return;
     let expanded = false;
     resultEl.style.cursor = 'pointer';
     resultEl.addEventListener('click', () => {
       expanded = !expanded;
-      resultEl.textContent = expanded ? run.result : run.result.slice(0, 300) + '…';
+      resultEl.textContent = expanded ? fullText : collapsed;
     });
   });
 }
@@ -2438,6 +2455,7 @@ function _runToActivityEntry(r) {
     prompt: '',
     ts: r.finished_at || r.started_at,
     status: r.status,
+    skippedSteps: (r.skipped_steps || '').trim(),
     model: r.model || '',
     imagesAsLinks: r.images_as_links === true,
     endpointUrl: r.endpoint_url || '',
@@ -2868,11 +2886,11 @@ function _renderCompletedPreviewEntry(entry) {
     ? `<span class="doclib-chat-msg-model">${_escHtml(entry.model.split('/').pop())}</span>`
     : '';
   const raw = (entry.result || '').trim();
-  const truncated = raw.length > 1400 ? raw.slice(0, 1400) + '…' : raw;
-  const cleaned = truncated
+  const withoutThink = raw
     .replace(/<think>[\s\S]*?<\/think>/g, '')
     .replace(/<think>[\s\S]*$/, '')
     .trim();
+  const cleaned = _previewPreservingNotice(withoutThink, entry.skippedSteps || '', 1400);
   let body;
   try {
     body = markdownModule.withImagesAsLinks(entry.imagesAsLinks, () => markdownModule.mdToHtml(cleaned));
@@ -3688,6 +3706,40 @@ export function isTasksOpen() { return _open; }
 
 let _notifInterval = null;
 
+function _previewPreservingNotice(text, notice, limit) {
+  const raw = String(text || '');
+  const cleanNotice = String(notice || '').trim();
+  if (!cleanNotice) {
+    return raw.length > limit ? raw.slice(0, limit) + '…' : raw;
+  }
+  if (!raw) return cleanNotice;
+  const italicFooter = `\n\n_${cleanNotice}_`;
+  const plainFooter = `\n\n${cleanNotice}`;
+  const suffix = ` - ${cleanNotice}`;
+  if (raw.length <= limit) {
+    const trimmed = raw.trim();
+    if (
+      raw.endsWith(italicFooter) ||
+      raw.endsWith(plainFooter) ||
+      trimmed === cleanNotice ||
+      trimmed === `_${cleanNotice}_`
+    ) {
+      return raw;
+    }
+    if (raw.length + suffix.length <= limit) {
+      return `${raw}${suffix}`;
+    }
+  }
+  let base = raw;
+  if (base.endsWith(italicFooter)) base = base.slice(0, -italicFooter.length).trimEnd();
+  else if (base.endsWith(plainFooter)) base = base.slice(0, -plainFooter.length).trimEnd();
+  if (!base) return cleanNotice;
+  const headBudget = limit - suffix.length - 1;
+  if (headBudget <= 0) return cleanNotice;
+  if (base.length <= headBudget) return `${base}${suffix}`;
+  return `${base.slice(0, headBudget).trimEnd()}…${suffix}`;
+}
+
 async function _pollTaskNotifications() {
   try {
     const res = await fetch(`${API_BASE}/api/tasks/notifications`, { credentials: 'same-origin' });
@@ -3708,16 +3760,21 @@ async function _pollTaskNotifications() {
       // Tasks with output_target='notification' carry the result text in `body`
       // — show it as a real browser Notification (richer than a toast). Falls
       // back to a toast when permission is denied or unavailable.
-      if (ok && n.body) {
+      const skipped = (n.skipped || '').trim();
+      const notifBody = (n.body || '').trim() || skipped;
+      if (ok && notifBody) {
         const title = n.task_name || 'Task';
         let fired = false;
         try {
           if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            new Notification(title, { body: n.body, tag: 'task-' + (n.task_id || title), icon: '/static/favicon.ico' });
+            new Notification(title, { body: notifBody, tag: 'task-' + (n.task_id || title), icon: '/static/favicon.ico' });
             fired = true;
           }
         } catch (_) {}
-        if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), { duration: 7000 });
+        if (!fired && uiModule) {
+          const toastBody = _previewPreservingNotice(notifBody, skipped, 140);
+          uiModule.showToast(title + ': ' + toastBody, { duration: 7000 });
+        }
         continue;
       }
       const outcome = ok ? 'finished' : n.status === 'aborted' ? 'interrupted' : 'failed';

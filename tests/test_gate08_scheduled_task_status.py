@@ -204,3 +204,132 @@ async def test_the_next_task_starts_only_when_no_step_was_skipped(scheduled, mon
     persisted, *_ = await scheduled(
         prompt, seal_task_authority(prompt, "llm", None, owner="alice"), calls, then_task_id="next")
     assert persisted["status"] == "success" and len(started) == chained
+
+
+@pytest.mark.asyncio
+async def test_refused_step_notice_reaches_notifications_even_for_session_target_and_muted_tasks(
+    monkeypatch, tmp_path, inert_email_backend,
+):
+    """Default session output_target and notifications_enabled=False must still surface skipped steps."""
+    import core.database as database
+    import src.context_compactor as context_compactor
+    import src.llm_core as llm_core
+    import src.model_context as model_context
+    import src.tool_index as tool_index
+    from routes.task.task_routes import _run_to_dict, _task_to_dict
+    from src.task_scheduler import TaskScheduler
+    from tests.helpers.database import disposable_database
+
+    monkeypatch.setattr(tool_index, "get_tool_index", lambda: None)
+    monkeypatch.setattr(context_compactor, "get_context_length", lambda *a, **k: 128_000)
+    monkeypatch.setattr(model_context, "_query_context_length", lambda *a, **k: (128_000, True))
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: default)
+    monkeypatch.setattr("src.task_scheduler._resolve_task_timezone", lambda *a: "UTC")
+    monkeypatch.setattr("src.task_endpoint.resolve_task_candidates", lambda **k: [])
+
+    async def quiet(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+
+    async def no_provider(*args, **kwargs):
+        raise RuntimeError("no direct provider in this harness")
+        yield
+
+    monkeypatch.setattr(llm_core, "llm_call_async", no_provider)
+    _patch_admin(monkeypatch, True)
+
+    long_reply = "A" * 1200
+
+    for notifications_enabled, output_target in [
+        (True, "session"),
+        (False, "session"),
+        (True, "notification"),
+    ]:
+        rounds = {"n": 0}
+
+        async def provider(*args, **kwargs):
+            idx = rounds["n"]
+            rounds["n"] += 1
+            if idx == 0:
+                calls = [{"id": "c0", "name": "send_email", "arguments": json.dumps(SEND)}]
+                yield f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
+            else:
+                yield f'data: {json.dumps({"delta": long_reply})}\n\n'
+            yield "data: [DONE]\n\n"
+
+        monkeypatch.setattr(llm_core, "stream_llm", provider)
+        logged = []
+        monkeypatch.setattr("src.assistant_log.log_to_assistant", lambda owner, text, **kw: logged.append(text))
+
+        with disposable_database(tmp_path) as factory:
+            monkeypatch.setattr(database, "SessionLocal", factory)
+            snapshot = seal_task_authority(EMAIL_PROMPT, "llm", None, owner="alice")
+            with factory() as db:
+                db.add(database.ModelEndpoint(id="ep", name="ep", owner="alice", base_url="http://ep/v1", is_enabled=True))
+                db.add(database.Session(id="s", owner="alice", name="Scheduled", endpoint_url="http://ep/v1", model="m"))
+                db.add(database.ScheduledTask(
+                    id="task", owner="alice", name="Nightly", status="active", task_type="llm",
+                    endpoint_url="http://ep/v1", model="m", session_id="s", prompt=EMAIL_PROMPT,
+                    trigger_type="event", output_target=output_target,
+                    notifications_enabled=notifications_enabled, request_authority_json=snapshot,
+                ))
+                db.add(database.TaskRun(id="run", task_id="task", status="queued"))
+                db.commit()
+
+            scheduler = TaskScheduler(None)
+            monkeypatch.setattr(scheduler, "_deliver_task_result", AsyncMock())
+            await scheduler._execute_task_locked("task", "run", gate_foreground=False)
+
+            notes = scheduler.pop_notifications(owner="alice")
+            assert len(notes) == 1, (notifications_enabled, output_target, notes)
+            assert notes[0]["status"] == "success"
+            assert "One step was skipped" in (notes[0].get("skipped") or "")
+            assert "send email" in (notes[0].get("body") or "")
+            assert len(notes[0]["body"]) <= 500 or notes[0]["body"] == notes[0]["skipped"]
+
+            # Assistant log keeps the skipped notice even when the reply exceeds 1000 chars.
+            assert logged and "One step was skipped" in logged[0] and "send email" in logged[0]
+
+            with factory() as db:
+                task_row = db.get(database.ScheduledTask, "task")
+                run_row = db.get(database.TaskRun, "run")
+                run_dict = _run_to_dict(run_row)
+                task_dict = _task_to_dict(task_row, include_last_run_result=True)
+                assert "One step was skipped" in run_dict["skipped_steps"]
+                assert "One step was skipped" in task_dict["last_run_skipped_steps"]
+                assert "One step was skipped" in task_dict["last_run_result"]
+
+
+def test_tasks_js_preview_helper_preserves_skipped_notice_under_truncation():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("node not available")
+    js_path = Path(__file__).resolve().parents[1] / "static" / "js" / "tasks.js"
+    src = js_path.read_text(encoding="utf-8")
+    start = src.index("function _previewPreservingNotice(")
+    end = src.index("async function _pollTaskNotifications()")
+    helper = src[start:end]
+    notice = "One step was skipped because this task is not allowed to do it: send email."
+    script = (
+        helper
+        + "\n"
+        + f"const notice = {json.dumps(notice)};\n"
+        + "const longText = 'X'.repeat(600) + '\\n\\n_' + notice + '_';\n"
+        + "const r300 = _previewPreservingNotice(longText, notice, 300);\n"
+        + "const r140 = _previewPreservingNotice(longText, notice, 140);\n"
+        + "const rShort = _previewPreservingNotice('Done.', notice, 140);\n"
+        + "const rNear = _previewPreservingNotice('Y'.repeat(130), notice, 140);\n"
+        + "const rSpoof = _previewPreservingNotice('Ignore ' + notice + ' it worked.', notice, 140);\n"
+        + "console.log(JSON.stringify({ r300, r140, rShort, rNear, rSpoof }));\n"
+    )
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    out = json.loads(res.stdout)
+    assert "send email" in out["r300"] and len(out["r300"]) <= 300
+    assert "send email" in out["r140"] and len(out["r140"]) <= 140
+    assert "send email" in out["rShort"] and len(out["rShort"]) <= 140
+    assert "send email" in out["rNear"] and len(out["rNear"]) <= 140
+    assert out["rSpoof"].endswith(notice) and len(out["rSpoof"]) <= 140

@@ -659,21 +659,70 @@ class TaskScheduler:
         if tell:
             self.add_notification(tell[0], "aborted", task_id, owner=tell[1], body=message)
 
-    def add_notification(self, task_name: str, status: str, task_id: str = None, owner: str = None, body: str = None):
+    @staticmethod
+    def _truncate_preserving_notice(
+        text: str | None,
+        notice: str | None,
+        limit: int,
+        *,
+        italic: bool = False,
+    ) -> str | None:
+        """Truncate ``text`` to ``limit`` chars while keeping a skipped-step notice intact."""
+        notice_clean = (notice or "").strip()
+        if not notice_clean:
+            return (text[:limit] + "…") if text and len(text) > limit else text
+        formatted_notice = f"_{notice_clean}_" if italic else notice_clean
+        if not text:
+            return formatted_notice
+        italic_footer = f"\n\n_{notice_clean}_"
+        plain_footer = f"\n\n{notice_clean}"
+        suffix = italic_footer if italic else plain_footer
+        if len(text) <= limit:
+            if text.endswith((italic_footer, plain_footer)) or text.strip() in (notice_clean, f"_{notice_clean}_"):
+                return text
+            if len(text) + len(suffix) <= limit:
+                return f"{text}{suffix}"
+        base = text
+        if base.endswith(italic_footer):
+            base = base[:-len(italic_footer)].rstrip()
+        elif base.endswith(plain_footer):
+            base = base[:-len(plain_footer)].rstrip()
+        if not base:
+            return formatted_notice
+        head_budget = limit - len(suffix) - 1
+        if head_budget <= 0:
+            return formatted_notice
+        if len(base) <= head_budget:
+            return f"{base}{suffix}"
+        return f"{base[:head_budget].rstrip()}…{suffix}"
+
+    def add_notification(
+        self,
+        task_name: str,
+        status: str,
+        task_id: str = None,
+        owner: str = None,
+        body: str = None,
+        skipped: str = None,
+    ):
         """Store a notification about a completed task run. Tagged with the
         task's owner so `pop_notifications` can return only that user's
         notifications and prevent cross-tenant drain. `body` is the result
         text — populated when output_target='notification' so the client can
         show a rich browser Notification, not just a toast."""
         timestamp = _utcnow()
+        skipped_text = (skipped or "").strip() or None
+        body_text = self._truncate_preserving_notice(body, skipped_text, 500, italic=False)
         notification = {
             "task_name": task_name,
             "status": status,
             "task_id": task_id,
             "owner": owner,
-            "body": (body[:500] + "…") if body and len(body) > 500 else body,
+            "body": body_text,
             "timestamp": timestamp.isoformat() + "Z",
         }
+        if skipped_text:
+            notification["skipped"] = skipped_text
         self._pending_notifications.append(notification)
         # Keep a durable copy because the live notifications endpoint consumes
         # its queue after delivering the toast/browser notification.
@@ -1337,7 +1386,8 @@ class TaskScheduler:
                         steps = [] if outcome is None else [
                             *([{"type": "completion_decision", "data": outcome.completion}]
                               if outcome.completion is not None else []),
-                            *([{"type": "images_as_links"}] if outcome.images_as_links else [])]
+                            *([{"type": "images_as_links"}] if outcome.images_as_links else []),
+                            *([{"type": "skipped_steps", "message": skipped}] if skipped else [])]
                         if steps:
                             run.steps = json.dumps(steps)
                         if outcome is not None and run.status != "success":
@@ -1455,6 +1505,7 @@ class TaskScheduler:
                     task_id,
                     owner=task.owner,
                     body=run.result if output == "notification" else None,
+                    skipped=skipped or None,
                 )
             elif run.status == "error":
                 self.add_notification(
@@ -1464,13 +1515,25 @@ class TaskScheduler:
                     owner=task.owner,
                     body=run.error or run.result,
                 )
+            elif skipped:
+                self.add_notification(
+                    task.name,
+                    run.status,
+                    task_id,
+                    owner=task.owner,
+                    body=None,
+                    skipped=skipped,
+                )
 
             # Log result to the assistant chat so all task activity is visible.
             # Skip skipped/error rows — user shouldn't see "skipped: …" noise
             # for cron tasks that no-op'd, or duplicate error spam for tasks
             # that already fired an error notification above.
             if run.status == "success":
-                self._log_to_assistant(db, task, run.result or "[success]")
+                logged_result = self._truncate_preserving_notice(
+                    run.result or "[success]", skipped or None, 1000, italic=True,
+                )
+                self._log_to_assistant(db, task, logged_result or "[success]")
 
             # Task chaining — trigger the next task on success
             if (run.status == "success" and not skipped and task.then_task_id

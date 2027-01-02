@@ -344,9 +344,34 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         d["is_modified"] = False
     if include_last_run_result and t.runs:
         last = t.runs[0]  # ordered desc by started_at
+        last_skipped = _extract_skipped_steps(last.steps)
         d["last_run_status"] = last.status
-        d["last_run_result"] = (last.result or last.error or "")[:500]
+        d["last_run_skipped_steps"] = last_skipped
+        from src.task_scheduler import TaskScheduler
+        d["last_run_result"] = TaskScheduler._truncate_preserving_notice(
+            last.result or last.error or "",
+            last_skipped or None,
+            500,
+            italic=False,
+        ) or ""
     return d
+
+
+def _extract_skipped_steps(steps_raw: Optional[str]) -> str:
+    if not steps_raw or '"skipped_steps"' not in steps_raw:
+        return ""
+    try:
+        items = json.loads(steps_raw)
+    except Exception:
+        return ""
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if isinstance(item, dict) and item.get("type") == "skipped_steps":
+            msg = item.get("message")
+            if isinstance(msg, str) and msg.strip():
+                return msg.strip()
+    return ""
 
 
 def _run_to_dict(r: TaskRun) -> dict:
@@ -361,6 +386,7 @@ def _run_to_dict(r: TaskRun) -> dict:
         "tokens_used": r.tokens_used,
         "model": r.model,
         "images_as_links": '"images_as_links"' in (r.steps or ""),
+        "skipped_steps": _extract_skipped_steps(r.steps),
     }
 
 
@@ -1206,10 +1232,18 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
             def _clip_run(r: TaskRun) -> dict:
                 d = _run_to_dict(r)
+                skipped = d.get("skipped_steps") or ""
                 for key in ("result", "error"):
                     val = d.get(key)
                     if isinstance(val, str) and len(val) > max_result_chars:
-                        d[key] = val[:max_result_chars].rstrip() + "\n\n[Activity preview truncated]"
+                        if key == "result" and skipped:
+                            from src.task_scheduler import TaskScheduler
+                            clipped = TaskScheduler._truncate_preserving_notice(
+                                val, skipped, max_result_chars, italic=True,
+                            )
+                            d[key] = clipped or val[:max_result_chars].rstrip()
+                        else:
+                            d[key] = val[:max_result_chars].rstrip() + "\n\n[Activity preview truncated]"
                 return d
 
             return {
