@@ -111,7 +111,7 @@ async def test_classification_requires_actual_dispatch_and_is_single_use():
 
 
 @pytest.mark.parametrize("inline_receipt", [False, True])
-def test_terminal_denial_receipt_prevents_scheduled_delivery(inline_receipt):
+def test_terminal_denial_receipt_is_named_in_the_scheduled_reply(inline_receipt):
     reader = OutcomeReader()
     receipt = {
         "action_id": "fixture-action", "tool": "fixture",
@@ -130,6 +130,9 @@ def test_terminal_denial_receipt_prevents_scheduled_delivery(inline_receipt):
     feed({"delta": "Handled the rest of the task."})
     outcome = reader.finish()
     assert outcome.status == "completed"
-    assert outcome.scheduler_status == "error"
     assert len(outcome.refusals) == 1
+    assert outcome.scheduler_status == "success" and outcome.scheduler_error is None
+    assert outcome.skipped_steps == "One step was skipped because this task is not allowed to do it: fixture."
+    outcome.answer = ""
+    assert outcome.scheduler_status == "error" and not outcome.skipped_steps
     assert "refused by server authority" in outcome.scheduler_error

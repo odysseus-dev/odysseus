@@ -180,3 +180,26 @@ def test_new_chats_share_the_start_of_the_list(menus):
     assert names(first)[-2:] == ["manage_notes", "create_document"]
     assert first[:len(steady)] == second[:len(steady)]
     assert names(first)[:len(steady)] == ["list_models", "search_chats", "web_search"]
+
+
+async def test_a_web_search_leaves_the_start_of_the_next_request_unchanged(monkeypatch, security_admin):
+    """Transports fold every system message into the first, so one added mid-turn rewrites the start."""
+    from src.agent_runtime import canonical_engine
+    from src.agent_tools import TOOL_HANDLERS
+    from tests.test_canonical_execution_candidate import call, frames, request, run, script
+    from tests.test_canonical_external_context_gate import _offer
+
+    async def web_search(content, context):
+        return {"output": "Result 1: the fixture team won 2-1", "exit_code": 0}
+
+    monkeypatch.setattr(canonical_engine, "tool_menus", ToolMenus())
+    monkeypatch.setitem(TOOL_HANDLERS, "web_search", web_search)
+    sent = script(monkeypatch, [frames(call("search-1", "web_search", {"query": "fixture score"})),
+                                frames(answer="The fixture team won 2-1.")])
+
+    await run(_offer(request(security_admin, "main"), "web_search"))
+
+    first, second = (kwargs["messages"] for kwargs, *_ in sent)
+    assert second[:len(first)] == first
+    assert [m["role"] for m in second[len(first):]] == ["assistant", "tool", "user"]
+    assert "recorded evidence" in second[-1]["content"]

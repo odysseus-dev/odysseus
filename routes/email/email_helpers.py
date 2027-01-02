@@ -38,7 +38,7 @@ from fastapi import Query, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List
 
-from src.email_mime import decode_text_part as _decode_text_part
+from src.email_mime import decode_address_header, decode_text_part as _decode_text_part
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
@@ -1814,6 +1814,10 @@ def _decode_header(raw):
         return "".join(decoded)
 
 
+def _decode_address_header(raw):
+    return decode_address_header(raw, _decode_header)
+
+
 def _detect_sent_folder(conn):
     """Find the server's Sent folder name. Returns 'Sent' if nothing matches.
 
@@ -2385,7 +2389,7 @@ def _pre_retrieve_context(
                                     continue
                                 hmsg = email_mod.message_from_bytes(hd[0][1])
                                 hsubj = _decode_header(hmsg.get("Subject", ""))
-                                hfrom = _decode_header(hmsg.get("From", ""))
+                                hfrom = _decode_address_header(hmsg.get("From", ""))
                                 hdate = hmsg.get("Date", "")
                                 hbody = _extract_text(hmsg)[:600]
                                 context_snippets.append(
