@@ -1,6 +1,8 @@
+import asyncio
 import ipaddress
 import importlib.util
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -50,6 +52,34 @@ def test_public_url_validator_blocks_dns_to_private(monkeypatch):
 
     with pytest.raises(ValueError):
         url_security.validate_public_http_url("https://api.example.com/v1")
+
+
+@pytest.mark.parametrize("host", ["box.internal", "box.internal.", "printer.lan.", "metadata.google.internal."])
+def test_public_url_validator_refuses_internal_names_with_or_without_final_dot(monkeypatch, host):
+    from src import url_security
+
+    monkeypatch.setattr(
+        url_security,
+        "_resolve_hostname_ips",
+        lambda name: [ipaddress.ip_address("93.184.216.34")],
+    )
+
+    assert url_security.is_public_http_url(f"https://{host}/v1") is False
+
+
+def test_public_url_validator_allows_public_name_with_final_dot(monkeypatch):
+    from src import url_security
+
+    looked_up = []
+
+    def _resolve(name):
+        looked_up.append(name)
+        return [ipaddress.ip_address("93.184.216.34")]
+
+    monkeypatch.setattr(url_security, "_resolve_hostname_ips", _resolve)
+
+    assert url_security.is_public_http_url("https://api.example.com./v1") is True
+    assert looked_up == ["api.example.com."]
 
 
 def _load_webhook_routes_for_test(monkeypatch):
@@ -257,10 +287,10 @@ def _install_sync_chat_stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, "src.endpoint_resolver", endpoint_resolver)
 
 
-def _sync_chat_endpoint(webhook_routes, session_manager):
+def _sync_chat_endpoint(webhook_routes, session_manager, auth_manager=None):
     router = webhook_routes.setup_webhook_routes(
         _WebhookManager(),
-        auth_manager=None,
+        auth_manager=auth_manager,
         session_manager=session_manager,
     )
     for route in router.routes:
@@ -350,6 +380,67 @@ async def test_api_chat_refuses_a_model_address_that_became_private(monkeypatch)
 
     assert exc.value.status_code == 400
     assert "10.0.0.5" not in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_api_chat_keeps_serving_while_the_address_is_looked_up(monkeypatch):
+    """Both steps that look up the name wait for work that only the event loop can do."""
+    webhook_routes = _load_webhook_routes_for_test(monkeypatch)
+    _install_sync_chat_stubs(monkeypatch)
+    loop = asyncio.get_running_loop()
+    served = {}
+
+    def _other_request_served(step):
+        done = threading.Event()
+        loop.call_soon_threadsafe(done.set)
+        served[step] = done.wait(timeout=2)
+
+    def _validate(url):
+        _other_request_served("validate")
+        return url
+
+    def _build_chat_url(base_url):
+        _other_request_served("build")
+        return f"{base_url}/chat/completions"
+
+    monkeypatch.setattr(webhook_routes, "validate_public_http_url", _validate)
+    sys.modules["src.endpoint_resolver"].build_chat_url = _build_chat_url
+    body = types.SimpleNamespace(message="hello", api_key="test-key", base_url="https://api.example.com/v1",
+                                 model="test-model", provider=None, session=None)
+
+    response = await _sync_chat_endpoint(webhook_routes, _SessionManager())(_Request(), body)
+
+    assert response["response"] == "mocked response"
+    assert served == {"validate": True, "build": True}
+
+
+@pytest.mark.asyncio
+async def test_api_chat_checks_the_model_before_looking_up_the_address(monkeypatch):
+    webhook_routes = _load_webhook_routes_for_test(monkeypatch)
+    _install_sync_chat_stubs(monkeypatch)
+    looked_up = []
+    checked = []
+
+    def _refuse(request, sess):
+        checked.append(sess.model)
+        raise webhook_routes.HTTPException(403, "model not allowed")
+
+    chat_helpers = types.ModuleType("routes.chat_helpers")
+    chat_helpers._enforce_chat_privileges = _refuse
+    monkeypatch.setitem(sys.modules, "routes.chat_helpers", chat_helpers)
+    monkeypatch.setattr(webhook_routes, "validate_public_http_url", lambda url: looked_up.append(url) or url)
+    session_manager = _SessionManager()
+    sync_chat = _sync_chat_endpoint(webhook_routes, session_manager, auth_manager=object())
+    body = types.SimpleNamespace(message="hello", api_key="test-key", base_url="https://api.example.com/v1",
+                                 model="test-model", provider=None, session=None)
+
+    with pytest.raises(webhook_routes.HTTPException) as exc:
+        await sync_chat(_Request(), body)
+
+    assert exc.value.status_code == 403
+    assert checked == ["test-model"]
+    assert looked_up == []
+    assert session_manager.created == []
 
 
 def test_api_chat_fallback_endpoint_selection_for_owned_token(monkeypatch):

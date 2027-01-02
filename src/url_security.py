@@ -62,7 +62,8 @@ def _blocked_ip(addr: ipaddress._BaseAddress) -> bool:
 
 def _host_resolves_publicly(hostname: str) -> bool:
     host = hostname.strip().lower()
-    if host in _INTERNAL_HOSTNAMES or host.endswith(_INTERNAL_SUFFIXES):
+    name = host.rstrip(".")
+    if name in _INTERNAL_HOSTNAMES or name.endswith(_INTERNAL_SUFFIXES):
         return False
     try:
         return not _blocked_ip(ipaddress.ip_address(host))
