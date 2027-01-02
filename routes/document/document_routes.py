@@ -821,16 +821,23 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     # ---- POST /api/document/{doc_id}/extract-pdf-text ----
     @router.post("/api/document/{doc_id}/extract-pdf-text")
     async def extract_pdf_text(request: Request, doc_id: str) -> Dict[str, Any]:
-        """Re-run pypdf+VL text extraction against the PDF linked to this doc
-        and merge the result into the doc's markdown content. Idempotent — the
-        existing body (everything below the title heading) is replaced.
+        """Run pypdf+VL text extraction against the PDF linked to this doc and
+        add the result to the doc's markdown content if it has no text yet.
+
+        The editor calls this whenever a PDF doc is opened, so it must never
+        change what is already there: a doc with text is left alone, and form
+        fields and annotations are kept when text is added.
 
         Lets the AI see PDF contents for old docs that were imported before
         text extraction was wired, plus for scanned/image-only PDFs where the
         VL model picks up text the basic pypdf path missed."""
-        import re
         from src.document_processor import _process_pdf, strip_pdf_content_marker
-        from src.pdf_form_doc import find_source_upload_id
+        from src.pdf_form_doc import (
+            find_source_upload_id,
+            has_body_text,
+            insert_body_text,
+            strip_no_text_placeholder,
+        )
 
         user = get_current_user(request)
         db = SessionLocal()
@@ -849,8 +856,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if not pdf_path:
                 raise HTTPException(404, "Source PDF could not be located")
 
+            if has_body_text(content):
+                return {"ok": True, "id": doc_id, "extracted": False, "reason": "Document already has text"}
+
             try:
-                body_text = strip_pdf_content_marker(_process_pdf(pdf_path, owner=user))
+                body_text = strip_no_text_placeholder(
+                    strip_pdf_content_marker(_process_pdf(pdf_path, owner=user))
+                )
             except Exception as e:
                 logger.error(f"extract_pdf_text failed for {pdf_path}: {e}")
                 raise HTTPException(500, f"Extraction failed: {e}")
@@ -858,19 +870,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if not body_text:
                 return {"ok": True, "id": doc_id, "extracted": False, "reason": "No readable content"}
 
-            # Preserve everything up through the title (front-matter marker +
-            # first H1) and replace the rest with the freshly extracted text.
-            head_re = re.compile(r'^(<!--[^>]+-->\s*\n+#[^\n]*\n+)', re.MULTILINE)
-            head_match = head_re.match(content)
-            head = head_match.group(1) if head_match else (content.splitlines()[0] + "\n\n# " + (doc.title or "PDF") + "\n\n")
-            doc.current_content = head + body_text.strip() + "\n"
+            doc.current_content = insert_body_text(content, body_text)
             doc.version_count = (doc.version_count or 1) + 1
             db.add(DocumentVersion(
                 id=str(__import__("uuid").uuid4()),
                 document_id=doc_id,
                 version_number=doc.version_count,
                 content=doc.current_content,
-                summary="PDF text re-extracted (OCR)",
+                summary="PDF text extracted (OCR)",
                 source="ocr",
             ))
             db.commit()

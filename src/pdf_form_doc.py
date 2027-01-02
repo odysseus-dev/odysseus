@@ -96,6 +96,21 @@ _PLAIN_FRONT_MATTER_RE = re.compile(
     r'<!--\s*pdf_source\s+upload_id="(?P<upload_id>[^"]+)"\s*-->'
 )
 
+_FORM_INTRO = (
+    "Edit values in place — change the text after each label, tick/untick "
+    "checkboxes, and pick one of the listed options for choice fields. "
+    "When done, click **Export PDF** to download the filled form."
+)
+_FORM_TEXT_HEADING = "## Original form text"
+
+# What `_process_pdf` returns in place of text. Imports store it in the document.
+_NO_TEXT_PLACEHOLDER_RE = re.compile(
+    r"^\[PDF (?:processed but no readable content found|processing failed \([^)\n]*\))\][ \t]*$",
+    re.MULTILINE,
+)
+_ANNOTATIONS_HEADING_RE = re.compile(r"^##[ \t]+Annotations[ \t]*$", re.MULTILINE)
+_PAGE_HEADING_RE = re.compile(r"##\s+Page\s+\d+")
+
 # Bullet line emitted by render_form_as_markdown. The trailing comment is the
 # anchor we rely on to recover the field name even after the user/model edits
 # the value. The field name is percent-encoded so spaces, newlines, parens
@@ -214,6 +229,52 @@ def render_plain_pdf_markdown(upload_id: str, title: str, body_text: Optional[st
         lines.append(body_text.strip())
         lines.append("")
     return "\n".join(lines) + "\n"
+
+
+def strip_no_text_placeholder(text: str) -> str:
+    """Return extracted PDF text without the "nothing could be read" placeholder."""
+    return _NO_TEXT_PLACEHOLDER_RE.sub("", text or "").strip()
+
+
+def has_body_text(content: str) -> bool:
+    """Return True if a PDF-backed document holds text beyond its generated layout.
+
+    The source marker, title, form fields, annotations and the headings around
+    them do not count, and neither does a "nothing could be read" placeholder.
+    """
+    text = html.unescape(content or "")
+    text = _PLAIN_FRONT_MATTER_RE.sub("", _FRONT_MATTER_RE.sub("", text))
+    lines = [line.strip() for line in strip_no_text_placeholder(text).splitlines()]
+    lines = [line for line in lines if line]
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    return any(
+        line not in (_FORM_INTRO, _FORM_TEXT_HEADING, "---")
+        and not _PAGE_HEADING_RE.fullmatch(line)
+        and not _ANNOTATIONS_HEADING_RE.fullmatch(line)
+        and not _FIELD_BULLET_RE.match(line)
+        and not _ANNOTATION_RE.match(line)
+        for line in lines
+    )
+
+
+def insert_body_text(content: str, body_text: str) -> str:
+    """Add extracted text to a PDF-backed document that has none yet.
+
+    Form fields and annotations stay as they are. Annotations stay last, where
+    the editor writes them.
+    """
+    content = _NO_TEXT_PLACEHOLDER_RE.sub("", content)
+    starts = [m.start() for m in (_ANNOTATIONS_HEADING_RE.search(content), _ANNOTATION_RE.search(content)) if m]
+    split = min(starts, default=len(content))
+    head, annotations = content[:split].rstrip(), content[split:].strip()
+    parts = [head]
+    if _FRONT_MATTER_RE.search(html.unescape(content)) and not head.endswith(_FORM_TEXT_HEADING):
+        parts += ["---", _FORM_TEXT_HEADING]
+    parts.append(body_text.strip())
+    if annotations:
+        parts.append(annotations)
+    return "\n\n".join(parts) + "\n"
 
 
 def create_plain_pdf_document(
@@ -412,9 +473,7 @@ def render_form_as_markdown(
         "",
         f"# {title}",
         "",
-        "Edit values in place — change the text after each label, tick/untick "
-        "checkboxes, and pick one of the listed options for choice fields. "
-        "When done, click **Export PDF** to download the filled form.",
+        _FORM_INTRO,
         "",
     ]
     last_page: Optional[int] = None
@@ -430,7 +489,7 @@ def render_form_as_markdown(
         lines.append("")
         lines.append("---")
         lines.append("")
-        lines.append("## Original form text")
+        lines.append(_FORM_TEXT_HEADING)
         lines.append("")
         lines.append(intro_text.strip())
 
