@@ -146,3 +146,150 @@ def test_mandatory_reasoning_cache_is_bounded_and_route_specific(monkeypatch):
         payload = {"provider": {"order": [route]}}
         llm_core._apply_hosted_thinking_mode(payload, "openrouter", model, "off", "url")
         assert ("reasoning" not in payload) is omitted
+
+
+def test_local_llama_cpp_thinking_conflict_is_retried_once_and_remembered(monkeypatch):
+    """llama-server started with --reasoning-effort high rejects
+    chat_template_kwargs.enable_thinking=false with HTTP 500 unless the request
+    also clears the server default with reasoning_effort='none'."""
+    import asyncio
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import httpx
+
+    bodies = []
+
+    class LocalLlamaServer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            bodies.append(body)
+            kwargs = body.get("chat_template_kwargs") or {}
+            conflict = (
+                kwargs.get("enable_thinking") is False
+                and body.get("reasoning_effort") != "none"
+            )
+            if conflict:
+                data = json.dumps({
+                    "error": {
+                        "code": 500,
+                        "message": "Error: Jinja Exception: Conflicting thinking settings: enable_thinking=false with reasoning_effort=high.",
+                        "type": "server_error",
+                    }
+                }).encode()
+                self.send_response(500)
+            elif body.get("stream"):
+                data = b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+                self.send_response(200)
+            else:
+                data = json.dumps({
+                    "choices": [{"message": {"role": "assistant", "content": "OK"}}]
+                }).encode()
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    monkeypatch.setattr(llm_core, "_LOCAL_THINKING_NEEDS_EFFORT_NONE", {})
+    monkeypatch.setattr(llm_core, "_ollama_servers", {})
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda *args: False)
+    monkeypatch.setattr(llm_core, "note_model_activity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(llm_core, "_clear_host_dead", lambda *args, **kwargs: None)
+    monkeypatch.setattr(llm_core, "get_context_length", lambda *args: 65536)
+    monkeypatch.setattr(llm_core, "_get_cached_response", lambda *args: None)
+    monkeypatch.setattr(llm_core, "_set_cached_response", lambda *args, **kwargs: None)
+    monkeypatch.setattr(llm_core, "_must_identify_ollama", lambda *args: False)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), LocalLlamaServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+    model = "qwen4-35b-a3b"
+
+    async def stream_post(target_model, thinking_mode="off"):
+        async with httpx.AsyncClient(trust_env=False) as client:
+            monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+            return "".join([chunk async for chunk in llm_core.stream_llm(
+                url, target_model, [{"role": "user", "content": "hello"}],
+                thinking_mode=thinking_mode,
+            )])
+
+    try:
+        # First streaming call hits 500, retries once with reasoning_effort="none".
+        out = asyncio.run(stream_post(model, "off"))
+        assert "OK" in out and "[DONE]" in out
+        assert [b.get("reasoning_effort") for b in bodies] == [None, "none"]
+        assert bodies[1]["chat_template_kwargs"] == {"enable_thinking": False}
+
+        # Second streaming call uses cached route immediately (no 500 round-trip).
+        out2 = asyncio.run(stream_post(model, "off"))
+        assert "OK" in out2
+        assert len(bodies) == 3 and bodies[-1].get("reasoning_effort") == "none"
+
+        # Turning thinking back on must NOT send reasoning_effort="none".
+        out_on = asyncio.run(stream_post(model, "on"))
+        assert "OK" in out_on
+        assert len(bodies) == 4
+        assert "reasoning_effort" not in bodies[-1]
+        assert bodies[-1]["chat_template_kwargs"] == {"enable_thinking": True}
+
+        # Non-streaming async call on a fresh model retries once and succeeds.
+        async def async_post():
+            async with httpx.AsyncClient(trust_env=False) as client:
+                monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+                return await llm_core.llm_call_async(
+                    url, "qwen4-async", [{"role": "user", "content": "hello"}],
+                    stream=False, max_retries=1, thinking_mode="off",
+                )
+
+        assert asyncio.run(async_post()) == "OK"
+        assert [b.get("reasoning_effort") for b in bodies[-2:]] == [None, "none"]
+
+        # Non-streaming sync call on a fresh model retries once and succeeds.
+        assert llm_core.llm_call(
+            url, "qwen4-sync", [{"role": "user", "content": "hello"}],
+            thinking_mode="off",
+        ) == "OK"
+        assert [b.get("reasoning_effort") for b in bodies[-2:]] == [None, "none"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_local_thinking_conflict_cache_is_bounded_and_route_specific(monkeypatch):
+    cache = {}
+    monkeypatch.setattr(llm_core, "_LOCAL_THINKING_NEEDS_EFFORT_NONE", cache)
+    monkeypatch.setattr(llm_core, "_REASONING_CACHE_LIMIT", 2)
+    conflict_raw = (
+        '{"error":{"message":"Jinja Exception: Conflicting thinking settings: '
+        'enable_thinking=false with reasoning_effort=high."}}'
+    )
+    payload_off = {"chat_template_kwargs": {"enable_thinking": False}}
+
+    # Unrelated errors or payloads without enable_thinking=false are ignored.
+    assert not llm_core._local_thinking_effort_conflict(
+        '{"error":{"message":"Internal error"}}', payload_off, "qwen4-35b-a3b", "http://127.0.0.1:8080/v1/chat/completions"
+    )
+    assert not llm_core._local_thinking_effort_conflict(
+        conflict_raw, {"chat_template_kwargs": {"enable_thinking": True}}, "qwen4-35b-a3b", "http://127.0.0.1:8080/v1/chat/completions"
+    )
+    assert not llm_core._local_thinking_effort_conflict(
+        conflict_raw, {**payload_off, "reasoning_effort": "none"}, "qwen4-35b-a3b", "http://127.0.0.1:8080/v1/chat/completions"
+    )
+
+    url = "http://127.0.0.1:8080/v1/chat/completions"
+    for model in ("qwen4-a", "qwen4-b", "qwen4-c"):
+        assert llm_core._local_thinking_effort_conflict(conflict_raw, payload_off, model, url)
+    assert len(cache) == 2
+
+    for target, model, expected in (
+        (url, "qwen4-a", None),
+        (url, "qwen4-c", "none"),
+        ("http://127.0.0.1:8081/v1/chat/completions", "qwen4-c", None),
+    ):
+        p = {}
+        llm_core._apply_local_qwen_thinking_mode(p, target, model, "off")
+        assert p.get("reasoning_effort") == expected

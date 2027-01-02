@@ -1948,6 +1948,11 @@ def _apply_local_qwen_thinking_mode(
         kwargs = {}
         payload["chat_template_kwargs"] = kwargs
     kwargs["enable_thinking"] = mode == "on"
+    if mode == "off" and "reasoning_effort" not in payload:
+        with _reasoning_cache_lock:
+            needs_effort_none = (url, model) in _LOCAL_THINKING_NEEDS_EFFORT_NONE
+        if needs_effort_none:
+            payload["reasoning_effort"] = "none"
 
 
 def _ollama_thinking_is_off(url: str, model: str, thinking_mode: Optional[str]) -> bool:
@@ -1996,6 +2001,10 @@ def _apply_hosted_thinking_mode(
 
 # Only an explicit refusal of our opt-out establishes this capability.
 _OPENROUTER_REASONING_MANDATORY = {}
+# Local servers (e.g. llama-server --reasoning-effort high) that reject
+# chat_template_kwargs.enable_thinking=false unless reasoning_effort="none"
+# also clears the server's CLI effort default.
+_LOCAL_THINKING_NEEDS_EFFORT_NONE = {}
 _REASONING_CACHE_LIMIT = 128
 _reasoning_cache_lock = threading.Lock()
 
@@ -2020,6 +2029,31 @@ def _openrouter_refused_disabled_reasoning(raw, payload, model, target):
         _OPENROUTER_REASONING_MANDATORY[key] = True
         if len(_OPENROUTER_REASONING_MANDATORY) > _REASONING_CACHE_LIMIT:
             del _OPENROUTER_REASONING_MANDATORY[next(iter(_OPENROUTER_REASONING_MANDATORY))]
+    return True
+
+
+def _local_thinking_effort_conflict(raw, payload, model, target):
+    kwargs = payload.get("chat_template_kwargs")
+    if not isinstance(kwargs, dict) or kwargs.get("enable_thinking") is not False:
+        return False
+    if payload.get("reasoning_effort") is not None:
+        return False
+    try:
+        error = json.loads(raw)["error"]
+        message = error["message"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(message, str) or not re.search(
+        r"conflicting\s+thinking\s+settings.*enable_thinking\s*=\s*false.*reasoning_effort",
+        message,
+        re.I | re.S,
+    ):
+        return False
+    key = (target, model)
+    with _reasoning_cache_lock:
+        _LOCAL_THINKING_NEEDS_EFFORT_NONE[key] = True
+        if len(_LOCAL_THINKING_NEEDS_EFFORT_NONE) > _REASONING_CACHE_LIMIT:
+            del _LOCAL_THINKING_NEEDS_EFFORT_NONE[next(iter(_LOCAL_THINKING_NEEDS_EFFORT_NONE))]
     return True
 
 
@@ -3237,6 +3271,17 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
     except Exception as e:
         raise HTTPException(502, f"POST {target_url} failed: {e}")
+    if (
+        r.status_code in (400, 500)
+        and provider not in ("anthropic", "ollama")
+        and is_local_endpoint(target_url)
+        and _local_thinking_effort_conflict(r.text, payload, model, target_url)
+    ):
+        payload["reasoning_effort"] = "none"
+        try:
+            r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
+        except Exception as e:
+            raise HTTPException(502, f"POST {target_url} failed: {e}")
     if not r.is_success:
         raise HTTPException(502, f"Upstream {target_url} -> {r.status_code}: {r.text}")
     data = r.json()
@@ -3692,6 +3737,21 @@ async def llm_call_async(
                 # reasoning_effort together with function tools. GPT-6.x also
                 # rejects "none", so drop the field entirely; the provider then
                 # applies its tool-compatible default.
+                if (
+                    r.status_code in (400, 500)
+                    and not reasoning_recovery_attempted
+                    and is_local_endpoint(target_url)
+                    and _local_thinking_effort_conflict(r.text, payload, model, target_url)
+                ):
+                    reasoning_recovery_attempted = True
+                    payload["reasoning_effort"] = "none"
+                    attempt -= 1
+                    logger.warning(
+                        "[reasoning-recovery] local server reported conflicting thinking "
+                        "settings for model=%s; retrying with reasoning_effort=none",
+                        model,
+                    )
+                    continue
                 if (
                     r.status_code == 400
                     and not reasoning_recovery_attempted
@@ -4465,8 +4525,11 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      and all(tool.get("type") == "function" for tool in tools or ()) else None)
             from src.agent_runtime.authority import active_request_authority
 
-            reasoning_retry = (_d13_submission is None and _detect_provider(url) == "openrouter"
-                               and _normalize_thinking_mode(thinking_mode) == "off")
+            reasoning_retry = (
+                _d13_submission is None
+                and _normalize_thinking_mode(thinking_mode) == "off"
+                and (_detect_provider(url) == "openrouter" or is_local_endpoint(url))
+            )
             while True:
                 # Every provider attempt is a new outbound request for the
                 # admitted account, including a pre-content retry.
@@ -4496,7 +4559,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                 )) as stream:
                     async for chunk in stream:
                         if attempt and not emitted and chunk.startswith("event: error"):
-                            if attempt.get("mandatory_reasoning") and reasoning_retry:
+                            if (attempt.get("mandatory_reasoning") or attempt.get("local_thinking_conflict")) and reasoning_retry:
                                 reasoning_retry = False
                                 if retry is None or retry.next_delay(None) is not None:
                                     delay = 0
@@ -5163,6 +5226,11 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                         and _precontent_attempt is not None
                         and _openrouter_refused_disabled_reasoning(raw, payload, model, target_url)):
                     _precontent_attempt["mandatory_reasoning"] = True
+                elif (r.status_code in (400, 500) and _d13_submission is None
+                        and _precontent_attempt is not None
+                        and is_local_endpoint(target_url)
+                        and _local_thinking_effort_conflict(raw, payload, model, target_url)):
+                    _precontent_attempt["local_thinking_conflict"] = True
                 friendly = _format_upstream_error(r.status_code, raw, target_url)
                 _note_precontent_http_failure(_precontent_attempt, r)
                 yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
