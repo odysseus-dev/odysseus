@@ -20,7 +20,14 @@ function chatSwitches() {
   return fields;
 }
 
-const post = (url, fields) => fetch(url, { method: 'POST', credentials: 'same-origin', body: new URLSearchParams(fields) });
+/** The system prompt names the time zone near its start, so the warm-up sends the same headers as a chat message. */
+function timeZoneHeaders() {
+  let name = '';
+  try { name = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch {}
+  return { 'X-Tz-Offset': String(-new Date().getTimezoneOffset()), 'X-Tz-Name': name };
+}
+
+const post = (url, fields) => fetch(url, { method: 'POST', credentials: 'same-origin', headers: timeZoneHeaders(), body: new URLSearchParams(fields) });
 
 /** Wait until the model starts to answer: it has read the prompt then. The answer itself is not needed. */
 async function untilFirstToken(response) {
