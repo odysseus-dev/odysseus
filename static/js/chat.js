@@ -1832,8 +1832,9 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   let _answerNowTurn = null;
+  let _answerNowAsked = null;
 
-  /** Grow "Answer now" out of the Stop button once a turn has used many tools. */
+  /** Show "Answer now" above the chat box once a turn has used many tools. */
   function offerAnswerNow(sessionId, event) {
     const runId = _streamRunIds.get(sessionId);
     if (event.type === 'agent_step') {
@@ -1841,35 +1842,31 @@ import { invalidateSettings } from './appConfig.js';
     } else if (_answerNowTurn && _answerNowTurn.runId === runId) {
       _answerNowTurn.calls += 1;
     }
-    if (!_answerNowTurn || _answerNowTurn.calls < ANSWER_NOW_AFTER_CALLS) return;
+    if (!_answerNowTurn || _answerNowTurn.calls < ANSWER_NOW_AFTER_CALLS || _answerNowAsked === runId) return;
     if (sessionModule.getCurrentSessionId() !== sessionId || !runId) return;
-    const submitBtn = document.querySelector('.send-btn');
-    if (!submitBtn || document.querySelector('.answer-now-btn:not(.is-leaving)')) return;
+    const chatBar = document.querySelector('.chat-input-bar');
+    if (!chatBar || document.querySelector('.answer-now-btn:not(.is-leaving)')) return;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'answer-now-btn';
     button.title = 'Stop looking things up and answer with what was found so far';
-    const label = document.createElement('span');
-    label.textContent = 'Answer now';
-    button.appendChild(label);
+    button.textContent = 'Answer now';
     button.addEventListener('click', async () => {
-      button.disabled = true;
-      button.classList.add('is-answering');
-      label.textContent = 'Answering…';
+      _answerNowAsked = runId;
+      hideAnswerNow();
       try {
         const response = await fetch(`${API_BASE}/api/chat/finish/${encodeURIComponent(sessionId)}`, {
           method: 'POST', credentials: 'same-origin',
-          headers: { 'X-Odysseus-Run-Id': _streamRunIds.get(sessionId) || '' },
+          headers: { 'X-Odysseus-Run-Id': runId },
         });
-        if (!response.ok || !(await response.json()).accepted) hideAnswerNow();
+        if (!response.ok) throw new Error(String(response.status));
       } catch (_) {
-        button.disabled = false;
-        button.classList.remove('is-answering');
-        label.textContent = 'Answer now';
+        _answerNowAsked = null;
+        offerAnswerNow(sessionId, {});
         uiModule?.showError?.('Could not reach Odysseus. Check the connection, then press Answer now again.');
       }
     });
-    submitBtn.before(button);
+    chatBar.before(button);
   }
 
   /**
@@ -8873,7 +8870,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20270102answernow1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20270102answernow3').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8882,7 +8879,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20270102answernow1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20270102answernow3').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;
