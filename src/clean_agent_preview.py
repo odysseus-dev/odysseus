@@ -2966,8 +2966,11 @@ def document_suggestions_event(result, *, failed=False):
     }
 
 
+_MAX_FIRST_TOKEN_TIMEOUT = 86400.0
+
+
 def _parse_first_token_timeout_env():
-    """Parse ODYSSEUS_FIRST_TOKEN_TIMEOUT as a finite float, or return None."""
+    """Parse ODYSSEUS_FIRST_TOKEN_TIMEOUT as a bounded finite float, or return None."""
     raw = os.getenv('ODYSSEUS_FIRST_TOKEN_TIMEOUT', '').strip()
     if not raw:
         return None
@@ -2977,6 +2980,8 @@ def _parse_first_token_timeout_env():
         return None
     if not math.isfinite(value):
         return None
+    if value > _MAX_FIRST_TOKEN_TIMEOUT:
+        return _MAX_FIRST_TOKEN_TIMEOUT
     return value
 
 
@@ -3014,7 +3019,14 @@ def preview_first_token_timeout(*, endpoint_url=None, native_workspace_enabled=F
     return None
 
 
-def preview_timeout_error_detail(exc, *, endpoint_url=None, native_workspace_enabled=False):
+def preview_timeout_error_detail(
+    exc,
+    *,
+    endpoint_url=None,
+    native_workspace_enabled=False,
+    is_warm_up=False,
+    pre_first_event=None,
+):
     """Return user-facing 504 detail matching the timeout subclass and active configuration."""
     if isinstance(exc, httpx.ConnectTimeout):
         return 'Could not connect to the model server in time. Check that the server is running and reachable, then try again.'
@@ -3025,16 +3037,17 @@ def preview_timeout_error_detail(exc, *, endpoint_url=None, native_workspace_ena
     if isinstance(exc, httpx.ReadTimeout):
         env_val = _parse_first_token_timeout_env()
         is_local = _is_local_preview_endpoint(endpoint_url)
-        if is_local and not native_workspace_enabled and env_val is not None and env_val > 0:
-            return (
-                'The model did not reply in time. It may still be busy reading a long prompt or loading. '
-                'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
-            )
-        if is_local and not native_workspace_enabled and env_val is None:
-            return (
-                'The model did not reply in time. It may still be busy reading a long prompt or loading. '
-                'Wait a moment and try again, or set a higher ODYSSEUS_FIRST_TOKEN_TIMEOUT.'
-            )
+        if is_local and not native_workspace_enabled and not is_warm_up:
+            if env_val is not None and env_val > 0 and pre_first_event is not False:
+                return (
+                    'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+                    'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
+                )
+            if env_val is None or (pre_first_event is False and env_val > 0):
+                return (
+                    'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+                    'Wait a moment and try again, or set a higher ODYSSEUS_FIRST_TOKEN_TIMEOUT.'
+                )
         return (
             'The model did not reply in time. It may still be busy reading a long prompt or loading. '
             'Wait a moment and try again.'
@@ -7045,18 +7058,57 @@ async def _enter_with_deadline(cm, deadline):
         await cm.__aexit__(None, None, None)
 
 
-async def preview_lines_until_finish(response, finish_event=None, first_event_deadline=None):
+def _sse_line_has_meaningful_event(line):
+    """Return True once an SSE data line delivers real model output or an error."""
+    if not line.startswith('data: '):
+        return False
+    raw = line[6:].strip()
+    if not raw or raw == '[DONE]':
+        return False
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return True
+    if not isinstance(payload, dict):
+        return True
+    if payload.get('error') or payload.get('usage'):
+        return True
+    for choice in payload.get('choices') or ():
+        if not isinstance(choice, dict):
+            continue
+        if choice.get('finish_reason') is not None:
+            return True
+        delta = choice.get('delta') or {}
+        if not isinstance(delta, dict):
+            continue
+        if delta.get('tool_calls'):
+            return True
+        for key in ('content', 'reasoning_content', 'reasoning', 'thinking'):
+            value = delta.get(key)
+            if isinstance(value, str) and value.strip():
+                return True
+    return False
+
+
+async def preview_lines_until_finish(response, finish_event=None, first_event_deadline=None, on_first_event=None):
     """Stop reading a later editor model pass as soon as Finish is requested."""
+    if finish_event is not None and finish_event.is_set():
+        return
     if finish_event is None and first_event_deadline is None:
         async for line in response.aiter_lines():
+            if on_first_event is not None and _sse_line_has_meaningful_event(line):
+                on_first_event()
+                on_first_event = None
             yield line
         return
     iterator = response.aiter_lines().__aiter__()
     finish_task = asyncio.create_task(finish_event.wait()) if finish_event is not None else None
+    read_task = None
     waiting_for_first_event = first_event_deadline is not None
     try:
         while True:
-            if finish_task is not None and finish_task.done():
+            if (finish_event is not None and finish_event.is_set()) or (
+                    finish_task is not None and finish_task.done()):
                 return
             wait_timeout = None
             if waiting_for_first_event:
@@ -7069,22 +7121,38 @@ async def preview_lines_until_finish(response, finish_event=None, first_event_de
             if finish_task is not None and finish_task in done:
                 read_task.cancel()
                 await asyncio.gather(read_task, return_exceptions=True)
+                read_task = None
                 return
             if not done:
                 read_task.cancel()
                 await asyncio.gather(read_task, return_exceptions=True)
+                read_task = None
                 raise httpx.ReadTimeout('upstream emitted no first stream event')
+            completed_read = read_task
+            read_task = None
             try:
-                line = read_task.result()
+                line = completed_read.result()
             except StopAsyncIteration:
                 return
-            if waiting_for_first_event and line.startswith('data: '):
+            if _sse_line_has_meaningful_event(line):
                 waiting_for_first_event = False
+                if on_first_event is not None:
+                    on_first_event()
+                    on_first_event = None
             yield line
     finally:
+        if read_task is not None:
+            read_task.cancel()
+            await asyncio.gather(read_task, return_exceptions=True)
         if finish_task is not None:
             finish_task.cancel()
             await asyncio.gather(finish_task, return_exceptions=True)
+        aclose = getattr(iterator, 'aclose', None)
+        if callable(aclose):
+            try:
+                await aclose()
+            except Exception:
+                pass
 
 
 from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authority
@@ -7685,6 +7753,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         }})
         yield 'data: [DONE]\n\n'
         return
+    round_waiting_for_first_event = True
     try:
         async with httpx.AsyncClient(
             timeout=preview_http_timeout(
@@ -8503,6 +8572,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     if first_token_budget is not None
                     else None
                 )
+                round_waiting_for_first_event = True
                 model_cm = (
                     _ReadyToolCall('ui_control', panel_args)
                     if opens_panel
@@ -8526,8 +8596,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         agent_runs.get_finish_event(session_id)
                         if active_editor_target and successful_write else None
                     )
+                    def _mark_first_event():
+                        nonlocal round_waiting_for_first_event
+                        round_waiting_for_first_event = False
+
                     async for line in preview_lines_until_finish(
-                        response, finish_event, first_event_deadline=first_token_deadline,
+                        response,
+                        finish_event,
+                        first_event_deadline=first_token_deadline,
+                        on_first_event=_mark_first_event,
                     ):
                         if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                             finish_during_stream = True
@@ -11365,6 +11442,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             exc,
             endpoint_url=endpoint_url,
             native_workspace_enabled=native_workspace_enabled,
+            is_warm_up=bool(warming_up.get()),
+            pre_first_event=round_waiting_for_first_event,
         )
         yield f'event: error\ndata: {json.dumps({"status": 504, "error": detail, "error_category": "provider_timeout"})}\n\n'
         return

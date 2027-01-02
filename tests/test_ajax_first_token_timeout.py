@@ -357,3 +357,101 @@ def test_preview_model_response_still_retries_pre_header_disconnect():
 
     assert asyncio.run(run()) == 200
     assert attempts == 2
+
+
+def test_huge_finite_first_token_timeout_is_clamped(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "1e308")
+    timeout = preview.preview_http_timeout(endpoint_url="http://127.0.0.1:8080/v1/chat/completions")
+    budget = preview.preview_first_token_timeout(endpoint_url="http://127.0.0.1:8080/v1/chat/completions")
+    assert timeout.read == 86400.0
+    assert budget == 86400.0
+
+
+def test_role_only_sse_preamble_does_not_disarm_first_event_deadline():
+    async def run():
+        class StallingPreambleResponse:
+            async def aiter_lines(self):
+                yield 'data: {"choices": [{"index": 0, "delta": {"role": "assistant"}}]}'
+                yield 'data: {"choices": []}'
+                yield 'data: {"choices": [{"index": 0, "delta": {"content": "   "}}]}'
+                await asyncio.sleep(5.0)
+                yield 'data: {"choices": [{"index": 0, "delta": {"content": "late"}}]}'
+
+        deadline = preview.time.monotonic() + 0.15
+        seen = []
+        with pytest.raises(httpx.ReadTimeout):
+            async for line in preview.preview_lines_until_finish(
+                StallingPreambleResponse(), first_event_deadline=deadline
+            ):
+                seen.append(line)
+        assert len(seen) == 3
+
+    asyncio.run(run())
+
+
+def test_preview_lines_until_finish_cancels_read_task_and_respects_preset_finish_event():
+    async def run():
+        cancelled = []
+        closed = []
+
+        class SlowResponse:
+            async def aiter_lines(self):
+                try:
+                    await asyncio.sleep(5.0)
+                    yield 'data: {"choices": [{"index": 0, "delta": {"content": "hi"}}]}'
+                except asyncio.CancelledError:
+                    cancelled.append(True)
+                    raise
+                finally:
+                    closed.append(True)
+
+        ev = asyncio.Event()
+        ev.set()
+        lines = [line async for line in preview.preview_lines_until_finish(
+            SlowResponse(), finish_event=ev, first_event_deadline=preview.time.monotonic() - 1.0
+        )]
+        assert lines == []
+
+        async def consume():
+            async for _line in preview.preview_lines_until_finish(
+                SlowResponse(), first_event_deadline=preview.time.monotonic() + 5.0
+            ):
+                pass
+
+        task = asyncio.create_task(consume())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.02)
+        assert cancelled and closed
+
+    asyncio.run(run())
+
+
+def test_timeout_error_detail_omits_first_token_hint_for_warm_up_and_mid_stream_read_timeout(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "60")
+    exc = httpx.ReadTimeout("timed out")
+    warm = preview.preview_timeout_error_detail(
+        exc, endpoint_url="http://127.0.0.1:8080/v1/chat/completions", is_warm_up=True
+    )
+    assert "ODYSSEUS_FIRST_TOKEN_TIMEOUT" not in warm
+
+    mid = preview.preview_timeout_error_detail(
+        exc, endpoint_url="http://127.0.0.1:8080/v1/chat/completions", pre_first_event=False
+    )
+    assert "0 turns the limit off" not in mid
+    assert "set a higher ODYSSEUS_FIRST_TOKEN_TIMEOUT" in mid
+
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "450")
+    mid_high = preview.preview_timeout_error_detail(
+        exc, endpoint_url="http://127.0.0.1:8080/v1/chat/completions", pre_first_event=False
+    )
+    assert "0 turns the limit off" not in mid_high
+    assert "set a higher ODYSSEUS_FIRST_TOKEN_TIMEOUT" in mid_high
+
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "0")
+    mid_zero = preview.preview_timeout_error_detail(
+        exc, endpoint_url="http://127.0.0.1:8080/v1/chat/completions", pre_first_event=False
+    )
+    assert "ODYSSEUS_FIRST_TOKEN_TIMEOUT" not in mid_zero
