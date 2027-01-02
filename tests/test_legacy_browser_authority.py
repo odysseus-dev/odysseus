@@ -26,12 +26,12 @@ def browser(monkeypatch):
     return run
 
 
-async def _run(owner='admin', *, live=True, inherited=False, **context):
+async def _run(owner='admin', *, live=True, inherited=False, workspace=None, **context):
     authority = replace(
-        RequestAuthority('request', owner, 'thread', '', (OperationGrant('private_browser'),)),
+        RequestAuthority('request', owner, 'thread', workspace or '', (OperationGrant('private_browser'),)),
         live_owner_chat=live, inherited=inherited)
     _, result = await tool_execution.execute_tool_block(
-        ToolBlock('private_browser', OPEN), owner=owner, session_id='thread',
+        ToolBlock('private_browser', OPEN), owner=owner, session_id='thread', workspace=workspace,
         request_authority=authority, security_context=ToolRunSecurityContext(**context))
     return result
 
@@ -41,6 +41,31 @@ async def test_the_owner_can_control_the_browser_without_a_hidden_setting(browse
     assert chat_routes._private_browser_service_available('admin')
     assert (await _run())['exit_code'] == 0
     browser.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_it_opens_a_page_of_the_workspace_and_nothing_outside(browser, tmp_path):
+    from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+
+    workspace = tmp_path / 'work'
+    workspace.mkdir()
+    (workspace / 'page.html').write_text('<h1>Hello</h1>')
+    (tmp_path / 'outside.html').write_text('private')
+    seen = {}
+
+    async def run(*_args, **_kwargs):
+        for name in ('/workspace/page.html', 'file:///workspace/page.html', '/workspace/../outside.html'):
+            try:
+                seen[name] = PrivateBrowserTool._resolve_local_file_url(name)
+            except ValueError:
+                seen[name] = None
+        return 'private_browser: EXECUTED', {'exit_code': 0}
+
+    browser.side_effect = run
+    assert (await _run(workspace=str(workspace)))['exit_code'] == 0
+    page = (workspace / 'page.html').resolve().as_uri()
+    assert list(seen.values()) == [page, page, None]
+    assert tool_execution.get_active_workspace() is None
 
 
 @pytest.mark.asyncio

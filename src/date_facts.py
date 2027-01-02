@@ -10,7 +10,7 @@ _WORDS = {word: n for n, word in enumerate(
 _MONTHS = {name.lower(): n for n, name in enumerate(calendar.month_name) if n}
 _MONTHS |= {name.lower(): n for n, name in enumerate(calendar.month_abbr) if n} | {"sept": 9}
 _MONTH = "(?P<month>" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\b\.?"
-_DAY = r"(?P<day>[0-3]?\d)(?:st|nd|rd|th)?\b"
+_DAY = r"(?P<day>[0-3]?\d)(?:st|nd|rd|th)?\b(?!:\d)"
 _YEAR = r"(?:,? (?P<year>(?:19|20)\d\d)\b)?"
 _NAMED = {"christmas eve": (12, 24), "christmas": (12, 25), "new year's eve": (12, 31), "new years eve": (12, 31),
           "new year": (1, 1), "halloween": (10, 31), "valentine": (2, 14)}
@@ -21,6 +21,11 @@ _SPAN = re.compile(
 _DATE = re.compile(
     rf"\b{_MONTH} (?:the )?{_DAY}{_YEAR}", re.I), re.compile(rf"\b{_DAY} (?:of )?{_MONTH}{_YEAR}", re.I), re.compile(
     r"\b(?P<year>(?:19|20)\d\d)-(?P<month>\d\d)-(?P<day>\d\d)\b")
+_WEEKDAYS = [name.lower() for name in calendar.day_name]
+_WEEKDAY = re.compile(
+    r"\b(?:(?P<which>last|past|next) )?(?P<name>" + "|".join(_WEEKDAYS) + r")\b"
+    r"(?!,? (?:the )?\d{1,2}(?:st|nd|rd|th)\b)", re.I)
+_PLANS = re.compile(r"\b(?:calendar|agenda|schedule|appointments?|events?|reminders?)\b", re.I)
 _HOLIDAY = re.compile(r"\b(" + "|".join(sorted(_NAMED, key=len, reverse=True)) + r")\b", re.I)
 
 
@@ -57,10 +62,32 @@ def _distance(today: date, day: date) -> str:
     return f"{count} from today" if days > 0 else f"{count} ago"
 
 
+def _weekday_facts(text: str, today: date, dated: list[tuple[int, int]]) -> dict[str, list[date]]:
+    """The weekdays named without a date, each with a label that says which one it is."""
+    week = re.search(r"\b(next|last) week\b", text, re.I)
+    monday = today - timedelta(days=today.weekday())
+    found = {}
+    for match in _WEEKDAY.finditer(text):
+        if any(start - 6 <= match.end() and match.start() <= end + 3 for start, end in dated):
+            continue  # "Friday, 15 January" already says which Friday
+        index = _WEEKDAYS.index(match["name"].lower())
+        name, which = calendar.day_name[index], (match["which"] or "").lower()
+        if which in ("last", "past"):
+            found[f"last {name}"] = [today - timedelta(days=(today.weekday() - index - 1) % 7 + 1)]
+        elif which == "next" or week:
+            step = -7 if week and not which and week[1].lower() == "last" else 7
+            found[f"{name} {'next' if step > 0 else 'last'} week"] = [monday + timedelta(days=index + step)]
+        else:
+            ahead = (index - today.weekday()) % 7
+            found[f"the coming {name}"] = [today + timedelta(days=days) for days in ([ahead] if ahead else [0, 7])]
+    return found
+
+
 def date_facts(text: str, today: date, limit: int = 4) -> str:
     """One line with the weekday and distance of each date in ``text``, or an empty string."""
     text = " ".join(str(text or "")[:2000].replace("’", "'").split())
     found: dict[str, list[date]] = {}
+    dated = []
     for match in _SPAN.finditer(text):
         number = (match["n1"] or match["n2"]).lower()
         number = int(number) if number.isdigit() else _WORDS[number]
@@ -72,6 +99,7 @@ def date_facts(text: str, today: date, limit: int = 4) -> str:
             pass
     for pattern in _DATE:
         for match in pattern.finditer(text):
+            dated.append(match.span())
             month = match["month"].lower()
             month, day = _MONTHS.get(month) or int(month), int(match["day"])
             try:
@@ -81,6 +109,11 @@ def date_facts(text: str, today: date, limit: int = 4) -> str:
                 pass
     for match in _HOLIDAY.finditer(text):
         found[match[0]] = _nearest(today, *_NAMED[match[0].lower()])
+    facts = [item for item in found.items() if item[1]][:limit]
+    weekdays = _weekday_facts(text, today, dated)
+    if not weekdays and _PLANS.search(text):  # the weekdays may stand in a note, file or email it reads
+        weekdays = _weekday_facts(" ".join(_WEEKDAYS) + (" next week" if re.search(r"\bnext week\b", text, re.I) else ""), today, [])
+    facts += weekdays.items()
     return "; ".join(
         f"{name} = " + " or ".join(f"{day:%A} {day.isoformat()} ({_distance(today, day)})" for day in days)
-        for name, days in [item for item in found.items() if item[1]][:limit])
+        for name, days in facts)
