@@ -720,13 +720,17 @@ def _trusted_user_rows(history):
     trusted_history = []
     for row in history or ():
         get = row.get if isinstance(row, dict) else lambda key, default=None: getattr(row, key, default)
-        metadata = get("metadata") or {}
-        if isinstance(metadata, str):
+        if get("role") != "user":
+            continue
+        metadata = get("metadata")
+        if metadata is None:
+            metadata = {}
+        elif isinstance(metadata, str):
             try:
                 metadata = json.loads(metadata)
             except ValueError:
-                metadata = {}
-        if (get("role") == "user" and isinstance(metadata, dict)
+                continue
+        if (isinstance(metadata, dict)
                 and metadata.get("trusted") is not False and not metadata.get("tool_gate_untrusted")):
             trusted_history.append({"role": "user", "content": get("content", "")})
     return trusted_history
@@ -986,15 +990,22 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             # An unclassified request can propose a new document in the
             # current owner's collection through Gate08's exact approval.
             exact_only |= {'create_document'}
-        if allow_manager_proposals and owner and session_id and intent.required_read is None:
-            from src.agent_runtime.user_mcp import proposable_tools, trusted_reads
+        if allow_manager_proposals and owner and session_id:
+            from src.agent_runtime.user_mcp import named_servers, proposable_tools, trusted_reads
 
-            read_only = explicitly_read_only_request(request_text)
-            proposed = proposable_tools(request_text, history, read_only=read_only)
-            tools |= trusted_reads(proposed)
-            exact_only |= proposed - tools
-            if not read_only:
-                exact_only |= cookbook_proposals(request_text) - tools
+            trusted_history = _trusted_user_rows(history)
+            # A sealed native read, such as listing calendar events, must not
+            # hide the reading tools of a server the request itself names.
+            named = named_servers(request_text, trusted_history) if intent.required_read is not None else None
+            if intent.required_read is None or named:
+                read_only = explicitly_read_only_request(request_text) or (named is not None)
+                proposed = proposable_tools(
+                    request_text, trusted_history, read_only=read_only, servers=named,
+                )
+                tools |= trusted_reads(proposed)
+                exact_only |= proposed - tools
+                if intent.required_read is None and not read_only:
+                    exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
         from src.tool_security import is_tool_blocked_for_owner
 

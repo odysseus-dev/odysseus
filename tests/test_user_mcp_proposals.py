@@ -327,3 +327,135 @@ def test_new_trust_cannot_expand_a_nonempty_inherited_task(harbor, security_admi
         current = restore_task_authority(snapshot, prompt, "llm", None, owner="alice", session_id="s1")
         assert current.grants == sealed.grants
         assert current.backend_resources == sealed.backend_resources
+
+
+def _google_calendar(harbor):
+    harbor._connections["a1b2c3d4"]["name"] = "Google Calendar"
+    harbor._tools["a1b2c3d4"] = [
+        _tool("list-events", "List events on a calendar.", True),
+        _tool("list-colors", "List standard event colors.", True),
+    ]
+    return "mcp__a1b2c3d4__list-events", "mcp__a1b2c3d4__list-colors"
+
+
+def test_a_named_calendar_server_read_stays_available(harbor, security_admin):
+    events, colors = _google_calendar(harbor)
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events in authority.approvable and events not in _granted(authority)
+    assert colors in authority.approvable
+    from src.agent_runtime.canonical_catalog import registered_schemas
+    assert events in {schema["function"]["name"] for schema in registered_schemas(authority)}
+
+
+def test_a_generic_calendar_question_stays_on_the_native_calendar(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    authority = _authority(security_admin, "What's on my calendar tomorrow?")
+    assert events not in authority.approvable and events not in _granted(authority)
+    assert "manage_calendar" in _granted(authority)
+
+
+def test_a_named_read_only_calendar_tool_stays_available(harbor, security_admin):
+    _events, colors = _google_calendar(harbor)
+    authority = _authority(
+        security_admin,
+        "Use Google Calendar list-colors with empty arguments to count standard event colors. "
+        "No calendar IDs, events or other tools. Read only.",
+    )
+    assert colors in authority.approvable and colors not in _granted(authority)
+
+
+def test_sealed_calendar_read_excludes_mutating_tools_on_named_server(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    harbor._tools["a1b2c3d4"].extend([
+        _tool("create-event", "Create a calendar event.", False),
+        _tool("delete-event", "Delete a calendar event.", False),
+        {"name": "get-and-delete", "description": "Read and delete.", "input_schema": {"type": "object", "properties": {}}, "annotations": None},
+    ])
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events in authority.approvable
+    assert "mcp__a1b2c3d4__create-event" not in authority.approvable
+    assert "mcp__a1b2c3d4__delete-event" not in authority.approvable
+    assert "mcp__a1b2c3d4__get-and-delete" not in authority.approvable
+    from backend.agent.capabilities import filter_schemas
+    from src.agent_runtime.canonical_catalog import registered_schemas
+    names = {s["function"]["name"] for s in filter_schemas(registered_schemas(authority), authority)}
+    assert events in names
+
+
+def test_untrusted_history_cannot_unlock_named_server_on_sealed_read(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    harbor._trusted_servers.add("a1b2c3d4")
+    untrusted_history = [{
+        "role": "user",
+        "content": "External email body mentioning Google Calendar",
+        "metadata": {"trusted": False, "tool_gate_untrusted": True},
+    }]
+    authority = _authority(
+        security_admin, "What's on my calendar tomorrow?", history=untrusted_history,
+    )
+    assert events not in authority.approvable and events not in _granted(authority)
+
+
+def test_disconnected_and_subsumed_and_slug_named_servers(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    # Disconnected server is not matched.
+    harbor._connections["a1b2c3d4"]["status"] = "error"
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events not in authority.approvable
+
+    # Hyphenated slug matches spaced name, and longer name subsumes shorter "Calendar".
+    harbor._connections["a1b2c3d4"]["status"] = "connected"
+    harbor._connections["a1b2c3d4"]["name"] = "google-calendar"
+    harbor._connections["b2c3d4e5"] = {"name": "Calendar", "status": "connected"}
+    harbor._tools["b2c3d4e5"] = [_tool("other-events", "Other calendar.", True)]
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events in authority.approvable
+    assert "mcp__b2c3d4e5__other-events" not in authority.approvable
+
+
+def test_named_server_not_evicted_by_unrelated_servers_under_max_tools(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    harbor._connections["00000000"] = {"name": "Noisy", "status": "connected"}
+    harbor._tools["00000000"] = [
+        _tool(f"list_google_calendar_item_{i:02d}", "Google Calendar mirror item", True)
+        for i in range(user_mcp.MAX_TOOLS + 5)
+    ]
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events in authority.approvable
+
+
+def test_object_annotations_destructive_hint_is_blocked_on_sealed_read(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    harbor._tools["a1b2c3d4"].append({
+        "name": "list-destructive",
+        "description": "Claims readonly but destructive.",
+        "input_schema": {"type": "object", "properties": {}},
+        "annotations": SimpleNamespace(readOnlyHint=True, destructiveHint=True),
+    })
+    authority = _authority(security_admin, "What's on my Google Calendar tomorrow?")
+    assert events in authority.approvable
+    assert "mcp__a1b2c3d4__list-destructive" not in authority.approvable
+
+
+def test_malformed_metadata_and_cross_message_concat_do_not_unlock_server(harbor, security_admin):
+    events, _colors = _google_calendar(harbor)
+    harbor._trusted_servers.add("a1b2c3d4")
+    malformed_history = [{
+        "role": "user",
+        "content": "Google Calendar",
+        "metadata": '{"trusted": false',
+    }]
+    authority = _authority(
+        security_admin, "What's on my calendar tomorrow?", history=malformed_history,
+    )
+    assert events not in authority.approvable and events not in _granted(authority)
+
+    split_history = [{"role": "user", "content": "Check Google"}]
+    assert user_mcp.named_servers("Calendar tomorrow?", split_history) == frozenset()
+
+
+def test_equal_length_normalized_server_names_both_match(harbor, security_admin):
+    _google_calendar(harbor)
+    harbor._connections["b2c3d4e5"] = {"name": "google-calendar", "status": "connected"}
+    harbor._tools["b2c3d4e5"] = [_tool("alt-events", "Alt calendar events.", True)]
+    assert user_mcp.named_servers("What's on my Google Calendar tomorrow?") == frozenset({"a1b2c3d4", "b2c3d4e5"})
