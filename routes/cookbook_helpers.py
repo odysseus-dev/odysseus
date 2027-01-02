@@ -2267,19 +2267,31 @@ def powershell_command(script: str) -> str:
     return "powershell -NoProfile -EncodedCommand " + base64.b64encode(script.encode("utf-16-le")).decode("ascii")
 
 
+# Sets $python to the first Python that runs. The Microsoft Store placeholders
+# are also called python and python3, but only print "Python was not found".
+WINDOWS_FIND_PYTHON = (
+    "$python = Get-Command python, python3, py -All -CommandType Application -ErrorAction SilentlyContinue | "
+    "Where-Object { & $_.Source -c 'import sys' *> $null; $LASTEXITCODE -eq 0 } | "
+    "Select-Object -First 1 -ExpandProperty Source"
+)
+
+
 def windows_launch_command(session_id: str, runner: str) -> str:
     """Start a runner script on a Windows server so that it outlives the SSH connection.
 
     Windows ends what an SSH connection started once it closes; WMI starts the
-    script outside of it.
+    script outside of it. WMI uses its own environment, so the one of the SSH
+    session goes along: PATH decides which Python and tools the script finds.
     """
     return powershell_command(
         "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; "
         "$sd = Join-Path $env:TEMP 'odysseus-sessions'; New-Item -ItemType Directory -Force -Path $sd | Out-Null; "
         f"$log = Join-Path $sd '{session_id}'; $runner = Join-Path $HOME '{runner}'; "
         "$line = 'cmd /d /s /c \"powershell -NoProfile -ExecutionPolicy Bypass -File \"' + $runner + '\" > \"' + $log + '.log\" 2>&1\"'; "
+        "$environment = [string[]]@(Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value }); "
+        "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ EnvironmentVariables = $environment }; "
         "$started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME }; "
+        "-Arguments @{ CommandLine = $line; CurrentDirectory = $HOME; ProcessStartupInformation = $startup }; "
         "if ($started.ReturnValue -ne 0) { [Console]::Error.WriteLine('Windows could not start it, error ' + $started.ReturnValue); exit 1 }; "
         "$started.ProcessId | Out-File -Encoding ascii ($log + '.pid')"
     )
