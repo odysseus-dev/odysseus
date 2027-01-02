@@ -73,6 +73,20 @@ def _ensure_positive_duration(start_dt, end_dt, all_day):
     return end_dt
 
 
+def _end_without_dtend(comp, start_dt, all_day):
+    """End of a VEVENT that has no DTEND: DURATION when given, else the default span.
+
+    ``start_dt`` is the stored (naive UTC) start, so hours stay exact across a
+    DST change in the source zone.
+    """
+    span = getattr(comp.get("duration"), "dt", None)
+    if not isinstance(span, timedelta):
+        span = timedelta()
+    elif all_day:
+        span = timedelta(days=span.days)
+    return _ensure_positive_duration(start_dt, start_dt + span, all_day)
+
+
 # Single-user fallback identity. Used only when:
 #   1. The app is configured for single-user (no auth middleware), AND
 #   2. The request didn't resolve to an authenticated user.
@@ -1825,7 +1839,10 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 if all_day:
                     start_dt = datetime(dt_val.year, dt_val.month, dt_val.day)
                     dtend = comp.get("dtend")
-                    end_dt = datetime(dtend.dt.year, dtend.dt.month, dtend.dt.day) if dtend else start_dt + timedelta(days=1)
+                    end_dt = (
+                        datetime(dtend.dt.year, dtend.dt.month, dtend.dt.day)
+                        if dtend else _end_without_dtend(comp, start_dt, all_day)
+                    )
                 else:
                     if hasattr(dt_val, 'tzinfo') and dt_val.tzinfo is not None:
                         start_dt = dt_val.astimezone(_tz.utc).replace(tzinfo=None)
@@ -1840,7 +1857,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                         else:
                             end_dt = d_end
                     else:
-                        end_dt = start_dt + timedelta(hours=1)
+                        end_dt = _end_without_dtend(comp, start_dt, all_day)
 
                 end_dt = _ensure_positive_duration(start_dt, end_dt, all_day)
 

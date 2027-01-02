@@ -8,6 +8,7 @@
     "tests/chatProcessingHandoff.test.mjs",
     "tests/cookbookRunningPresentation.test.mjs",
     "tests/cookbookServeModelMetadata.test.mjs",
+    "tests/cookbookServeResume.test.mjs",
     "tests/copyChatHeader.test.mjs",
     "tests/emailMessageListRules.test.mjs",
     "tests/emailReplyStream.test.mjs",
