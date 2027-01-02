@@ -9,6 +9,7 @@ LLM or DB.
 """
 import asyncio
 from datetime import datetime
+from unittest.mock import AsyncMock, call
 
 from src.deep_research import (
     DeepResearcher,
@@ -85,6 +86,20 @@ def test_generate_queries_falls_back_to_original_question_when_model_returns_emp
         "latest AI news",
         "latest AI news fact check",
         "latest AI news reliable sources",
+    ]
+
+
+def test_query_timeout_runs_fallback_searches_once():
+    r = DeepResearcher("http://local.test", "model-4B", max_rounds=3, min_rounds=3)
+    r._llm = AsyncMock(side_effect=TimeoutError("local generation timeout"))
+    r._search = AsyncMock(return_value=[])
+
+    asyncio.run(r.research("solar panel recycling"))
+
+    assert r._search.await_args_list == [
+        call("solar panel recycling"),
+        call("solar panel recycling fact check"),
+        call("solar panel recycling reliable sources"),
     ]
 
 
