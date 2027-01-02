@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **162** `ODYSSEUS_*` variables: 93 an operator may want to set, and 69 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **163** `ODYSSEUS_*` variables: 94 an operator may want to set, and 69 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -117,6 +117,7 @@ The source tree reads **162** `ODYSSEUS_*` variables: 93 an operator may want to
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_DOCUMENT_OWNER` | `''` | `mcp_servers/email_server.py` | Owner stamped on documents the email MCP server creates. Stdio MCP tools get no authenticated user, so without this a draft is invisible. |
+| `ODYSSEUS_EMAIL_INTENT_TIMEOUT` | `'180'` | `src/email_task_intent.py` | Seconds allowed for the email-task scope classifier before the turn fails without acting. Defaults to 180 so slow local models can finish; a non-numeric or non-positive value falls back to 180. |
 | `ODYSSEUS_IMAP_TIMEOUT_SECONDS` | *unset* | `routes/email/email_helpers.py` | IMAP socket timeout in seconds, clamped to 5-300. A non-numeric value falls back to 30 rather than failing. |
 
 ### Calendar, notes and single-user mode
@@ -324,7 +325,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 135 of the 162 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 136 of the 163 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

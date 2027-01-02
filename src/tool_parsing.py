@@ -884,33 +884,68 @@ def _parse_raw_web_json_lookup(text: str) -> Optional[tuple[ToolBlock, tuple[int
     return None
 
 
-def _looks_like_openai_tool_call_blob(value) -> bool:
+def _flat_tool_call_envelope(value) -> Optional[dict]:
+    """Return ``{"name", "arguments"}`` for a flat envelope leaked as text."""
+    if not isinstance(value, dict) or set(value) != {"name", "arguments"}:
+        return None
+    if not isinstance(value.get("name"), str) or not isinstance(value.get("arguments"), dict):
+        return None
+    return value
+
+
+def _looks_like_openai_tool_call_blob(value, declared_names=None) -> bool:
     """Return True for raw OpenAI-style tool-call JSON leaked as text."""
     if isinstance(value, list):
-        return bool(value) and all(_looks_like_openai_tool_call_blob(item) for item in value)
+        return bool(value) and all(
+            _looks_like_openai_tool_call_blob(item, declared_names) for item in value
+        )
     if not isinstance(value, dict):
         return False
     fn = value.get("function")
     if isinstance(fn, dict) and isinstance(fn.get("name"), str):
         return True
-    return False
+    flat = _flat_tool_call_envelope(value)
+    if flat is None:
+        return False
+    name = flat["name"].strip().lower()
+    declared = {key.lower() for key in (declared_names or ())}
+    return (
+        name in TOOL_TAGS
+        or name in BUILTIN_EMAIL_TOOLS
+        or name.startswith("mcp__")
+        or name in declared
+    )
 
 
-def _raw_openai_tool_call_to_block(value) -> Optional[ToolBlock]:
+def _raw_openai_tool_call_to_block(value, additional_tool_names=None) -> Optional[ToolBlock]:
+    declared_names = _declared_tool_name_map(additional_tool_names)
     if isinstance(value, list):
         for item in value:
-            block = _raw_openai_tool_call_to_block(item)
+            block = _raw_openai_tool_call_to_block(item, additional_tool_names)
             if block:
                 return block
         return None
     if not isinstance(value, dict):
         return None
     fn = value.get("function")
+    flat = None
     if not isinstance(fn, dict):
-        return None
+        flat = _flat_tool_call_envelope(value)
+        if flat is None:
+            return None
+        fn = flat
     name = str(fn.get("name") or "").strip()
     if not name:
         return None
+    if flat is not None and name.strip().lower() in declared_names:
+        raw_args = fn.get("arguments", {})
+        try:
+            args = _strict_json_loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else raw_args
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(args, dict):
+            return None
+        return ToolBlock(declared_names[name.strip().lower()], json.dumps(args, ensure_ascii=False))
     tool_type = _TOOL_NAME_MAP.get(name, name)
     if tool_type == "create_document":
         from src.tool_schemas import function_call_to_tool_block
@@ -1034,8 +1069,12 @@ def _raw_openai_tool_call_to_block(value) -> Optional[ToolBlock]:
     return ToolBlock(tool_type, str(content or ""))
 
 
-def _parse_raw_openai_tool_call_json(text: str) -> Optional[ToolBlock]:
-    if not isinstance(text, str) or '"function"' not in text:
+def _parse_raw_openai_tool_call_json(
+    text: str, additional_tool_names: Optional[Iterable[str]] = None,
+) -> Optional[ToolBlock]:
+    if not isinstance(text, str) or (
+        '"function"' not in text and not ('"name"' in text and '"arguments"' in text)
+    ):
         return None
     decoder = _strict_json_decoder()
     for match in re.finditer(r"[\[{]", text):
@@ -1045,21 +1084,26 @@ def _parse_raw_openai_tool_call_json(text: str) -> Optional[ToolBlock]:
             return None
         except json.JSONDecodeError:
             continue
-        block = _raw_openai_tool_call_to_block(parsed)
+        block = _raw_openai_tool_call_to_block(parsed, additional_tool_names)
         if block:
             return block
     return None
 
 
-def _strip_raw_openai_tool_call_json(text: str) -> str:
+def _strip_raw_openai_tool_call_json(
+    text: str, additional_tool_names: Optional[Iterable[str]] = None,
+) -> str:
     """Strip raw JSON tool calls such as {"function": {...}, "type": "function"}.
 
     Some local models emit native tool-call JSON into assistant text. The agent
     can still parse/execute it through the native path, but the raw payload must
     not render or persist as prose.
     """
-    if not isinstance(text, str) or '"function"' not in text:
+    if not isinstance(text, str) or (
+        '"function"' not in text and not ('"name"' in text and '"arguments"' in text)
+    ):
         return text
+    declared_names = list(_declared_tool_name_map(additional_tool_names).values())
     decoder = json.JSONDecoder()
     pieces = []
     pos = 0
@@ -1073,7 +1117,7 @@ def _strip_raw_openai_tool_call_json(text: str) -> str:
         except json.JSONDecodeError:
             continue
         end = start + rel_end
-        if not _looks_like_openai_tool_call_blob(parsed):
+        if not _looks_like_openai_tool_call_blob(parsed, declared_names):
             continue
         pieces.append(text[pos:start])
         pos = end
@@ -2158,7 +2202,7 @@ def parse_tool_blocks(
     # Pattern 4d: raw OpenAI-style tool-call JSON leaked as assistant text.
     # Example: {"function":{"arguments":"{\"action\":\"add\"}","name":"manage_memory"},"type":"function"}
     if not blocks:
-        block = _parse_raw_openai_tool_call_json(text)
+        block = _parse_raw_openai_tool_call_json(text, additional_tool_names)
         if block:
             blocks.append(block)
 
@@ -2224,7 +2268,7 @@ def strip_tool_blocks(
     cleaned = _strip_delimited(cleaned, _TOOL_CODE_OPEN_RE, _TOOL_CODE_CLOSE_RE)
     cleaned = _strip_delimited(cleaned, _GEMMA_TOOL_CALL_OPEN_RE, _GEMMA_TOOL_CALL_CLOSE_RE)
     cleaned = _strip_delimited(cleaned, _FUNCTION_MODEL_OPEN_RE, _FUNCTION_MODEL_CLOSE_RE)
-    cleaned = _strip_raw_openai_tool_call_json(cleaned)
+    cleaned = _strip_raw_openai_tool_call_json(cleaned, additional_tool_names)
     declared_xml_calls = _parse_declared_direct_xml_calls(
         cleaned, _declared_tool_name_map(additional_tool_names)
     )

@@ -8477,9 +8477,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if proposed and streamed_round_text:
                     replace_streamed_draft_on_finish = True
                 unexecutable_dsml_completion = False
+                flat_json_prose = '"name"' in content and '"arguments"' in content
+                dsml_prose = 'DSML' in content
                 if (not proposed and not _spec_direct_empty_menu
                         and _driver_round_kind != 'answer_directly'
-                        and 'DSML' in content):
+                        and (dsml_prose or flat_json_prose)):
                     offered_by_canonical = {
                         canonical(schema['function']['name']): schema['function']['name']
                         for schema in round_offered
@@ -8521,7 +8523,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if recovered:
                             yield event({
                                 'type': 'tool_markup_recovery',
-                                'format': 'deepseek_dsml',
+                                'format': 'deepseek_dsml' if dsml_prose else 'flat_json',
                                 'round': round_number,
                                 'calls': len(recovered),
                             })
