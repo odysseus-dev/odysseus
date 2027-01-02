@@ -908,8 +908,9 @@ class TaskScheduler:
         ))
         from src.interactive_gate import clear_foreground_gate_bypass
         from src.tool_execution import outside_active_workspace
-        # A chat can start a task. The task has a workspace of its own.
-        with clear_foreground_gate_bypass(), outside_active_workspace():
+        from src.user_time import user_time_context
+        # A chat can start a task. The task has its own workspace and time context.
+        with clear_foreground_gate_bypass(), outside_active_workspace(), user_time_context(None):
             task = asyncio.create_task(coroutine)
         if not hasattr(self, '_owned_tasks'):
             self._owned_tasks = set()
@@ -2090,11 +2091,8 @@ class TaskScheduler:
         # once here and shared by both execution paths below (agent loop and the
         # direct fallback) so time grounding is never lost on either path.
         tz_name = _resolve_task_timezone(db, task)
+        from src.user_time import current_datetime_context_message_for_tz, user_time_context
         try:
-            from src.user_time import current_datetime_context_message_for_tz, set_user_timezone
-            if tz_name:
-                # The calendar and the other tools answer in this zone too.
-                set_user_timezone(tz_name)
             _dt_msg: dict | None = current_datetime_context_message_for_tz(tz_name)
         except Exception:
             _dt_msg = None
@@ -2143,11 +2141,12 @@ class TaskScheduler:
         except Exception as e:
             logger.warning(f"[assistant] RAG tool selection failed, using all: {e}")
 
-        result = await self._run_agent_loop(
-            endpoint_url, model, task, session_id,
-            system_prompt=system_prompt, disabled_tools=disabled_tools or None,
-            relevant_tools=relevant_tools, datetime_context_msg=_dt_msg,
-        )
+        with user_time_context((tz_name or "").strip() or "UTC"):
+            result = await self._run_agent_loop(
+                endpoint_url, model, task, session_id,
+                system_prompt=system_prompt, disabled_tools=disabled_tools or None,
+                relevant_tools=relevant_tools, datetime_context_msg=_dt_msg,
+            )
         from src.agent_runtime.outcome import RunText
         outcome = result.outcome if isinstance(result, RunText) else None
 

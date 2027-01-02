@@ -384,16 +384,19 @@ function _scheduleLabel(task) {
     }
     return 'Once';
   }
-  // Without a zone the time is in UTC.
+  // Without a zone the time is in UTC; shift weekly/monthly days when crossing midnight locally.
+  const utcLocal = task.timezone ? null : _utcTimeToLocalParts(t);
   const localTime = task.timezone === _browserZone() ? t
-    : task.timezone ? `${t} (${task.timezone})` : _utcTimeToLocal(t);
+    : task.timezone ? `${t} (${task.timezone})` : utcLocal.label;
+  const dayDelta = utcLocal ? utcLocal.dayDelta : 0;
   if (task.schedule === 'daily') return `Daily at ${localTime}`;
   if (task.schedule === 'weekly') {
-    const day = DAYS_OF_WEEK[task.scheduled_day ?? 0];
+    const dayIdx = _shiftScheduleDay('weekly', task.scheduled_day ?? 0, dayDelta);
+    const day = DAYS_OF_WEEK[dayIdx];
     return `Weekly on ${day} at ${localTime}`;
   }
   if (task.schedule === 'monthly') {
-    const d = task.scheduled_day ?? 1;
+    const d = _shiftScheduleDay('monthly', task.scheduled_day ?? 1, dayDelta);
     const suffix = ordinalSuffix(d);
     return `Monthly on ${d}${suffix} at ${localTime}`;
   }
@@ -404,20 +407,63 @@ function _browserZone() {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-function _utcTimeToLocal(hhmm) {
-  const [h, m] = hhmm.split(':').map(Number);
+function _parseClockHm(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return [0, 0];
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return [0, 0];
+  }
+  return [h, min];
+}
+
+function _shiftScheduleDay(schedule, day, dayDelta) {
+  const delta = Number.isInteger(dayDelta) ? dayDelta : 0;
+  const base = Number.isInteger(day) ? day : (schedule === 'monthly' ? 1 : 0);
+  if (schedule === 'weekly') {
+    return (((base + delta) % 7) + 7) % 7;
+  }
+  if (schedule === 'monthly') {
+    // Bijective 1..31 wrap aligns with compute_next_run's last-day-of-month clamping for day 31.
+    return ((((base - 1 + delta) % 31) + 31) % 31) + 1;
+  }
+  return base;
+}
+
+function _utcTimeToLocalParts(hhmm) {
+  const [uh, um] = _parseClockHm(hhmm);
   const d = new Date();
-  d.setUTCHours(h, m, 0, 0);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  d.setUTCHours(uh, um, 0, 0);
+  const utcDay = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const localDay = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const dayDelta = Math.round((localDay - utcDay) / 86400000);
+  return {
+    hours: d.getHours(),
+    minutes: d.getMinutes(),
+    dayDelta,
+    label: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  };
+}
+
+function _utcTimeToLocal(hhmm) {
+  return _utcTimeToLocalParts(hhmm).label;
+}
+
+function _localTimeToUtcParts(hhmm) {
+  const [h, m] = _parseClockHm(hhmm);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  const localDay = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const utcDay = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const dayDelta = Math.round((utcDay - localDay) / 86400000);
+  const uh = String(d.getUTCHours()).padStart(2, '0');
+  const um = String(d.getUTCMinutes()).padStart(2, '0');
+  return { time: `${uh}:${um}`, dayDelta };
 }
 
 function _localTimeToUtc(hhmm) {
-  const [h, m] = hhmm.split(':').map(Number);
-  const d = new Date();
-  d.setHours(h, m, 0, 0);
-  const uh = String(d.getUTCHours()).padStart(2, '0');
-  const um = String(d.getUTCMinutes()).padStart(2, '0');
-  return `${uh}:${um}`;
+  return _localTimeToUtcParts(hhmm).time;
 }
 
 function _relativeTime(iso) {
@@ -1781,20 +1827,24 @@ function _showForm(existing, initTaskType, initTriggerType) {
       `;
 
       // Build time picker
-      let initH = 9, initM = 0;
+      let initH = 9, initM = 0, initDayDelta = 0;
       if (existing && existing.scheduled_time) {
-        const [uh, um] = existing.scheduled_time.split(':').map(Number);
+        const [uh, um] = _parseClockHm(existing.scheduled_time);
         if (existing.timezone && existing.schedule !== 'once') {
           initH = uh;
           initM = um;
         } else {
-          const d = new Date();
-          d.setUTCHours(uh, um, 0, 0);
-          initH = d.getHours();
-          initM = d.getMinutes();
+          const localParts = _utcTimeToLocalParts(existing.scheduled_time);
+          initH = localParts.hours;
+          initM = localParts.minutes;
+          initDayDelta = localParts.dayDelta;
         }
       }
       _buildTimePicker('task-form-time-wrap', initH, initM);
+      const initLocalTimeStr = _getTimePickerValue('task-form-time-wrap');
+      const initLocalDay = (existing && (existing.schedule === 'weekly' || existing.schedule === 'monthly'))
+        ? _shiftScheduleDay(existing.schedule, existing.scheduled_day ?? (existing.schedule === 'monthly' ? 1 : 0), initDayDelta)
+        : null;
 
       const schedSelect = document.getElementById('task-form-schedule');
       const schedOpts = document.getElementById('task-form-schedule-opts');
@@ -1815,11 +1865,14 @@ function _showForm(existing, initTaskType, initTriggerType) {
           const sel = document.createElement('select');
           sel.id = 'task-form-day';
           sel.className = 'task-form-input';
+          const initWeeklyDay = existing?.schedule === 'weekly'
+            ? _shiftScheduleDay('weekly', existing.scheduled_day ?? 0, initDayDelta)
+            : null;
           DAYS_OF_WEEK.forEach((day, i) => {
             const opt = document.createElement('option');
             opt.value = i;
             opt.textContent = day;
-            if (existing && existing.scheduled_day === i) opt.selected = true;
+            if (initWeeklyDay === i) opt.selected = true;
             sel.appendChild(opt);
           });
           schedOpts.appendChild(sel);
@@ -1833,7 +1886,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
           inp.id = 'task-form-day';
           inp.className = 'task-form-input';
           inp.min = 1; inp.max = 31;
-          inp.value = existing?.scheduled_day ?? 1;
+          inp.value = existing?.schedule === 'monthly'
+            ? _shiftScheduleDay('monthly', existing.scheduled_day ?? 1, initDayDelta)
+            : 1;
           schedOpts.appendChild(inp);
         } else if (sched === 'once') {
           const label = document.createElement('label');
@@ -2144,7 +2199,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
       payload.schedule = schedSelect?.value || 'daily';
       // The day and the time are the user's own. A saved cron expression or built-in job stays in UTC.
       const staysUtc = existing?.id && (payload.schedule === 'cron' || payload.task_type === 'action');
-      if (!existing?.timezone && !staysUtc) payload.timezone = _browserZone();
+      if ((!existing?.id || !existing?.timezone) && !staysUtc) {
+        payload.timezone = existing?.timezone || _browserZone();
+      }
 
       if (payload.schedule === 'cron') {
         const cronVal = document.getElementById('task-form-cron')?.value?.trim();
@@ -2155,10 +2212,27 @@ function _showForm(existing, initTaskType, initTriggerType) {
         payload.cron_expression = cronVal;
       } else {
         const timeVal = _getTimePickerValue('task-form-time-wrap');
-        payload.scheduled_time = (existing?.timezone || payload.timezone) && payload.schedule !== 'once' ? timeVal : _localTimeToUtc(timeVal);
-
+        const keepsLocal = Boolean((existing?.timezone || payload.timezone) && payload.schedule !== 'once');
         const dayInput = document.getElementById('task-form-day');
-        if (dayInput) payload.scheduled_day = parseInt(dayInput.value, 10);
+        const pickedDay = dayInput ? parseInt(dayInput.value, 10) : null;
+        const untouchedUtc = Boolean(
+          staysUtc && !existing?.timezone && payload.schedule === existing.schedule
+          && timeVal === initLocalTimeStr
+          && (!dayInput || pickedDay === initLocalDay)
+        );
+        if (untouchedUtc) {
+          // Preserve untouched UTC schedule verbatim across same-day DST transitions.
+          payload.scheduled_time = existing.scheduled_time;
+          if (dayInput) payload.scheduled_day = existing.scheduled_day;
+        } else {
+          const utcParts = keepsLocal ? null : _localTimeToUtcParts(timeVal);
+          payload.scheduled_time = keepsLocal ? timeVal : utcParts.time;
+          if (dayInput && Number.isInteger(pickedDay)) {
+            payload.scheduled_day = keepsLocal
+              ? pickedDay
+              : _shiftScheduleDay(payload.schedule, pickedDay, utcParts.dayDelta);
+          }
+        }
 
         if (payload.schedule === 'once' && document.getElementById('task-form-date')) {
           const pickedDate = _getDatePickerValue('task-form-date');
@@ -3301,10 +3375,12 @@ async function _aiDraftTask(inputEl, btnEl) {
       return;
     }
     const draft = data.draft;
-    // The form treats scheduled_time as UTC (it converts UTC→local for the
-    // picker). The AI returns LOCAL time, so convert local→UTC here for the
-    // round-trip to land on the intended local time.
-    if (draft.scheduled_time) {
+    // The AI returns LOCAL time and day. Attach the browser's time zone for
+    // recurring schedules so _showForm displays both directly without a UTC
+    // round-trip (avoiding midnight day shifts or DST drift).
+    if (draft.schedule !== 'once' && draft.schedule !== 'cron' && !draft.timezone) {
+      draft.timezone = _browserZone();
+    } else if (draft.scheduled_time && !draft.timezone) {
       try { draft.scheduled_time = _localTimeToUtc(draft.scheduled_time); } catch (_) {}
     }
     // Pass the draft as a synthetic "existing" (no id) → form pre-fills every
