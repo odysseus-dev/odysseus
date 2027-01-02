@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request, HTTPException, Depends
 
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
+from core.session_manager import lock_db_session_row
 from src.auth_helpers import effective_user, require_chat_api_token_scope
 from src.owner_identity import acting_owner
 from src.topic_analyzer import analyze_topics
@@ -20,12 +21,7 @@ from src.stopped_answers import DRAFT_KEY, asks_to_resume, is_stopped_record, sh
 from src.tool_approval_scopes import sanitize_client_message_metadata
 from src.tool_capabilities import without_middle_mentions
 from src.tool_history import CONTEXT_SOURCES_KEY, replayed_gate_sources
-from routes.session_routes import (
-    _message_role,
-    _message_text,
-    _reject_compact_during_active_run,
-    _verify_session_owner,
-)
+from routes.session_routes import _verify_session_owner
 from routes.chat_helpers import strip_tui_local_context
 
 logger = logging.getLogger(__name__)
@@ -527,6 +523,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             session = session_manager.get_session(session_id)
             db = SessionLocal()
             try:
+                lock_db_session_row(db, session_id)
                 all_db_messages = db.query(DbChatMessage).filter(
                     DbChatMessage.session_id == session_id
                 ).order_by(DbChatMessage.timestamp).all()
@@ -609,6 +606,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             session = session_manager.get_session(session_id)
             db = SessionLocal()
             try:
+                lock_db_session_row(db, session_id)
                 _reserve_message_uploads(request, content, db=db)
                 db_msg = db.query(DbChatMessage).filter(
                     DbChatMessage.id == msg_id,
@@ -677,6 +675,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             # Also update in DB
             db = SessionLocal()
             try:
+                lock_db_session_row(db, session_id)
                 import json as _json
                 db_messages = (
                     db.query(DbChatMessage)
@@ -736,6 +735,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             # Update in DB
             db = SessionLocal()
             try:
+                lock_db_session_row(db, session_id)
                 import json as _json
                 db_msg = (
                     db.query(DbChatMessage)
@@ -891,6 +891,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             # Update DB
             db = SessionLocal()
             try:
+                lock_db_session_row(db, session_id)
                 import json as _json
                 db_messages = (
                     db.query(DbChatMessage)
@@ -1253,156 +1254,5 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             }
         finally:
             db.close()
-
-    @router.post("/api/session/{session_id}/compact")
-    async def compact_session(request: Request, session_id: str):
-        """Manually trigger context compaction for a session."""
-        _verify_session_owner(request, session_id)
-        from src.auth_helpers import effective_user
-        owner = effective_user(request)
-        try:
-            session = session_manager.get_session(session_id)
-        except KeyError:
-            raise HTTPException(404, "Session not found")
-        _reject_compact_during_active_run(session_id)
-
-        try:
-            from src.model_context import estimate_tokens, get_context_length
-            from src.llm_core import llm_call_async
-            from src.endpoint_resolver import resolve_endpoint
-
-            if len(session.history) < 6:
-                return {"status": "ok", "message": "Not enough messages to compact"}
-
-            ctx_len = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
-            messages_before = session.get_context_messages()
-            used_before = estimate_tokens(messages_before)
-            pct_before = round((used_before / ctx_len) * 100, 1) if ctx_len else 0
-            msg_count_before = len(session.history)
-
-            # Keep only last 4 messages, summarize the rest
-            keep_count = 4
-            older = session.history[:-keep_count]
-            recent = session.history[-keep_count:]
-
-            # Build text to summarize
-            convo_text = "\n".join(
-                f"{_message_role(m).upper()}: "
-                f"{_message_text(m)[:2000]}"
-                for m in older
-            )
-
-            # Use utility model if available
-            from src.utility_effort import effort_for_call
-            util_url, util_model, util_headers = resolve_endpoint(
-                "utility",
-                fallback_url=getattr(session, "endpoint_url", None),
-                fallback_model=getattr(session, "model", None),
-                fallback_headers=getattr(session, "headers", None),
-                owner=owner or None,
-            )
-            if not util_model and session.model:
-                from src.model_policy import require_model_allowed_for_owner
-                require_model_allowed_for_owner(owner, session.model)
-            compact_url = util_url or session.endpoint_url
-            compact_model = util_model or session.model
-            if not compact_url or not compact_model:
-                raise HTTPException(400, "No model configured for compaction")
-            compact_headers = util_headers if util_url else session.headers
-
-            from src.context_compactor import SELF_SUMMARY_SYSTEM_PROMPT, normalize_compaction_summary
-            compaction_count = sum(1 for m in session.history if isinstance(m, ChatMessage) and "[Conversation summary" in (m.content or ""))
-            sys_prompt = SELF_SUMMARY_SYSTEM_PROMPT.replace("{count}", str(len(older))).replace("{n}", str(compaction_count + 1))
-            summary = await llm_call_async(
-                compact_url, compact_model,
-                [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": convo_text},
-                ],
-                temperature=0.2, max_tokens=1024,
-                headers=compact_headers, timeout=30,
-                reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
-            )
-            summary = normalize_compaction_summary(summary)
-
-            # Replace session history: summary as system message + recent messages
-            # System message holds the full summary for AI context
-            system_summary = ChatMessage(
-                role="system",
-                content=f"[Conversation summary — {len(older)} earlier messages were compacted]\n\n{summary}",
-                metadata={"compacted": True, "hidden": True},
-            )
-            # Visible assistant message just shows stats
-            summary_msg = ChatMessage(
-                role="assistant",
-                content=f"**Conversation compacted** — {len(older)} messages summarized, {len(recent)} kept.",
-                metadata={"compacted": True, "messages_removed": len(older)},
-            )
-            new_history = [system_summary, summary_msg] + list(recent)
-            session.history = new_history
-            session.message_count = len(session.history)
-            logger.info(f"Compact: session {session_id} history now has {len(session.history)} messages (was {msg_count_before})")
-
-            # Update DB: delete old messages, insert summary
-            db = SessionLocal()
-            try:
-                db_msgs = db.query(DbChatMessage).filter(
-                    DbChatMessage.session_id == session_id
-                ).order_by(DbChatMessage.timestamp).all()
-
-                # Delete all but the last keep_count
-                for m in db_msgs[:-keep_count]:
-                    db.delete(m)
-
-                # Insert system summary (hidden, for AI context) and visible summary
-                import json as _json
-                import uuid
-                from datetime import datetime, timezone
-                now = datetime.now(timezone.utc)
-                db_sys_summary = DbChatMessage(
-                    id=str(uuid.uuid4()),
-                    session_id=session_id,
-                    role="system",
-                    content=system_summary.content,
-                    meta_data=_json.dumps(system_summary.metadata),
-                    timestamp=now,
-                )
-                db.add(db_sys_summary)
-                db_summary = DbChatMessage(
-                    id=str(uuid.uuid4()),
-                    session_id=session_id,
-                    role="assistant",
-                    content=summary_msg.content,
-                    meta_data=_json.dumps(summary_msg.metadata),
-                    timestamp=now,
-                )
-                db.add(db_summary)
-
-                # Update session record
-                db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
-                if db_session:
-                    db_session.message_count = len(session.history)
-                    db_session.updated_at = datetime.now(timezone.utc)
-                db.commit()
-            finally:
-                db.close()
-
-            session_manager.save_sessions()
-
-            used_after = estimate_tokens(session.get_context_messages())
-            pct_after = round((used_after / ctx_len) * 100, 1) if ctx_len else 0
-
-            return {
-                "status": "ok",
-                "message": f"Compacted: {msg_count_before} msgs → {len(session.history)} msgs ({pct_before}% → {pct_after}%)",
-                "before": pct_before,
-                "after": pct_after,
-            }
-
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Manual compact error {session_id}: {e}")
-            raise HTTPException(500, str(e))
 
     return router

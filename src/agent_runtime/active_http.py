@@ -163,4 +163,12 @@ def native_http_turn(lifecycle, manager, *, owner, session_id, identity, message
             yield chunk
         yield 'data: [DONE]\n\n'
 
-    return lifecycle.stream(turn)
+    async def tracked_turn(binding):
+        from src import agent_runs
+
+        with agent_runs.track_hv2_turn(session_id):
+            async with aclosing(turn(binding)) as stream:
+                async for chunk in stream:
+                    yield chunk
+
+    return lifecycle.stream(tracked_turn)

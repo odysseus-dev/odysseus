@@ -211,7 +211,11 @@ def _message_metadata(message) -> dict:
 
 def _reject_compact_during_active_run(session_id: str) -> None:
     from src import agent_runs
-    if agent_runs.is_active(session_id):
+    if (
+        agent_runs.is_active(session_id)
+        or session_id in agent_runs.foreground_http_streams
+        or agent_runs.is_hv2_turn_active(session_id)
+    ):
         raise HTTPException(409, "Session has an active run; try compacting after it finishes")
 
 
@@ -1271,14 +1275,30 @@ def setup_session_routes(
     @router.post("/session/{session_id}/compact")
     async def compact_session(request: Request, session_id: str):
         """Summarize older messages into one compacted history entry."""
+        from core.session_manager import HistoryConflictError
+        from src.context_compactor import SELF_SUMMARY_SYSTEM_PROMPT
+        from src.endpoint_resolver import resolve_endpoint
+        from src.llm_core import llm_call_async
+        from src.utility_effort import effort_for_call
+
         _verify_session_owner(request, session_id)
+
+        # Phase 1: check active runs and capture RAM history alongside its DB revision.
+        _reject_compact_during_active_run(session_id)
         try:
             session = session_manager.get_session(session_id)
+            history = list(session.history or [])
+            if hasattr(session_manager, "capture_history_revision"):
+                snapshot_revision = session_manager.capture_history_revision(
+                    session_id, history
+                )
+            else:
+                snapshot_revision = None
         except KeyError:
             raise HTTPException(404, f"Session {session_id} not found")
-        _reject_compact_during_active_run(session_id)
+        except HistoryConflictError:
+            raise HTTPException(409, "Session history changed during compaction; please retry")
 
-        history = list(session.history or [])
         if len(history) < 6:
             raise HTTPException(400, "Not enough messages to compact")
 
@@ -1289,11 +1309,6 @@ def setup_session_routes(
         recent = history[-recent_keep:]
         if not older:
             raise HTTPException(400, "Nothing old enough to compact")
-
-        from src.context_compactor import SELF_SUMMARY_SYSTEM_PROMPT
-        from src.endpoint_resolver import resolve_endpoint
-        from src.llm_core import llm_call_async
-        from src.utility_effort import effort_for_call
 
         owner = getattr(session, "owner", None) or effective_user(request)
         url, model, headers = resolve_endpoint(
@@ -1324,6 +1339,9 @@ def setup_session_routes(
             f"{_message_role(m).upper()}: {_message_text(m)[:2000]}"
             for m in older
         )
+        reasoning_effort = effort_for_call(url, model, owner, session)
+
+        # Phase 2: generate the compaction summary outside any DB transaction.
         try:
             summary = await llm_call_async(
                 url,
@@ -1333,7 +1351,7 @@ def setup_session_routes(
                 max_tokens=1024,
                 headers=headers,
                 timeout=60,
-                reasoning_effort=effort_for_call(url, model, owner, session),
+                reasoning_effort=reasoning_effort,
             )
         except Exception as e:
             logger.error("Manual compaction failed: %s", e)
@@ -1349,7 +1367,23 @@ def setup_session_routes(
             },
         )
         new_history = [summary_msg] + recent
-        if not session_manager.replace_messages(session_id, new_history):
+
+        # Phase 3: re-check active runs and atomically replace iff DB revision still matches.
+        _reject_compact_during_active_run(session_id)
+        try:
+            if snapshot_revision is not None:
+                replaced = session_manager.replace_messages(
+                    session_id,
+                    new_history,
+                    expected_revision=snapshot_revision,
+                )
+            else:
+                replaced = session_manager.replace_messages(session_id, new_history)
+        except KeyError:
+            raise HTTPException(404, f"Session {session_id} not found")
+        except HistoryConflictError:
+            raise HTTPException(409, "Session history changed during compaction; please retry")
+        if not replaced:
             raise HTTPException(500, "Failed to save compacted history")
 
         # Rough token estimate of the compacted history so clients can

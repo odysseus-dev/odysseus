@@ -15,8 +15,10 @@ Durability scope: in-memory, survives as long as the server process runs (tab
 close / navigation / refresh). It does NOT survive a server restart.
 """
 import asyncio
+from contextlib import contextmanager
 import json
 import logging
+import threading
 import uuid
 from typing import AsyncGenerator, Dict, Optional
 
@@ -52,6 +54,8 @@ class _Run:
 
 _RUNS: Dict[str, _Run] = {}
 foreground_http_streams: dict[str, dict] = {}
+_active_hv2_turns: Dict[str, int] = {}
+_active_hv2_turns_lock = threading.Lock()
 
 # How long a FINISHED run (and its full replay buffer) is retained after the
 # last subscriber disconnects, so a reconnect within the window can still
@@ -160,6 +164,30 @@ def _schedule_evict(session_id: str, expected_run: Optional[_Run] = None) -> Non
             _RUNS.pop(session_id, None)
 
     run.evict_task = asyncio.create_task(_evict(run))
+
+
+@contextmanager
+def track_hv2_turn(session_id: Optional[str]):
+    """Mark a session as having an active Harness V2 foreground turn."""
+    if not session_id:
+        yield
+        return
+    with _active_hv2_turns_lock:
+        _active_hv2_turns[session_id] = _active_hv2_turns.get(session_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _active_hv2_turns_lock:
+            remaining = _active_hv2_turns.get(session_id, 0) - 1
+            if remaining <= 0:
+                _active_hv2_turns.pop(session_id, None)
+            else:
+                _active_hv2_turns[session_id] = remaining
+
+
+def is_hv2_turn_active(session_id: str) -> bool:
+    with _active_hv2_turns_lock:
+        return bool(_active_hv2_turns.get(session_id, 0) > 0)
 
 
 def has_foreground_streams() -> bool:
