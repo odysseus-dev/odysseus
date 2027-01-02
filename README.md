@@ -84,6 +84,19 @@ For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the 
 </tr>
 </table>
 
+### Can my computer run Ajax?
+
+| Your computer | Pick this in Cookbook | What to expect |
+|---|---|---|
+| NVIDIA card, 24 GB (Linux or WSL2) | GPTQ 4-bit | More room for long chats |
+| NVIDIA card, 12 GB or more | GGUF 4-bit | Comfortable |
+| NVIDIA card, 8 GB | GGUF 4-bit | Tight, so keep chats short |
+| Mac with Apple Silicon, 32 GB or more | MLX 8-bit | Comfortable |
+| Mac with Apple Silicon, 16 GB | MLX 4-bit | Works with other apps closed |
+| Graphics card under 8 GB, or none | GGUF 4-bit | Works, but slow: a web search can take minutes |
+
+The download is 7 to 12 GB, depending on the version. Longer chats need more memory. All versions are in the [setup guide](website/setup.md#run-ajax).
+
 <details>
 <summary><strong>Everything else, if you want it</strong></summary>
 

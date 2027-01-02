@@ -11,12 +11,18 @@ _FETCHING_ZERO_FILES_RE = re.compile(r"Fetching\s+0\s+files", re.IGNORECASE)
 # Shared source embedded in local/remote inventory and status probes. A blank
 # retry marker beside its completed, nonempty content-addressed blob is stale;
 # a blank marker alone may be a download that has not received its first byte.
+# huggingface_hub 2 writes every attempt to a file of its own, named
+# <blob>.<8 hex digits>.incomplete, and never continues one from before. What an
+# interrupted attempt leaves beside the completed blob is stale at any size.
 HF_PARTIAL_BLOB_HELPER = """def is_partial_blob(path):
     if not path.endswith('.incomplete'):
         return False
     try:
         completed = path[:-len('.incomplete')]
-        return (os.path.getsize(path) != 0 or not os.path.isfile(completed)
+        attempt = re.search('[.][0-9a-f]{8}\\\\Z', completed)
+        if attempt:
+            completed = completed[:attempt.start()]
+        return ((not attempt and os.path.getsize(path) != 0) or not os.path.isfile(completed)
                 or os.path.getsize(completed) == 0)
     except OSError:
         return True
@@ -29,7 +35,7 @@ HF_PARTIAL_BLOB_HELPER = """def is_partial_blob(path):
 # HF_HOME=<local_dir>, so that task's cache lives under <local_dir>/hub, and
 # the probe process's own environment knows nothing about it.
 HF_CACHE_COMPLETE_PROBE = (
-    "import os,sys\n" + HF_PARTIAL_BLOB_HELPER +
+    "import os,re,sys\n" + HF_PARTIAL_BLOB_HELPER +
     "repo=sys.argv[1];"
     "root=os.path.expanduser(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2] else '';"
     "base=os.path.join(root,'hub') if root else (os.environ.get('HUGGINGFACE_HUB_CACHE') or os.path.join(os.environ.get('HF_HOME', os.path.expanduser('~/.cache/huggingface')), 'hub'));"
@@ -43,7 +49,7 @@ HF_CACHE_COMPLETE_PROBE = (
 )
 
 HF_CACHE_INCOMPLETE_PROBE = (
-    "import os,sys\n" + HF_PARTIAL_BLOB_HELPER +
+    "import os,re,sys\n" + HF_PARTIAL_BLOB_HELPER +
     "repo=sys.argv[1];"
     "root=os.path.expanduser(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2] else '';"
     "base=os.path.join(root,'hub') if root else (os.environ.get('HUGGINGFACE_HUB_CACHE') or os.path.join(os.environ.get('HF_HOME', os.path.expanduser('~/.cache/huggingface')), 'hub'));"
