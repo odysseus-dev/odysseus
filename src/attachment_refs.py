@@ -14,9 +14,11 @@ from typing import Any, Iterable
 
 # The header may carry parameters (``;charset=utf-8``) before ``;base64`` and
 # the scheme/marker casing may vary; an empty mediatype (``data:;base64,``)
-# is still a data URL whose payload must not be persisted.
+# is still a data URL whose payload must not be persisted. Disallowing ``:``,
+# ``,``, ``;``, quotes, and delimiters inside each header segment keeps
+# matching RFC 2397-bounded and linear-time.
 DATA_URL_RE = re.compile(
-    r"data:[^\s\"']*?;base64,[A-Za-z0-9+/=_-]+",
+    r"data:(?:[^;,\s\"'():<>[\]]+)?(?:;[^;,\s\"'():<>[\]]+)*;base64,[A-Za-z0-9+/=_-]+",
     re.IGNORECASE,
 )
 
@@ -83,20 +85,37 @@ def _single_line(value: Any) -> str:
     return " ".join(str(value).split())
 
 
+def _ref_field(value: Any) -> str:
+    """Keep a ref header field single-line and unable to split or forge header syntax."""
+    return _single_line(value).translate(str.maketrans({"[": "(", "]": ")", "|": "/"}))
+
+
 def _ref_line(ref: dict[str, Any]) -> str:
-    name = _single_line(ref.get("name") or ref.get("attachment_id") or "upload")
+    name = (
+        _ref_field(ref.get("name") or "")
+        or _ref_field(ref.get("attachment_id") or "")
+        or "upload"
+    )
     parts = [f"Attachment: {name}"]
-    if ref.get("attachment_id"):
-        parts.append(f"id={_single_line(ref['attachment_id'])}")
-    if ref.get("mime"):
-        parts.append(f"mime={_single_line(ref['mime'])}")
-    if ref.get("size"):
-        parts.append(f"size={ref['size']} bytes")
-    if ref.get("checksum_sha256"):
-        parts.append(f"sha256={_single_line(ref['checksum_sha256'])}")
+    attachment_id = _ref_field(ref.get("attachment_id") or "")
+    if attachment_id:
+        parts.append(f"id={attachment_id}")
+    mime = _ref_field(ref.get("mime") or "")
+    if mime:
+        parts.append(f"mime={mime}")
+    raw_size = ref.get("size")
+    if raw_size:
+        size = _ref_field(raw_size)
+        if size:
+            parts.append(f"size={size} bytes")
+    checksum = _ref_field(ref.get("checksum_sha256") or "")
+    if checksum:
+        parts.append(f"sha256={checksum}")
     line = "[" + " | ".join(parts) + "]"
     if ref.get("vision"):
-        line += f"\n[Attachment description: {str(ref['vision']).strip()}]"
+        vision = str(ref["vision"]).strip().replace("[", "(").replace("]", ")")
+        if vision:
+            line += f"\n[Attachment description: {vision}]"
     return line
 
 
