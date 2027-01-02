@@ -7,6 +7,7 @@ from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
 from services.memory.facts import alike, asks_about_themselves, content_words
 from src.chat_helpers import extract_urls
+from src.hidden_text import NOTE as HIDDEN_TEXT_NOTE
 from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
@@ -594,9 +595,10 @@ class ChatProcessor:
                     result = {"success": False, "error": ""}
                 if result.get('success'):
                     content = result.get('content', '')[:10000]
+                    note = HIDDEN_TEXT_NOTE.format(place='page') + '\n\n' if result.get('hidden_text') else ''
                     preface.append(untrusted_context_message(
                         f"web page: {url}",
-                        f"Content from {url}:\n\n{content}",
+                        f"Content from {url}:\n\n{note}{content}",
                         provenance_origin="external",
                     ))
                     # Automatic exact-URL reads are real network evidence even
