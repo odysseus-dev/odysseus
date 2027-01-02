@@ -779,7 +779,15 @@ def test_the_list_counts_over_all_accounts():
     ("Delete Deals 3. This is the last one.", ["9"], "Home", False), ("The last one is funny. Delete Deals 3", ["9"], "Home", False),
     ("Delete the last two and the invoice", ["4"], "Home", False), ("Delete the last two and the invoice", ["9"], "Home", True),
     ("Delete the last two and the others", ["9"], "Home", False), ("List my inbox and delete the last two", ["9"], "Home", False),
-    ("Delete the last one and archive the first one", ["6"], "Home", False),
+    # Each count belongs to its own action.
+    ("Delete the last one and archive the first one", ["6"], "Home", True),
+    ("Archive the first one and delete the last two", ["6"], "Home", True),
+    ("Archive the first one and delete the last two", ["5", "7"], "Work", False),
+    ("Move the first one to the archive and delete the last two", ["6"], "Home", True),
+    ("Mark the last two as read and move the first one to the trash", ["7"], "Work", True),
+    ("Mark the last two as read and move the first one to the trash", ["6"], "Home", False),
+    ("Delete the first one and remove the last one", ["6"], "Home", False),
+    ("Move the first one and delete the last two", ["6"], "Home", False),
 ])
 def test_a_count_means_the_emails_of_the_last_answer(said, uids, account, refused):
     found = TWO_INBOXES + "\n\n" + dated_rows(("Invoice", "4", HOME, "14:00")).split("\n\n", 1)[1]
@@ -873,6 +881,65 @@ def test_a_doubtful_list_is_not_counted(answer):
     history = [*found, {"role": "assistant", "content": answer}]
     for uid in "6789":
         assert ajax("delete_email", {"uid": uid}, history=history, said="Delete the last one")[1] is None
+
+
+LONG_MID_WORD = "Your order confirmation and delivery details for the standing desk you bought last week"
+LONG_AT_WORD = "a" * 40 + " " + "b" * 39 + " and the rest of this subject"
+
+
+@pytest.mark.parametrize("subject", [LONG_MID_WORD, LONG_AT_WORD])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_long_subject_keeps_its_place_in_the_list(subject, whole):
+    from src.email_targets import shown_email_list
+
+    assert len(subject) > 80 and (subject[79:81].isalnum() is (subject == LONG_MID_WORD))
+    found = exchange("search_emails", {}, rows(("Newsletter", "1", "INBOX", HOME), (subject, "2", "INBOX", HOME),
+                                               ("Receipt", "3", "INBOX", HOME)))
+    answer = f"1. **Newsletter**\n2. **{subject if whole else subject[:80]}**\n3. **Receipt**"
+    shown = shown_email_list(found, answer)
+    assert "2. UID 2" in shown and "3. UID 3" in shown and "Other emails" not in shown
+    assert subject[:80] in shown and subject not in shown
+    history = [*found, {"role": "assistant", "content": answer}]
+    assert ajax("bulk_email", {"action": "delete", "uids": ["1", "2", "3"]}, history=history)[1] is None
+    assert ajax("delete_email", {"uid": "3"}, history=history, said="Delete the last one")[1] is None
+    assert "UID 1 in" in ajax("delete_email", {"uid": "1"}, history=history, said="Delete the last one")[1]
+
+
+def test_long_subjects_with_the_same_start_are_told_apart():
+    found = exchange("search_emails", {}, rows(*((f"{LONG_AT_WORD} {n}", str(n), "INBOX", HOME) for n in (1, 2, 3))))
+    history = [*found, {"role": "assistant", "content": f"1. {LONG_AT_WORD} 2\n2. {LONG_AT_WORD} 1"}]
+    call = lambda uid, said: ajax("delete_email", {"uid": uid}, history=history, said=said)[1]  # noqa: E731
+    assert call("1", "Delete the last one") is None
+    assert "UID 2 in" in call("2", "Delete the last one")
+    assert "did not list UID 3" in call("3", "Delete those emails")
+
+
+@pytest.mark.parametrize("order,said,right,unclear,wrong", [
+    ("DDNR", "Delete the last one", "4", "", "123"),
+    ("DDNR", "Delete the first one", "", "12", "34"),
+    ("DDNR", "Delete the first two", "12", "", "34"),
+    ("DDNR", "Delete the first one and the last one", "4", "12", "3"),
+    # The two emails with one subject do not have to be next to each other.
+    ("DNRD", "Delete the last one", "", "12", "34"),
+    ("DNDR", "Delete the second", "3", "", "124"),
+    ("DNDR", "Delete the last two", "4", "12", "3"),
+])
+def test_only_the_counted_positions_have_to_be_clear(order, said, right, unclear, wrong):
+    found = exchange("search_emails", {}, rows(("Weekly Deals", "1", "INBOX", HOME), ("Weekly Deals", "2", "INBOX", HOME),
+                                               ("Newsletter", "3", "INBOX", HOME), ("Receipt", "4", "INBOX", HOME)))
+    names = {"D": "Weekly Deals", "N": "Newsletter", "R": "Receipt"}
+    answer = "\n".join(f"{number}. {names[letter]}" for number, letter in enumerate(order, 1))
+    history = [*found, {"role": "assistant", "content": answer}]
+    for uid in "1234":
+        error = ajax("delete_email", {"uid": uid}, history=history, said=said)[1]
+        if uid in right:
+            assert error is None, (uid, error)
+        elif uid in unclear:
+            assert "Ask the user" in error
+            assert ajax("delete_email", {"uid": uid}, history=history, said=said, reviewed=[error.selection])[1] is None
+        else:
+            assert uid in wrong and "is not one of them" in error and not getattr(error, "selection", None)
+            assert ("ask the user which" in error) is bool(unclear)
 
 
 def test_a_short_turn_or_one_without_mail_gets_no_list():
