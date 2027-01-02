@@ -15,9 +15,12 @@ _CONTEXT_ERROR_MARKERS = (
     "context window",
     "context size",
     "context_length_exceeded",
+    "context overflows",
     "maximum context",
+    "maximum model length",
     "max model len",
     "max_model_len",
+    "n_ctx",
     "too many tokens",
     "max_tokens is too large",
     "maximum number of tokens",
@@ -26,20 +29,27 @@ _CONTEXT_ERROR_MARKERS = (
 _CONTEXT_LIMIT_PATTERNS = (
     r"maximum context(?: length| window| size)?(?: is(?: only)?| of|:)?\s*([\d,]+)",
     r"maximum context(?: length| window| size)?\s*\(([\d,]+)\)",
+    r"maximum model length(?: is(?: only)?| of|:)?\s*([\d,]+)",
     r"context(?: length| window| size)(?: is(?: only)?| of|:|=)\s*([\d,]+)",
     r"available context size\s*\(([\d,]+)",
     r"max(?:imum)?[_ ]model[_ ]len(?: is| of|:|=)?\s*([\d,]+)",
     # llama.cpp: request (909 tokens) exceeds the available context size (512 tokens)
     r"context (?:length|window|size)\s*\(([\d,]+)(?: tokens)?\)",
+    # llama.cpp: n_keep (600) >= n_ctx (512)
+    r"\bn_ctx\s*\(([\d,]+)(?:\s*tokens)?\)",
+    r"\bn_ctx\s*[:=]\s*([\d,]+)",
 )
 
 _INPUT_TOKEN_PATTERNS = (
     r"input length\s*\(([\d,]+)\)",
+    r"decoder prompt\s*\(length\s*([\d,]+)\)",
+    r"the input\s*\(([\d,]+)\s*tokens?\)",
     r"request\s*\(([\d,]+) tokens\)",
     r"(?:request has|resulted in|contains?)\s*([\d,]+)\s*(?:input|prompt)?\s*tokens",
     r"([\d,]+)\s*(?:input|prompt)\s*tokens",
     r"([\d,]+)\s*in (?:the )?messages",
-    r"request\s*\(([\d,]+) tokens\)",
+    r"\bn_keep\s*\(([\d,]+)(?:\s*tokens)?\)",
+    r"keep the first\s*([\d,]+)\s*tokens",
 )
 
 # Local multimodal servers tokenize an image into visual patch tokens after the
