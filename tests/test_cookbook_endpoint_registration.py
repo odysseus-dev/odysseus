@@ -127,11 +127,152 @@ def _register_ollama(cmd: str) -> str:
     return endpoint_id
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "h" * 253])
+@pytest.mark.parametrize("host", ["0.0.0.0", "h" * 253, "[::1]", "[2001:db8::7]"])
 def test_registers_port_from_ollama_host(endpoint_db, host):
     endpoint_id = _register_ollama(f"OLLAMA_HOST={host}:11435 ollama serve")
 
     assert _endpoint(endpoint_db, endpoint_id).base_url == "http://localhost:11435/v1"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "port"),
+    [
+        ("OLLAMA_HOST='[::1]:11435' ollama serve", 11435),
+        ("OLLAMA_HOST='[::1]':11435 ollama serve", 11435),
+        ("OLLAMA_HOST=localhost:11436 ollama serve", 11436),
+        ("OLLAMA_HOST=[::1]:99999 ollama serve", 11434),
+        ("ollama serve", 11434),
+        ("EXTRA_ARGS='--port 9000' OLLAMA_HOST=[::1]:11435 ollama serve", 11435),
+        ("OLLAMA_HOST=[::1]:11437 ollama serve --port=9000", 11437),
+    ],
+)
+def test_agent_and_route_agree_on_ollama_port(endpoint_db, cmd, port):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest, _validate_serve_cmd
+    from src.tools.cookbook import _infer_serve_port
+
+    endpoint_id = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="library/model", cmd=_validate_serve_cmd(cmd)), "gpu-box",
+    )
+    assert _endpoint(endpoint_db, endpoint_id).base_url == f"http://gpu-box:{port}/v1"
+    assert _infer_serve_port(cmd) == port
+
+
+@pytest.mark.parametrize(
+    ("cmd", "occupied", "expected"),
+    [
+        ("OLLAMA_HOST=[::1]:11435 ollama serve", 1, 11435),
+        ("OLLAMA_HOST=localhost:11436 vllm serve model --port 9000", 11436, 9000),
+        ("node --unhandled-rejections strict -- fixture.js --port 9200", 8080, 9200),
+        ("npx -- node -- fixture.js --port 9100", 8080, 9100),
+        (
+            "MODEL_FILE=$(printf %s '/tmp/model.gguf') "
+            '&& { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } '
+            '|| { echo "No model"; exit 1; } && '
+            'llama-server --model "$MODEL_FILE" --port 8001 '
+            '|| python3 -m llama_cpp.server --model "$MODEL_FILE" --port 8000',
+            8000, 8001,
+        ),
+    ],
+)
+def test_registration_keeps_other_serve_session(endpoint_db, cmd, occupied, expected):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest, _validate_serve_cmd
+
+    previous = _launch_llm("library/previous", occupied, "serve-previous")
+    current = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="library/current", cmd=_validate_serve_cmd(cmd)), None, "serve-current",
+    )
+    assert current != previous
+    assert _endpoint(endpoint_db, previous).cookbook_serve_session_id == "serve-previous"
+    assert _endpoint(endpoint_db, current).base_url == f"http://localhost:{expected}/v1"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "bind", "port"),
+    [
+        ("", "[::1]:11435", 11435),
+        ("OLLAMA_HOST=localhost ", "[::]:11435", 11435),
+        ("NOTE='set OLLAMA_HOST=here' ", "[::]:11435", 11435),
+        ("", "http://[::]:11436", 11436),
+        ("", "[fe80::a%2]:11437", 11437),
+        ("", ":11438", 11438),
+        ("", "[::1]", 11434),
+        ("", "[::1]:65536", 11434),
+        ("OLLAMA_HOST=localhost:11435 ", "[2001:db8::7]", 11434),
+        ("", "http://[::1]", 80),
+        ("", "https://[::1]/v1", 443),
+    ],
+)
+def test_remote_windows_ollama_uses_forwarded_host(endpoint_db, prefix, bind, port):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest, _powershell_serve_statement, _validate_serve_cmd
+    from src.tools.cookbook import _infer_serve_port
+
+    cmd = f"{prefix}OLLAMA_HOST={bind} ollama serve"
+    normalized = _validate_serve_cmd(cmd, windows_paths=True)
+    assert _powershell_serve_statement(normalized).endswith(f"$env:OLLAMA_HOST = '{bind}'; & 'ollama' 'serve'")
+    occupied = 1 if port == 11434 else 11434
+    previous = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="library/previous", cmd=f"llama-server --port {occupied}"), "gpu-box", "serve-previous",
+    )
+    req = ServeRequest(repo_id="library/current", cmd=normalized, remote_host="gpu-box", platform="windows")
+    current = _auto_register_llm_endpoint(req, "gpu-box", "serve-current")
+    assert current != previous
+    assert _endpoint(endpoint_db, previous).cookbook_serve_session_id == "serve-previous"
+    assert _endpoint(endpoint_db, current).base_url == f"http://gpu-box:{port}/v1"
+    assert _infer_serve_port(cmd, powershell=True) == port
+
+
+@pytest.mark.parametrize(
+    ("cmd", "port"),
+    [
+        ("OLLAMA_HOST=http://[::]:11451 '/opt/Local Models/ollama' serve", 11451),
+        ("OLLAMA_HOST=localhost OLLAMA_HOST=[::]:11452 '/opt/Local Models/ollama' serve", 11452),
+        ("OLLAMA_HOST=http://llama-server:11453 ollama serve", 11453),
+        ("OLLAMA_HOST=[::1] '/opt/Local Models/ollama' serve", 11434),
+        ("OLLAMA_HOST=[::1]:65536 '/opt/Local Models/ollama' serve", 11434),
+        ("OLLAMA_HOST=http://[::1] '/opt/Local Models/ollama' serve", 80),
+        ("OLLAMA_HOST=https://[::1]:65536 '/opt/Local Models/ollama' serve", 443),
+    ],
+)
+def test_ollama_direct_bash_keeps_existing_session(endpoint_db, cmd, port):
+    from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+    from routes.cookbook_helpers import ServeRequest, _validate_serve_cmd
+    from src.tools.cookbook import _infer_serve_port
+
+    occupied = 1 if port == 11434 else 11434
+    previous = _auto_register_llm_endpoint(
+        ServeRequest(repo_id="library/previous", cmd=f"llama-server --port {occupied}"), "gpu-box", "serve-previous",
+    )
+    req = ServeRequest(repo_id="library/current", cmd=_validate_serve_cmd(cmd), remote_host="gpu-box")
+    current = _auto_register_llm_endpoint(req, "gpu-box", "serve-current")
+    assert current != previous
+    assert _endpoint(endpoint_db, previous).cookbook_serve_session_id == "serve-previous"
+    assert _endpoint(endpoint_db, current).base_url == f"http://gpu-box:{port}/v1"
+    assert _infer_serve_port(cmd) == port
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("[::1]:+00011435", 11435),
+        ("[::1]:0", 0),
+        ("http://[::1]:65535/v1", 65535),
+        ("https://[::1]:65536/v1", 443),
+        ("2001:db8::7", 11434),
+        ("[[::1]:11435", 11434),
+        ("[::1]:１２３", 11434),
+        ("[::1]:" + "0" * 5000 + "11435", 11435),
+        ("[::1]:" + "9" * 5000, 11434),
+    ],
+    ids=["zero-padded", "zero", "max", "too-large", "bare-ipv6", "nested-bracket",
+         "non-ascii", "long-padding", "long-port"],
+)
+def test_forwarded_ollama_port(value, expected):
+    from routes.cookbook_helpers import _forwarded_ollama_port
+
+    assert _forwarded_ollama_port(value) == expected
 
 
 def test_repeated_ollama_host_assignments_register_quickly(endpoint_db):

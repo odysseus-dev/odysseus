@@ -818,6 +818,72 @@ def _ollama_bind_from_cmd(cmd: str | None, *, default_host: str = "127.0.0.1") -
     return f"[{host}]" if bracketed_host else host, port
 
 
+def _forwarded_ollama_port(value: str) -> int:
+    """Match Ollama's envconfig.Host when the runner passes OLLAMA_HOST through."""
+    value = value.strip().strip("'\"").strip()
+    scheme, sep, address = value.partition("://")
+    if sep:
+        default = {"http": 80, "https": 443}.get(scheme, 11434)
+    else:
+        address = value
+        default = 443 if value == "ollama.com" else 11434
+
+    # Only a colon outside the brackets can introduce a port. Keep the
+    # default here so an IPv6 digit never reaches the generic port heuristic.
+    host, separator, port = address.partition("/")[0].rpartition(":")
+    if not separator:
+        return default
+    if len(host) > 2 and host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    elif ":" in host:
+        return default
+    if "[" in host or "]" in host:
+        return default
+
+    # Accept a leading plus and zero padding, but bound the integer conversion.
+    digits = port.removeprefix("+")
+    if not digits.isascii() or not digits.isdecimal():
+        return default
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 5:
+        return default
+    number = int(digits)
+    return number if number <= 65535 else default
+
+
+def _ollama_serve_port(
+    cmd: str, *, validated: bool = False, powershell: bool = False, local_windows: bool = False,
+) -> int | None:
+    """Match the native Ollama runner's requested port, ignoring flags in other values."""
+    if "OLLAMA_HOST=" not in (cmd.upper() if powershell else cmd):
+        return None
+    try:
+        if not validated:
+            # The agent still has the original quoting and line continuations.
+            cmd = _validate_serve_cmd(cmd, windows_paths=powershell or local_windows) or ""
+        args = []
+        host = ""
+        for name, word in _split_serve_assignments(_lex_serve_words(cmd)):
+            value = "".join(source for _, _, source in word)
+            if name is None:
+                args.append(value)
+                if len(args) == 2:
+                    break
+            elif (name.upper() if powershell else name) == "OLLAMA_HOST":
+                host = value
+        if len(args) != 2 or os.path.basename(args[0]) != "ollama" or args[1] != "serve":
+            return None
+        # Mirror the branch order in the Bash runner. A quoted executable
+        # path can bypass the dedicated Ollama block and run verbatim.
+        llama_setup = not local_windows and ("llama_cpp" in cmd or "llama-server" in cmd)
+        if not powershell and not llama_setup and re.search(r"\bollama\s+serve\b", cmd):
+            return int(_ollama_bind_from_cmd(cmd)[1])
+        # PowerShell and direct Bash calls forward the final assignment.
+        return _forwarded_ollama_port(host)
+    except (ValueError, HTTPException):
+        return None
+
+
 def _normalize_llama_cpp_python_cache_types(cmd: str | None) -> str | None:
     """Map llama.cpp KV cache type names to llama-cpp-python's integer enum."""
     if not cmd or "llama_cpp.server" not in cmd:
