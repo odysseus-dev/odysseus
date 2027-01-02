@@ -146,3 +146,15 @@ async def test_the_list_in_the_reply_is_easy_to_read(add):
     assert "Mar 9, 6:00 PM–7:00 PM" in reply and "Tuesday" not in reply
     assert "between 2027-03-09 and 2027-03-10" in listed["response"]
     assert "between 2027-03-20 and 2027-03-21" in empty["response"]
+
+
+async def test_a_search_in_a_range_names_the_next_match_after_it(add):
+    add("car service", MONDAY + timedelta(days=90))
+    add("gym", MONDAY + timedelta(hours=8), "FREQ=WEEKLY")
+
+    text, events = await listed(MONDAY, MONDAY + timedelta(days=7), query="car service")
+
+    assert events == []
+    assert "The next event that matches is after that range: 2026-09-13" in text
+    text, _ = await listed(MONDAY, MONDAY + timedelta(days=7), query="boat trip")
+    assert "next event" not in text
