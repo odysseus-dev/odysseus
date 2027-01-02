@@ -1,0 +1,187 @@
+{{- /*
+Helm leaves hook resources behind on `helm uninstall`. This post-delete hook
+runs after the release's normal resources (including cert-manager) have been
+deleted, then removes the startupapicheck hook resources, the chart's
+Certificate/ClusterIssuer hooks, and generated ACME/webhook Secrets. The TLS
+Secret is intentionally kept so a reinstall can reuse the existing certificate
+instead of issuing a new one (and hitting Let's Encrypt rate limits).
+Its own resources are deleted by Helm after the Job succeeds.
+*/ -}}
+{{- $cm := index .Values "cert-manager" -}}
+{{- $cleanupCert := and .Values.ingressRoute.enabled .Values.certificate.enabled -}}
+{{- $cleanupIssuer := .Values.letsencrypt.createClusterIssuer -}}
+{{- $needCleanup := and .Values.hooks.cleanup.enabled (or $cm.enabled $cleanupCert $cleanupIssuer) -}}
+{{- if $needCleanup -}}
+{{- $fullname := include "odysseus.fullname" . -}}
+{{- $hookName := printf "%s-hook-cleanup" $fullname | trunc 63 | trimSuffix "-" -}}
+{{- $image := printf "%s:%s" .Values.hooks.cleanup.image.repository .Values.hooks.cleanup.image.tag -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook-cleanup
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook-cleanup
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "serviceaccounts", "secrets"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook-cleanup
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $hookName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $hookName }}
+    namespace: {{ .Release.Namespace }}
+{{- if $cleanupIssuer }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $hookName }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook-cleanup
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["cert-manager.io"]
+    resources: ["clusterissuers"]
+    resourceNames: [{{ .Values.letsencrypt.name | quote }}]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $hookName }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook-cleanup
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $hookName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $hookName }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hook-cleanup
+  annotations:
+    helm.sh/hook: post-delete
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 120
+  template:
+    metadata:
+      labels:
+        {{- include "odysseus.labels" . | nindent 8 }}
+        app.kubernetes.io/component: hook-cleanup
+    spec:
+      serviceAccountName: {{ $hookName }}
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: cleanup-startupapicheck
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.hooks.cleanup.image.pullPolicy }}
+          command: ["/bin/kubectl"]
+          args:
+            - delete
+            - --ignore-not-found=true
+            - --wait=false
+            - --namespace
+            - {{ .Release.Namespace | quote }}
+            - --selector
+            - app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=startupapicheck
+            - job,pod,serviceaccount,role,rolebinding
+          {{- with .Values.hooks.cleanup.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        - name: cleanup-hook-resources
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.hooks.cleanup.image.pullPolicy }}
+          command: ["/bin/kubectl"]
+          args:
+            - delete
+            - --ignore-not-found=true
+            - --wait=false
+            - --namespace
+            - {{ .Release.Namespace | quote }}
+            {{- if $cleanupCert }}
+            # Keep the TLS Secret so the next install reuses the certificate.
+            - certificate/{{ printf "%s-tls" $fullname | trunc 63 | trimSuffix "-" }}
+            {{- end }}
+            {{- if $cleanupIssuer }}
+            - clusterissuer/{{ .Values.letsencrypt.name }}
+            - secret/{{ .Values.letsencrypt.privateKeySecretName | default (printf "%s-account-key" .Values.letsencrypt.name) }}
+            {{- end }}
+            {{- if $cm.enabled }}
+            - secret/{{ include "odysseus.certManagerFullname" . }}-webhook-ca
+            {{- end }}
+          {{- with .Values.hooks.cleanup.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

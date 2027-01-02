@@ -139,3 +139,6 @@ test-results/
 /test_memdedup.py
 /PLAN_*.md
 /HANDOFF_*.md
+
+# Helm chart dependency tarballs (rebuilt with helm dependency build)
+charts/odysseus/charts/*.tgz

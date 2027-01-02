@@ -67,6 +67,87 @@ only when you intentionally want LAN/reverse-proxy access.
 > Cookbook serves local models on CPU only. For GPU-accelerated model serving,
 > run natively instead — see [Apple Silicon](#apple-silicon) below.
 
+### Kubernetes (Helm)
+A Helm chart in [`charts/odysseus`](../charts/odysseus) deploys Odysseus and its
+bundled services (ChromaDB, SearXNG, ntfy) into a single namespace. It defaults
+to the GHCR image published by CI (`ghcr.io/odysseus-dev/odysseus:latest`) and
+declares cert-manager as a Helm dependency and vendors its CRDs in the parent
+chart's `crds/` directory, so a single install works on a fresh cluster. Build
+the dependency first when installing from a git checkout:
+
+```bash
+helm repo add jetstack https://charts.jetstack.io
+helm dependency build charts/odysseus
+helm install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD=<password>
+```
+
+For production, pin an immutable image tag (`odysseus.image.tag` / `odysseus.image.digest`)
+or build and push your own image and override the repository/tag:
+
+```bash
+docker build -t <registry>/odysseus:<tag> .
+docker push <registry>/odysseus:<tag>
+# ...then add to the install:
+#   --set odysseus.image.repository=<registry>/odysseus --set odysseus.image.tag=<tag>
+```
+
+If you omit `ODYSSEUS_ADMIN_PASSWORD`, first boot writes a one-time password to
+`/app/data/.initial_admin_password` (the app is published on `0.0.0.0`). Read it
+with `kubectl -n odysseus exec deploy/ody-odysseus -- cat /app/data/.initial_admin_password`.
+
+Reach the app with `kubectl -n odysseus port-forward svc/ody-odysseus 7000:7000`
+(then open `http://localhost:7000`). The chart replaces Kubernetes `Ingress`
+with Traefik `IngressRoute` and cert-manager `Certificate` resources. Enable
+HTTPS with a chart-managed Let's Encrypt issuer, for example:
+
+```bash
+helm upgrade --install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD=<password> \
+  --set ingressRoute.enabled=true \
+  --set 'ingressRoute.hosts[0]=odysseus.example.com' \
+  --set letsencrypt.createClusterIssuer=true \
+  --set letsencrypt.email=you@example.com
+```
+
+On a fresh cluster, Helm installs the vendored cert-manager CRDs from
+`charts/odysseus/crds/` first, then cert-manager's startup check waits for its
+webhook before the chart's `Certificate`/`ClusterIssuer` hooks are applied, so
+no separate cert-manager install is needed. The chart's HTTP-01 solver also
+sets `waitInsteadOfSelfCheck: 30s` by default so issuance works behind NAT
+loopback or split-horizon DNS, where cert-manager pods cannot reach the public
+hostname that Let's Encrypt resolves; this requires cert-manager >= v1.21 (the
+bundled dependency is v1.22.0), and
+`--set letsencrypt.waitInsteadOfSelfCheck=` restores the self-check. Helm does
+not upgrade or delete `crds/` resources on later `helm upgrade`/`helm
+uninstall`. The chart's post-delete cleanup hook removes hook-created
+`Certificate`/`ClusterIssuer` resources, cert-manager's `startupapicheck` hook
+resources, and generated ACME/webhook Secrets on `helm uninstall`, along with
+the chart's normal Deployments, Pods, Jobs, PVCs, and StorageClass. The TLS
+Secret is retained so reinstalls reuse the existing certificate instead of
+requesting a new one from Let's Encrypt. The
+chart also creates a StorageClass with `reclaimPolicy: Retain` for its PVCs by
+default, so the retained PVs and their data remain on disk after uninstall;
+delete those PVs manually when the data is no longer needed. For storage that
+survives uninstall/reinstall, enable the static NFS PV option
+(`nfs.enabled=true`, `nfs.server`, `nfs.path`); each component PVC binds to its
+own NFS PV and the data stays on the NFS export. See
+[`charts/odysseus/README.md#storageclass-and-reclaim-policy`](../charts/odysseus/README.md#storageclass-and-reclaim-policy).
+Apply updated CRD
+manifests manually if the chart's cert-manager version changes. Set
+`cert-manager.enabled=false` if the
+cluster already has cert-manager, and set `certificate.issuerRef.name` to use an
+existing issuer instead of letting the chart create a `ClusterIssuer`. `.env`
+variables map to chart values — non-secret ones under `odysseus.config`,
+secrets under `odysseus.secrets`. GPU passthrough is off by default; on a node
+with the NVIDIA device plugin and an `nvidia` RuntimeClass, set
+`odysseus.gpu.enabled=true` (see
+[`charts/odysseus/README.md#gpu-access`](../charts/odysseus/README.md#gpu-access)).
+See [`charts/odysseus/README.md`](../charts/odysseus/README.md) for routing/TLS
+options, persistence, and scaling notes.
+
 ### Native Linux / macOS
 ```bash
 git clone -b main https://github.com/odysseus-dev/odysseus.git
@@ -699,6 +780,7 @@ Odysseus serves plain HTTP on its app port. Docker Compose binds Odysseus and th
 4. Keep raw service and model ports internal-only.
 
 Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7011` for Docker Compose, or `http://127.0.0.1:7000` for a native Linux or Windows install, and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
+On Kubernetes (Helm), the chart keeps every Service `ClusterIP` (internal-only) by default; expose the app through Traefik `IngressRoute` (`ingressRoute.enabled=true`, with a cert-manager `Certificate` and optional Let's Encrypt `ClusterIssuer`) or `kubectl port-forward`, not the raw service/model ports. The same hardening applies — set `odysseus.config.SECURE_COOKIES=true` when terminating HTTPS at Traefik and keep `AUTH_ENABLED=true`, `LOCALHOST_BYPASS=false`.
 `ALLOWED_ORIGINS` lists exact permitted origins for cross-origin browser/API clients; ordinary same-origin reverse-proxy access usually does not need a special CORS entry.
 
 #### Faster over the network: HTTP/2
@@ -880,6 +962,10 @@ Common internal-only ports from the default docs/compose setup:
 ## Configuration
 Most setup is done inside the app with `/setup` or **Settings**. Use `.env`
 for deployment-level defaults and secrets you want present before first boot.
+On Kubernetes these same variables are set through the Helm chart instead of
+`.env` — non-secret ones under `odysseus.config`, secrets under
+`odysseus.secrets`. The chart auto-injects `SEARXNG_INSTANCE` and `CHROMADB_HOST`/`CHROMADB_PORT`
+from its in-cluster service names, so leave those unset there.
 Key settings:
 
 | Variable | Default | Description |

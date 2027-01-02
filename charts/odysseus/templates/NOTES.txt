@@ -1,0 +1,41 @@
+Odysseus deployed to namespace "{{ .Release.Namespace }}" as release "{{ .Release.Name }}".
+
+Components:
+  - odysseus  (app)        Service {{ include "odysseus.app.fullname" . }}:{{ .Values.odysseus.service.port }}
+{{- if .Values.chromadb.enabled }}
+  - chromadb               Service {{ include "odysseus.chromadb.fullname" . }}:{{ .Values.chromadb.service.port }}
+{{- end }}
+{{- if .Values.searxng.enabled }}
+  - searxng                Service {{ include "odysseus.searxng.fullname" . }}:{{ .Values.searxng.service.port }}
+{{- end }}
+{{- if .Values.ntfy.enabled }}
+  - ntfy                   Service {{ include "odysseus.ntfy.fullname" . }}:{{ .Values.ntfy.service.port }}
+{{- end }}
+
+Reach the app:
+{{- if .Values.ingressRoute.enabled }}
+{{- range .Values.ingressRoute.hosts }}
+  https://{{ . }}/
+{{- end }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "odysseus.app.fullname" . }} {{ .Values.odysseus.service.port }}:{{ .Values.odysseus.service.port }}
+  then open http://localhost:{{ .Values.odysseus.service.port }}
+{{- end }}
+{{- if and .Values.ingressRoute.enabled .Values.certificate.enabled }}
+
+TLS: Certificate "{{ printf "%s-tls" (include "odysseus.fullname" .) }}" stores its key pair in
+Secret "{{ include "odysseus.tlsSecretName" . }}" using issuer "{{ include "odysseus.issuerName" . }}".
+{{- if not .Values.letsencrypt.createClusterIssuer }}
+Make sure that issuer exists in the cluster (or enable letsencrypt.createClusterIssuer with an email).
+{{- end }}
+{{- end }}
+
+{{- if not .Values.odysseus.secrets.existingSecret }}
+{{- if not .Values.odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD }}
+
+WARNING: no ODYSSEUS_ADMIN_PASSWORD set. On first boot the container writes a
+one-time administrator password to /app/data/.initial_admin_password. Read it:
+  kubectl --namespace {{ .Release.Namespace }} exec deploy/{{ include "odysseus.app.fullname" . }} -- cat /app/data/.initial_admin_password
+Change it after logging in; the file is removed on login or password rotation.
+{{- end }}
+{{- end }}

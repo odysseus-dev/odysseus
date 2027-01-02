@@ -1,0 +1,318 @@
+# Helm chart lint (gate)
+#
+# Mirrors ci.yml for the chart: catches breakage in charts/odysseus before it
+# reaches a branch, without touching the repo. helm is preinstalled on the
+# GitHub-hosted ubuntu runner, so no third-party setup action is needed (and
+# nothing extra for the workflow-security audit to pin).
+
+name: Helm lint
+
+on:
+  pull_request:
+    paths:
+      - 'charts/**'
+      - '.github/workflows/helm-lint.yml'
+
+# Default-deny token; the one job only reads the code.
+permissions: {}
+
+concurrency:
+  group: helm-lint-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: helm lint + template
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: helm version
+        run: helm version
+
+      - name: Build chart dependencies
+        run: |
+          helm repo add jetstack https://charts.jetstack.io --force-update
+          helm dependency build charts/odysseus
+
+      - name: Lint chart
+        run: helm lint charts/odysseus
+
+      # Render the manifests to catch template errors the linter misses.
+      # Default values first, then the override paths the chart branches on.
+      - name: Render (default values)
+        run: helm template release charts/odysseus --namespace odysseus > /dev/null
+
+      # The chart-managed StorageClass must retain PVs by default and be used
+      # by chart-created PVCs.
+      - name: Verify chart-managed StorageClass
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test)
+          case "$rendered" in
+            *'kind: StorageClass'*) ;;
+            *) echo 'StorageClass was not rendered' >&2; exit 1 ;;
+          esac
+          case "$rendered" in
+            *'reclaimPolicy: Retain'*) ;;
+            *) echo 'StorageClass reclaimPolicy is not Retain' >&2; exit 1 ;;
+          esac
+          case "$rendered" in
+            *'provisioner: "rancher.io/local-path"'*) ;;
+            *) echo 'StorageClass provisioner was not rendered' >&2; exit 1 ;;
+          esac
+          pvc_classes=$(printf '%s\n' "$rendered" | \
+            grep -c 'storageClassName: release-odysseus-local-path' || true)
+          test "$pvc_classes" -eq 5
+
+          without_sc=$(helm template release charts/odysseus --namespace odysseus \
+            --set storageClass.create=false \
+            --set searxng.secretKey=test)
+          case "$without_sc" in
+            *'kind: StorageClass'*)
+              echo 'StorageClass rendered when storageClass.create=false' >&2
+              exit 1
+              ;;
+          esac
+          case "$without_sc" in
+            *'storageClassName:'*)
+              echo 'storageClassName rendered with storageClass.create=false' >&2
+              exit 1
+              ;;
+          esac
+
+      # The parent chart must ship the cert-manager CRDs in crds/ and the
+      # subchart must not render a duplicate copy (CRDs have to exist before
+      # Certificate/ClusterIssuer in the same install).
+      - name: Verify cert-manager CRDs are bundled once
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus --include-crds)
+          count=$(printf '%s\n' "$rendered" | grep -c '^kind: CustomResourceDefinition$')
+          test "$count" -eq 6
+
+      # The startupapicheck Job, ServiceAccount, and RBAC must also run on
+      # post-upgrade, otherwise the Job has no ServiceAccount/RBAC on upgrade
+      # and the weight-5 Certificate/ClusterIssuer hooks can race cainjector
+      # injecting the webhook CA bundle after an upgrade or reinstall.
+      - name: Verify startupapicheck runs on post-upgrade
+        run: |
+          job=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --show-only charts/cert-manager/templates/startupapicheck-job.yaml)
+          case "$job" in
+            *'helm.sh/hook: post-install,post-upgrade'*) ;;
+            *) echo 'startupapicheck is not a post-upgrade hook' >&2; exit 1 ;;
+          esac
+          case "$job" in
+            *'helm.sh/hook-weight: "1"'*) ;;
+            *) echo 'startupapicheck hook-weight is not 1' >&2; exit 1 ;;
+          esac
+          rbac=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --show-only charts/cert-manager/templates/startupapicheck-rbac.yaml)
+          sa=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --show-only charts/cert-manager/templates/startupapicheck-serviceaccount.yaml)
+          for manifest in "$rbac" "$sa"; do
+            case "$manifest" in
+              *'helm.sh/hook: post-install,post-upgrade'*) ;;
+              *) echo 'startupapicheck ServiceAccount/RBAC is not a post-upgrade hook' >&2; exit 1 ;;
+            esac
+            case "$manifest" in
+              *'helm.sh/hook-weight: "-5"'*) ;;
+              *) echo 'startupapicheck ServiceAccount/RBAC hook-weight is not -5' >&2; exit 1 ;;
+            esac
+          done
+
+      # Helm leaves hook resources behind on uninstall. The post-delete cleanup
+      # hook must remove the startupapicheck hook resources plus the chart's
+      # Certificate/ClusterIssuer and generated ACME/webhook Secrets, while
+      # retaining the TLS Secret and self-deleting.
+      - name: Verify post-delete cleanup hook
+        run: |
+          cleanup=$(helm template release charts/odysseus --namespace odysseus \
+            --set ingressRoute.enabled=true \
+            --set ingressRoute.hosts[0]=odysseus.example.com \
+            --set letsencrypt.createClusterIssuer=true \
+            --set letsencrypt.email=ops@example.com \
+            --set searxng.secretKey=test \
+            --show-only templates/hook-cleanup.yaml)
+          case "$cleanup" in
+            *'helm.sh/hook: post-delete'*) ;;
+            *) echo 'cleanup hook is not post-delete' >&2; exit 1 ;;
+          esac
+          case "$cleanup" in
+            *'helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded'*) ;;
+            *) echo 'cleanup hook does not delete itself after success' >&2; exit 1 ;;
+          esac
+          for expected in \
+            'app.kubernetes.io/instance=release,app.kubernetes.io/component=startupapicheck' \
+            'certificate/release-odysseus-tls' \
+            'clusterissuer/letsencrypt-prod' \
+            'secret/letsencrypt-prod-account-key' \
+            'secret/release-cert-manager-webhook-ca'; do
+            case "$cleanup" in
+              *"$expected"*) ;;
+              *) echo "cleanup hook is missing: $expected" >&2; exit 1 ;;
+            esac
+          done
+          case "$cleanup" in
+            *'secret/release-odysseus-tls'*)
+              echo 'cleanup hook must retain the TLS Secret' >&2
+              exit 1
+              ;;
+          esac
+          disabled=$(helm template release charts/odysseus --namespace odysseus \
+            --set hooks.cleanup.enabled=false \
+            --set searxng.secretKey=test)
+          case "$disabled" in
+            *'release-odysseus-hook-cleanup'*)
+              echo 'cleanup hook rendered when hooks.cleanup.enabled=false' >&2
+              exit 1
+              ;;
+          esac
+
+      # NFS mode must create one static PV per chart PVC, bind each PVC by
+      # volumeName, and skip the local-path StorageClass.
+      - name: Verify NFS PersistentVolumes
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --set nfs.enabled=true \
+            --set nfs.server=nfs.example.com \
+            --set nfs.path=/exports/odysseus)
+          pv_count=$(printf '%s\n' "$rendered" | grep -c '^kind: PersistentVolume$' || true)
+          test "$pv_count" -eq 5
+          pvc_volumes=$(printf '%s\n' "$rendered" | grep -c 'volumeName: "release-odysseus-' || true)
+          test "$pvc_volumes" -eq 5
+          case "$rendered" in
+            *'kind: StorageClass'*)
+              echo 'StorageClass rendered when nfs.enabled=true' >&2
+              exit 1
+              ;;
+          esac
+          for expected in \
+            'server: "nfs.example.com"' \
+            'path: "/exports/odysseus/odysseus/release-odysseus/data"' \
+            'path: "/exports/odysseus/odysseus/release-odysseus/logs"' \
+            'path: "/exports/odysseus/odysseus/release-odysseus/chromadb"' \
+            'path: "/exports/odysseus/odysseus/release-odysseus/searxng"' \
+            'path: "/exports/odysseus/odysseus/release-odysseus/ntfy"' \
+            'persistentVolumeReclaimPolicy: Retain' \
+            'volumeName: "release-odysseus-data-nfs"'; do
+            case "$rendered" in
+              *"$expected"*) ;;
+              *) echo "NFS render is missing: $expected" >&2; exit 1 ;;
+            esac
+          done
+          custom=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --set nfs.enabled=true \
+            --set nfs.server=nfs.example.com \
+            --set nfs.path=/exports/odysseus \
+            --set nfs.paths.data=/exports/custom/odysseus-data)
+          case "$custom" in
+            *'path: "/exports/custom/odysseus-data"'*) ;;
+            *) echo 'nfs.paths.data override was not rendered' >&2; exit 1 ;;
+          esac
+          # NFS settings must not enable NFS mode unless nfs.enabled is true.
+          settings_only=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --set nfs.server=nfs.example.com \
+            --set nfs.path=/exports/odysseus)
+          case "$settings_only" in
+            *'kind: StorageClass'*) ;;
+            *) echo 'StorageClass not rendered when nfs.enabled is not true' >&2; exit 1 ;;
+          esac
+          case "$settings_only" in
+            *'kind: PersistentVolume'*|*'volumeName: "release-odysseus-'*)
+              echo 'NFS resources rendered when nfs.enabled is not true' >&2
+              exit 1
+              ;;
+          esac
+
+      # The data PVC's subPath directories must exist and be owned by
+      # PUID/PGID before the app container starts (required on NFS).
+      - name: Verify data subPath init container
+        run: |
+          deployment=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --show-only templates/odysseus-deployment.yaml)
+          for expected in \
+            'initContainers:' \
+            'name: init-data' \
+            'uid="1000"' \
+            'gid="1000"' \
+            'mountPath: /mnt/data' \
+            'mkdir -p "$dir"' \
+            'chown "$uid:$gid" "$dir"'; do
+            case "$deployment" in
+              *"$expected"*) ;;
+              *) echo "init-data container is missing: $expected" >&2; exit 1 ;;
+            esac
+          done
+          custom=$(helm template release charts/odysseus --namespace odysseus \
+            --set searxng.secretKey=test \
+            --set odysseus.puid=1234 \
+            --set odysseus.pgid=2345 \
+            --show-only templates/odysseus-deployment.yaml)
+          case "$custom" in
+            *'uid="1234"'*'gid="2345"'*) ;;
+            *) echo 'init-data does not use configured puid/pgid' >&2; exit 1 ;;
+          esac
+
+      - name: Render (cert-manager dependency disabled)
+        run: |
+          helm template release charts/odysseus --namespace odysseus \
+            --set cert-manager.enabled=false > /dev/null
+
+      - name: Render (GPU enabled)
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus \
+            --set odysseus.gpu.enabled=true \
+            --set searxng.secretKey=test \
+            --set chromadb.enabled=false \
+            --set ntfy.enabled=false)
+          case "$rendered" in
+            *'runtimeClassName: "nvidia"'*) ;;
+            *) echo 'runtimeClassName was not rendered' >&2; exit 1 ;;
+          esac
+          gpu_matches=$(printf '%s\n' "$rendered" | grep -c 'nvidia.com/gpu: 1' || true)
+          test "$gpu_matches" -eq 2
+
+      - name: Render (IngressRoute + Certificate + Let's Encrypt)
+        run: |
+          rendered=$(helm template release charts/odysseus --namespace odysseus \
+            --set ingressRoute.enabled=true \
+            --set ingressRoute.hosts[0]=odysseus.example.com \
+            --set letsencrypt.createClusterIssuer=true \
+            --set letsencrypt.email=ops@example.com \
+            --set searxng.secretKey=test \
+            --set chromadb.enabled=false \
+            --set ntfy.enabled=false)
+          case "$rendered" in
+            *'waitInsteadOfSelfCheck: "30s"'*) ;;
+            *) echo 'waitInsteadOfSelfCheck was not rendered' >&2; exit 1 ;;
+          esac
+
+          # An explicit empty value restores cert-manager's own self-check.
+          without_wait=$(helm template release charts/odysseus --namespace odysseus \
+            --set ingressRoute.enabled=true \
+            --set ingressRoute.hosts[0]=odysseus.example.com \
+            --set letsencrypt.createClusterIssuer=true \
+            --set letsencrypt.email=ops@example.com \
+            --set letsencrypt.waitInsteadOfSelfCheck= \
+            --set searxng.secretKey=test \
+            --set chromadb.enabled=false \
+            --set ntfy.enabled=false)
+          case "$without_wait" in
+            *waitInsteadOfSelfCheck*)
+              echo 'waitInsteadOfSelfCheck was rendered despite empty value' >&2
+              exit 1
+              ;;
+          esac

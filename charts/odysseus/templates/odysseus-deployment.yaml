@@ -1,0 +1,171 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "odysseus.app.fullname" . }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+spec:
+  replicas: {{ .Values.odysseus.replicaCount }}
+  strategy:
+    {{- toYaml .Values.odysseus.strategy | nindent 4 }}
+  selector:
+    matchLabels:
+      {{- include "odysseus.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: odysseus
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/odysseus-configmap.yaml") . | sha256sum }}
+        {{- if not .Values.odysseus.secrets.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/odysseus-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.odysseus.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "odysseus.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: odysseus
+        {{- with .Values.odysseus.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "odysseus.serviceAccountName" . }}
+      {{- if .Values.odysseus.gpu.enabled }}
+      {{- with .Values.odysseus.gpu.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.odysseus.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The data PVC is mounted at several subPaths (/app/.ssh,
+      # /app/.cache/huggingface, /app/.local). Kubernetes creates those
+      # subdirectories root-owned on first use; on NFS the in-image ownership
+      # helper refuses to chown a mount rooted at "/". Prepare the directory
+      # roots here so the main container sees the configured PUID/PGID.
+      initContainers:
+        - name: init-data
+          image: {{ include "odysseus.image" .Values.odysseus.image | quote }}
+          imagePullPolicy: {{ .Values.odysseus.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              uid="{{ int .Values.odysseus.puid }}"
+              gid="{{ int .Values.odysseus.pgid }}"
+              for dir in /mnt/data /mnt/data/ssh /mnt/data/huggingface /mnt/data/local; do
+                mkdir -p "$dir"
+                owner="$(stat -c '%u:%g' "$dir")"
+                if [ "$owner" != "$uid:$gid" ]; then
+                  chown "$uid:$gid" "$dir"
+                fi
+              done
+          volumeMounts:
+            - name: data
+              mountPath: /mnt/data
+      containers:
+        - name: odysseus
+          image: {{ include "odysseus.image" .Values.odysseus.image | quote }}
+          imagePullPolicy: {{ .Values.odysseus.image.pullPolicy }}
+          {{- with .Values.odysseus.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 7000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "odysseus.app.fullname" . }}-config
+            - secretRef:
+                name: {{ include "odysseus.app.secretName" . }}
+          {{- with .Values.odysseus.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.odysseus.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.odysseus.livenessProbe.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.odysseus.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.odysseus.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.odysseus.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.odysseus.livenessProbe.failureThreshold }}
+          {{- end }}
+          {{- if .Values.odysseus.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.odysseus.readinessProbe.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.odysseus.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.odysseus.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.odysseus.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.odysseus.readinessProbe.failureThreshold }}
+          {{- end }}
+          {{- $resources := deepCopy (.Values.odysseus.resources | default dict) }}
+          {{- if .Values.odysseus.gpu.enabled }}
+          {{- $gpuResource := required "odysseus.gpu.resourceName is required when odysseus.gpu.enabled is true" .Values.odysseus.gpu.resourceName }}
+          {{- $gpuCount := int .Values.odysseus.gpu.count }}
+          {{- if lt $gpuCount 1 }}
+          {{- fail "odysseus.gpu.count must be a positive integer when odysseus.gpu.enabled is true" }}
+          {{- end }}
+          {{- $requests := deepCopy (index $resources "requests" | default dict) }}
+          {{- $limits := deepCopy (index $resources "limits" | default dict) }}
+          {{- $_ := set $requests $gpuResource $gpuCount }}
+          {{- $_ := set $limits $gpuResource $gpuCount }}
+          {{- $_ := set $resources "requests" $requests }}
+          {{- $_ := set $resources "limits" $limits }}
+          {{- end }}
+          {{- with $resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: data
+              mountPath: /app/.ssh
+              subPath: ssh
+            - name: data
+              mountPath: /app/.cache/huggingface
+              subPath: huggingface
+            - name: data
+              mountPath: /app/.local
+              subPath: local
+            - name: logs
+              mountPath: /app/logs
+      volumes:
+        - name: data
+          {{- if .Values.odysseus.persistence.data.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.odysseus.persistence.data.existingClaim | default (printf "%s-data" (include "odysseus.app.fullname" .)) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: logs
+          {{- if .Values.odysseus.persistence.logs.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.odysseus.persistence.logs.existingClaim | default (printf "%s-logs" (include "odysseus.app.fullname" .)) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.odysseus.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.odysseus.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.odysseus.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

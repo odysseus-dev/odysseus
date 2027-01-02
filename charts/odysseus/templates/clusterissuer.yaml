@@ -1,0 +1,31 @@
+{{- if .Values.letsencrypt.createClusterIssuer -}}
+{{- $le := .Values.letsencrypt -}}
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ $le.name }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+  annotations:
+    # See certificate.yaml: apply after cert-manager's startupapicheck hook
+    # so the webhook is serving before this custom resource is validated.
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+    {{- with $le.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  acme:
+    email: {{ required "letsencrypt.email is required when letsencrypt.createClusterIssuer is true" $le.email | quote }}
+    server: {{ $le.server | quote }}
+    privateKeySecretRef:
+      name: {{ $le.privateKeySecretName | default (printf "%s-account-key" $le.name) | quote }}
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: {{ $le.ingressClassName | quote }}
+        {{- with $le.waitInsteadOfSelfCheck }}
+        waitInsteadOfSelfCheck: {{ . | quote }}
+        {{- end }}
+{{- end }}

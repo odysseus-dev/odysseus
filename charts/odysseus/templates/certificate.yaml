@@ -1,0 +1,46 @@
+{{- if and .Values.ingressRoute.enabled .Values.certificate.enabled -}}
+{{- $cert := .Values.certificate -}}
+{{- $hosts := $cert.dnsNames | default .Values.ingressRoute.hosts -}}
+{{- if not $hosts -}}
+{{- fail "certificate.dnsNames or ingressRoute.hosts must contain at least one host when certificate.enabled is true" -}}
+{{- end -}}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ printf "%s-tls" (include "odysseus.fullname" .) | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: odysseus
+  annotations:
+    # The cert-manager webhook is created in this same release and needs time
+    # to become ready. Apply this after cert-manager's startupapicheck hook
+    # (weight 1) so validation succeeds on a fresh install.
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  secretName: {{ include "odysseus.tlsSecretName" . }}
+  {{- with $cert.commonName }}
+  commonName: {{ . | quote }}
+  {{- end }}
+  dnsNames:
+    {{- range $hosts }}
+    - {{ . | quote }}
+    {{- end }}
+  duration: {{ $cert.duration | quote }}
+  renewBefore: {{ $cert.renewBefore | quote }}
+  issuerRef:
+    name: {{ include "odysseus.issuerName" . | quote }}
+    kind: {{ $cert.issuerRef.kind }}
+    group: {{ $cert.issuerRef.group }}
+  {{- with $cert.privateKey }}
+  privateKey:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $cert.usages }}
+  usages:
+    {{- range . }}
+    - {{ . | quote }}
+    {{- end }}
+  {{- end }}
+{{- end }}

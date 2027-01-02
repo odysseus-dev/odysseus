@@ -1,0 +1,534 @@
+# Default values for the odysseus chart.
+# Everything deploys into a single namespace (helm install -n <ns>).
+
+# -- Override the chart name portion of resource names.
+nameOverride: ""
+# -- Override the full resource name prefix.
+fullnameOverride: ""
+
+# Image pull secrets applied to every pod.
+imagePullSecrets: []
+
+serviceAccount:
+  # Create a dedicated ServiceAccount for the workloads.
+  create: true
+  name: ""
+  annotations: {}
+
+# ---------------------------------------------------------------------------
+# cert-manager (subchart dependency)
+# ---------------------------------------------------------------------------
+# Set enabled=false when the cluster already has cert-manager installed. The
+# Certificate and ClusterIssuer templates still work against the existing
+# installation (the CRDs must already be present in that case).
+cert-manager:
+  enabled: true
+  startupapicheck:
+    # Waits for the cert-manager webhook to be serving. The chart's
+    # Certificate and ClusterIssuer are post-install,post-upgrade hooks with a
+    # higher weight so they are applied after this check when cert-manager is
+    # installed by this chart. Do not disable it in that case.
+    enabled: true
+    # Upstream defaults the startupapicheck Job, ServiceAccount, Role, and
+    # RoleBinding to post-install only. Include post-upgrade on all of them so
+    # the Job has its ServiceAccount/RBAC on upgrade and the
+    # ClusterIssuer/Certificate hooks do not run before cainjector has
+    # injected the webhook CA bundle (for example after a reinstall while the
+    # cainjector leader lease is still expiring).
+    jobAnnotations:
+      helm.sh/hook: post-install,post-upgrade
+      helm.sh/hook-weight: "1"
+      helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    serviceAccount:
+      annotations:
+        helm.sh/hook: post-install,post-upgrade
+        helm.sh/hook-weight: "-5"
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    rbac:
+      annotations:
+        helm.sh/hook: post-install,post-upgrade
+        helm.sh/hook-weight: "-5"
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  crds:
+    # The cert-manager v1.22.0 CRDs are bundled in charts/odysseus/crds/ so
+    # Helm installs them before rendering this release's Certificate and
+    # ClusterIssuer resources. Keep the subchart's templated CRDs disabled to
+    # avoid a duplicate install (and because templated CRDs cannot be applied
+    # in time for custom resources in the same release).
+    enabled: false
+
+# ---------------------------------------------------------------------------
+# Post-delete cleanup hook
+# ---------------------------------------------------------------------------
+# Helm does not delete hook resources on `helm uninstall`. This post-delete
+# hook runs after the release's normal resources (including cert-manager) are
+# gone, then deletes the chart's hook-created resources (cert-manager
+# startupapicheck Job/Pod/ServiceAccount/RBAC, Certificate, ClusterIssuer) and
+# generated TLS/ACME/webhook secrets so only Retain-policy PVs remain.
+hooks:
+  cleanup:
+    enabled: true
+    image:
+      repository: registry.k8s.io/kubectl
+      tag: v1.30.0
+      pullPolicy: IfNotPresent
+    resources: {}
+
+# ---------------------------------------------------------------------------
+# StorageClass for persistent volumes
+# ---------------------------------------------------------------------------
+storageClass:
+  # Create a dedicated StorageClass for the chart's PVCs. Its default Retain
+  # reclaim policy preserves dynamically provisioned PVs (and their data) when
+  # a PVC is deleted, including on helm uninstall. Set create=false to use the
+  # cluster default StorageClass or the per-component persistence.storageClass.
+  create: true
+  # Defaults to "<fullname>-local-path".
+  name: ""
+  # Defaults to the k3s/RKE local-path provisioner. Set a different provisioner
+  # or disable creation and choose a StorageClass per component.
+  provisioner: rancher.io/local-path
+  reclaimPolicy: Retain
+  volumeBindingMode: WaitForFirstConsumer
+  # Optional StorageClass parameters and mount options.
+  parameters: {}
+  mountOptions: []
+
+# ---------------------------------------------------------------------------
+# Static NFS PersistentVolumes (optional)
+# ---------------------------------------------------------------------------
+# When enabled, the chart creates one static NFS PV per component PVC instead
+# of using the StorageClass/dynamic provisioning, and binds each PVC directly
+# to its PV by volumeName. Data lives on the NFS export, so it survives helm
+# uninstall/reinstall; the chart-managed StorageClass is skipped.
+nfs:
+  # NFS mode is only used when enabled is explicitly true.
+  enabled: false
+  # hostname or IP of the NFS server.
+  server: ""
+  # Base export path. By default each component gets its own path:
+  #   <path>/<namespace>/<fullname>/<component>
+  # Override individual components under paths if the directories already
+  # exist on the NFS server.
+  path: ""
+  # Optional per-component absolute paths (data, logs, chromadb, searxng,
+  # ntfy). Example:
+  #   paths:
+  #     data: /exports/odysseus/data
+  paths: {}
+  reclaimPolicy: Retain
+  # Must include each component's persistence.<component>.accessMode (default
+  # ReadWriteOnce). ReadWriteMany allows shared access when a component is
+  # configured for it.
+  accessModes:
+    - ReadWriteMany
+    - ReadWriteOnce
+  mountOptions: []
+
+# ---------------------------------------------------------------------------
+# odysseus — the main application (app.py / uvicorn on :7000)
+# ---------------------------------------------------------------------------
+odysseus:
+  image:
+    # Published by .github/workflows/docker-publish.yml:
+    #   ghcr.io/odysseus-dev/odysseus
+    #   main -> :latest, :X.Y.Z, :X.Y.Z-<sha> (immutable)
+    #   dev  -> :dev, :X.Y.Z-dev.<sha> (immutable)
+    # For production, pin a release tag or immutable tag, or set digest to a
+    # sha256:... value.
+    repository: ghcr.io/odysseus-dev/odysseus
+    tag: "latest"
+    digest: ""
+    pullPolicy: IfNotPresent
+
+  replicaCount: 1
+
+  # SQLite + local PVCs mean only one writer is safe. Keep at 1 unless you move
+  # DATABASE_URL to an external DB and the data dirs to RWX storage.
+  strategy:
+    type: Recreate
+
+  service:
+    type: ClusterIP
+    port: 7000
+    annotations: {}
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 4Gi
+
+  # Expose a host GPU to the Odysseus pod for local model serving. This adds
+  # the resource to both requests and limits and sets the pod's RuntimeClass.
+  # Defaults target NVIDIA: requires a node advertising nvidia.com/gpu (for
+  # example the NVIDIA device plugin or GPU Operator) and an "nvidia"
+  # RuntimeClass. Override resourceName/runtimeClassName for another GPU
+  # device plugin/runtime class. RuntimeClassName may be left empty when the
+  # cluster's default runtime already supports GPU injection.
+  gpu:
+    enabled: false
+    count: 1
+    resourceName: nvidia.com/gpu
+    runtimeClassName: nvidia
+
+  # The container entrypoint starts as root, aligns the writable volume roots,
+  # then drops privileges to PUID/PGID via gosu before starting uvicorn. Do not
+  # set a non-root runAsUser here unless you also rebuild the image without
+  # gosu. Existing volumes must be readable/writable by PUID/PGID; see
+  # docs/container-startup.md in the Odysseus repo.
+  podSecurityContext: {}
+  securityContext: {}
+
+  # PUID/PGID the entrypoint drops to before running uvicorn. Must own the PVC
+  # contents. 1000 matches the first user on most Linux hosts.
+  puid: 1000
+  pgid: 1000
+
+  livenessProbe:
+    enabled: true
+    path: /api/health
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readinessProbe:
+    enabled: true
+    path: /api/health
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+
+  persistence:
+    # One data PVC backs:
+    #   /app/data                 (database when sqlite, app state)
+    #   /app/.ssh                 (subPath ssh, Cookbook SSH keys)
+    #   /app/.cache/huggingface   (subPath huggingface, model cache)
+    #   /app/.local               (subPath local, pip --user installs/tools)
+    # The init-data initContainer creates these subdirectories and sets their
+    # ownership to puid/pgid (needed for NFS, where kubelet creates them root-owned).
+    data:
+      enabled: true
+      size: 10Gi
+      accessMode: ReadWriteOnce
+      storageClass: ""
+      # Bind to an existing PVC instead of creating one.
+      existingClaim: ""
+    # /app/logs
+    logs:
+      enabled: true
+      size: 1Gi
+      accessMode: ReadWriteOnce
+      storageClass: ""
+      existingClaim: ""
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+
+  # Non-secret application config (mirrors docker-compose `environment:`).
+  # Service-discovery vars (SEARXNG_INSTANCE, CHROMADB_HOST/PORT) are injected
+  # automatically from the in-cluster service names — do not set them here.
+  config:
+    ODYSSEUS_BROWSER_MCP_CACHE: "/app/.local/playwright-mcp-cache"
+    LLM_HOST: "localhost"
+    LLM_HOSTS: ""
+    OLLAMA_BASE_URL: ""
+    RESEARCH_LLM_ENDPOINT: ""
+    COMPANION_BASE_URL: ""
+    DATABASE_URL: "sqlite:///./data/app.db"
+    AUTH_ENABLED: "true"
+    LOCALHOST_BYPASS: "false"
+    APP_BIND: "0.0.0.0"
+    ODYSSEUS_ADMIN_USER: "admin"
+    ALLOWED_ORIGINS: "http://localhost,http://127.0.0.1"
+    SECURE_COOKIES: ""
+    TRUSTED_PROXIES: ""
+    EMBEDDING_URL: ""
+    EMBEDDING_MODEL: ""
+    FASTEMBED_MODEL: "sentence-transformers/all-MiniLM-L6-v2"
+    FASTEMBED_CACHE_PATH: ""
+    CLEANUP_INTERVAL_HOURS: "24"
+    ODYSSEUS_INPROCESS_POLLERS: "1"
+    ODYSSEUS_INPROCESS_TASKS: "1"
+    BACKGROUND_TASK_FOREGROUND_GATE: "true"
+    BACKGROUND_TASK_QUIET_MS: "1500"
+    BACKGROUND_TASK_MAX_WAIT_SECONDS: "0"
+    BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS: "45"
+    ODYSSEUS_QWEN_NATIVE_COMPACT_BUILTINS: "1"
+    ODYSSEUS_QWEN_SUPPRESS_LOCAL_CONTEXT: "0"
+    ODYSSEUS_CAPTURE_MODEL_REQUESTS: "0"
+    ODYSSEUS_MCP_EMAIL_OWNER: ""
+    ODYSSEUS_SCRIPT_HOST: "localhost"
+    ODYSSEUS_LOCAL_MCP_READ_TOOLS: ""
+    ODYSSEUS_LOCAL_MCP_WRITE_TOOLS: ""
+    ODYSSEUS_CHAT_UPLOAD_MAX_BYTES: "104857600"
+    ODYSSEUS_GALLERY_UPLOAD_MAX_BYTES: "104857600"
+    ODYSSEUS_GALLERY_TRANSFORM_UPLOAD_MAX_BYTES: "26214400"
+    ODYSSEUS_MEMORY_IMPORT_MAX_BYTES: "10485760"
+    ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES: "26214400"
+    ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES: "26214400"
+    ODYSSEUS_EDITOR_DRAFT_MAX_BYTES: "268435456"
+    ODYSSEUS_ICS_MAX_BYTES: "10485760"
+    ODYSSEUS_TTS_CACHE_MAX_BYTES: "524288000"
+    ODYSSEUS_WORKSPACE_HOST_ROOT: ""
+    ODYSSEUS_WORKSPACE_CONTAINER_ROOT: "/workspace"
+    ODYSSEUS_WORKSPACE_DEFAULT: ""
+    ODYSSEUS_FIRST_TOKEN_TIMEOUT: ""
+    GOOGLE_PSE_CX: ""
+    GOOGLE_OAUTH_CLIENT_ID: ""
+    GOOGLE_OAUTH_REDIRECT_URI: ""
+    OAUTH_REDIRECT_BASE_URL: ""
+    # ODYSSEUS_COMPOSE_SPLIT_STORAGE is intentionally not set: the chart
+    # persists Cookbook dirs as subPaths of the data PVC, so the container's
+    # legacy-storage migration must stay off.
+    # ODYSSEUS_SPEC_ROUTER_URL is intentionally unset (empty hides the address
+    # Cookbook saves). Add it via extraEnv when you need to pre-seed it.
+
+  # Secret values (mirrors the sensitive parts of `environment:`). Empty values
+  # are omitted from the rendered Secret. Prefer --set or a values override file
+  # kept out of git; or set existingSecret to supply your own.
+  secrets:
+    existingSecret: ""
+    OPENAI_API_KEY: ""
+    HF_TOKEN: ""
+    HUGGING_FACE_HUB_TOKEN: ""
+    ODYSSEUS_ADMIN_PASSWORD: ""
+    EMBEDDING_API_KEY: ""
+    DATA_BRAVE_API_KEY: ""
+    GOOGLE_API_KEY: ""
+    GOOGLE_OAUTH_CLIENT_SECRET: ""
+    TAVILY_API_KEY: ""
+    SERPER_API_KEY: ""
+    YDC_API_KEY: ""
+
+  # Extra raw env vars (list of {name, value} / valueFrom maps).
+  extraEnv: []
+
+# ---------------------------------------------------------------------------
+# chromadb — vector store (image pin mirrors docker-compose.yml)
+# ---------------------------------------------------------------------------
+chromadb:
+  enabled: true
+  image:
+    repository: docker.io/chromadb/chroma
+    tag: "1.5.9"
+    digest: "sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6"
+    pullPolicy: IfNotPresent
+  service:
+    port: 8000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  persistence:
+    # Current ChromaDB images persist to /data (see docs/chromadb-volume-migration.md
+    # upstream); /chroma/chroma was only used by pre-1.0 images.
+    enabled: true
+    size: 5Gi
+    accessMode: ReadWriteOnce
+    storageClass: ""
+    existingClaim: ""
+  env:
+    ANONYMIZED_TELEMETRY: "FALSE"
+  extraEnv: []
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 20
+    periodSeconds: 15
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext: {}
+  securityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# searxng — metasearch backend (image pin mirrors docker-compose.yml)
+# ---------------------------------------------------------------------------
+searxng:
+  enabled: true
+  image:
+    # Pinned, not :latest — odysseus waits on searxng's health check and some
+    # upstream tags crash on boot. Bump deliberately after verifying a clean tag.
+    repository: docker.io/searxng/searxng
+    tag: "2026.10.24-ef0ec03da"
+    digest: "sha256:7c7cbe509429e82755104b2a95f52085a98633c95d53f44e4e905fa3a59f08c8"
+    pullPolicy: IfNotPresent
+  service:
+    port: 8080
+  # Secret key for SearXNG. Leave empty to auto-generate one on first boot;
+  # it persists in the /etc/searxng PVC.
+  secretKey: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  persistence:
+    # /etc/searxng — settings.yml and SearXNG runtime state.
+    enabled: true
+    size: 1Gi
+    accessMode: ReadWriteOnce
+    storageClass: ""
+    existingClaim: ""
+  # The SearXNG image runs as the non-root searxng user (977:977). fsGroup
+  # lets the kubelet make the PVC writable for that UID/GID.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 977
+    runAsGroup: 977
+    fsGroup: 977
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  extraEnv: []
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 15
+    periodSeconds: 15
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# ntfy — push notifications (image pin mirrors docker-compose.yml)
+# ---------------------------------------------------------------------------
+ntfy:
+  enabled: true
+  image:
+    repository: docker.io/binwiederhier/ntfy
+    tag: "v2.32.0"
+    digest: "sha256:59250e1d8be2ee2186c4560322f625faef22ace380331f05b63f8842dbd62602"
+    pullPolicy: IfNotPresent
+  service:
+    port: 80
+  # Public base URL clients use to subscribe. Service-internal by default.
+  baseUrl: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  persistence:
+    enabled: true
+    size: 1Gi
+    accessMode: ReadWriteOnce
+    storageClass: ""
+    existingClaim: ""
+  extraEnv: []
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 15
+    periodSeconds: 15
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext: {}
+  securityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Traefik IngressRoute (replaces Kubernetes Ingress)
+# ---------------------------------------------------------------------------
+ingressRoute:
+  enabled: false
+  annotations: {}
+  labels: {}
+  entryPoints:
+    - websecure
+  # One or more hostnames. Each host is added to the route match.
+  hosts:
+    - odysseus.example.com
+  # Path prefix matched on every host. Set to "" to route the whole host.
+  pathPrefix: "/"
+  # Middlewares in this namespace to attach to the HTTPS route.
+  middlewares: []
+  tls:
+    # Secret consumed by Traefik for TLS. Defaults to "<fullname>-tls"; keep it
+    # in sync with the cert-manager Certificate below.
+    secretName: ""
+  # Optional HTTP -> HTTPS redirect route using the Traefik redirectScheme
+  # middleware.
+  redirect:
+    enabled: true
+    entryPoint: web
+    permanent: true
+
+# ---------------------------------------------------------------------------
+# cert-manager Certificate
+# ---------------------------------------------------------------------------
+certificate:
+  # Only rendered when ingressRoute.enabled is true.
+  enabled: true
+  # Defaults to ingressRoute.hosts when empty.
+  dnsNames: []
+  commonName: ""
+  duration: 2160h
+  renewBefore: 360h
+  issuerRef:
+    # Defaults to letsencrypt.name.
+    name: ""
+    kind: ClusterIssuer
+    group: cert-manager.io
+  privateKey:
+    algorithm: RSA
+    encoding: PKCS1
+    size: 2048
+  usages:
+    - server auth
+    - client auth
+
+# ---------------------------------------------------------------------------
+# Let's Encrypt ACME ClusterIssuer (optional)
+# ---------------------------------------------------------------------------
+letsencrypt:
+  # Create a cluster-scoped ClusterIssuer. Leave false when your platform team
+  # manages the issuer; the Certificate will reference it by name either way.
+  createClusterIssuer: false
+  # Used for both the ClusterIssuer name and the Certificate issuerRef default.
+  name: letsencrypt-prod
+  # Required when createClusterIssuer is true.
+  email: ""
+  # Production default; use the staging endpoint while testing:
+  # https://acme-staging-v02.api.letsencrypt.org/directory
+  server: https://acme-v02.api.letsencrypt.org/directory
+  # HTTP-01 challenges are solved through temporary Kubernetes Ingress
+  # resources served by Traefik.
+  ingressClassName: traefik
+  # Skip cert-manager's HTTP-01 self-check and wait this long after presenting
+  # the challenge before asking the ACME server to validate it. This makes
+  # issuance work behind NAT loopback or split-horizon DNS, where cert-manager
+  # pods cannot reach the public hostname that Let's Encrypt resolves. Requires
+  # cert-manager >= v1.21 (the bundled dependency is v1.22.0). Set to "" to
+  # restore cert-manager's self-check.
+  waitInsteadOfSelfCheck: "30s"
+  # Defaults to "<name>-account-key".
+  privateKeySecretName: ""
+  annotations: {}

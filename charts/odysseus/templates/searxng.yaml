@@ -1,0 +1,236 @@
+{{- if .Values.searxng.enabled -}}
+{{- $name := include "odysseus.searxng.fullname" . -}}
+{{- $searxng := .Values.searxng -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-settings
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+data:
+  # Rendered at boot by files/searxng-bootstrap.py. "__SEARXNG_SECRET__" is
+  # replaced with SEARXNG_SECRET (or an auto-generated value) and persisted to
+  # /etc/searxng/settings.yml. Mirrors config/searxng/settings.yml.
+  settings.yml.template: |
+    use_default_settings: true
+
+    server:
+      secret_key: "__SEARXNG_SECRET__"
+
+    search:
+      formats:
+        - html
+        - json
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-bootstrap
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+data:
+  # Copies of docker/searxng/bootstrap.py and scripts/migrate_searxng_settings.py
+  # from the Odysseus repo. Keep them in sync when updating the SearXNG image.
+  bootstrap.py: |
+{{ .Files.Get "files/searxng-bootstrap.py" | indent 4 }}
+  migrate_searxng_settings.py: |
+{{ .Files.Get "files/migrate-searxng-settings.py" | indent 4 }}
+---
+{{- if $searxng.secretKey }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+type: Opaque
+stringData:
+  SEARXNG_SECRET: {{ $searxng.secretKey | quote }}
+---
+{{- end }}
+{{- if and $searxng.persistence.enabled (not $searxng.persistence.existingClaim) }}
+{{- $storageClass := $searxng.persistence.storageClass | default (include "odysseus.storageClassName" .) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+spec:
+  accessModes:
+    - {{ $searxng.persistence.accessMode }}
+  resources:
+    requests:
+      storage: {{ $searxng.persistence.size }}
+  {{- if .Values.nfs.enabled }}
+  storageClassName: ""
+  volumeName: {{ include "odysseus.nfsPVName" (dict "root" . "component" "searxng") | quote }}
+  {{- else }}
+  {{- with $storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "odysseus.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: searxng
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ printf "%s\n%s\n%s\n%s" (.Files.Get "files/searxng-bootstrap.py") (.Files.Get "files/migrate-searxng-settings.py") $searxng.secretKey $searxng.image.tag | sha256sum }}
+        {{- with $searxng.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "odysseus.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: searxng
+        {{- with $searxng.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "odysseus.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $searxng.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: searxng
+          image: {{ include "odysseus.image" $searxng.image | quote }}
+          imagePullPolicy: {{ $searxng.image.pullPolicy }}
+          {{- with $searxng.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Mirrors docker-compose.yml: run the non-root initializer, which
+          # renders settings.yml, applies the settings migration, then execs
+          # the upstream SearXNG entrypoint.
+          command:
+            - /usr/local/searxng/.venv/bin/python
+            - -I
+            - /tmp/searxng-bootstrap.py
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: SEARXNG_BASE_URL
+              value: {{ printf "http://%s:%d/" $name (int $searxng.service.port) | quote }}
+            - name: FORCE_OWNERSHIP
+              value: "false"
+            {{- if $searxng.secretKey }}
+            - name: SEARXNG_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}
+                  key: SEARXNG_SECRET
+            {{- end }}
+            {{- with $searxng.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if $searxng.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: {{ $searxng.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ $searxng.livenessProbe.periodSeconds }}
+          {{- end }}
+          {{- if $searxng.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: {{ $searxng.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ $searxng.readinessProbe.periodSeconds }}
+          {{- end }}
+          {{- with $searxng.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/searxng
+            - name: settings-template
+              mountPath: /tmp/searxng-settings.yml.template
+              subPath: settings.yml.template
+              readOnly: true
+            - name: bootstrap
+              mountPath: /tmp/searxng-bootstrap.py
+              subPath: bootstrap.py
+              readOnly: true
+            - name: bootstrap
+              mountPath: /tmp/migrate-searxng-settings.py
+              subPath: migrate_searxng_settings.py
+              readOnly: true
+            - name: cache
+              mountPath: /var/cache/searxng
+      volumes:
+        - name: config
+          {{- if $searxng.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $searxng.persistence.existingClaim | default $name }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: settings-template
+          configMap:
+            name: {{ $name }}-settings
+        - name: bootstrap
+          configMap:
+            name: {{ $name }}-bootstrap
+            defaultMode: 0444
+        - name: cache
+          emptyDir:
+            medium: Memory
+      {{- with $searxng.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $searxng.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $searxng.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "odysseus.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: searxng
+  ports:
+    - name: http
+      port: {{ $searxng.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

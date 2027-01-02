@@ -41,6 +41,55 @@ docker compose up -d --build
 
 Open `http://localhost:7011` when the containers are healthy and create your account.
 
+### Kubernetes (Helm)
+
+A Helm chart lives in [`charts/odysseus`](charts/odysseus). It deploys Odysseus with
+ChromaDB, SearXNG, and ntfy into a single namespace, bundles cert-manager as a
+Helm dependency (with its CRDs in the parent chart's `crds/` directory), and uses
+Traefik `IngressRoute` + cert-manager `Certificate` resources for HTTPS (with
+optional Let's Encrypt `ClusterIssuer`).
+
+```bash
+helm repo add jetstack https://charts.jetstack.io
+helm dependency build charts/odysseus
+helm upgrade --install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set odysseus.secrets.ODYSSEUS_ADMIN_PASSWORD=<password> \
+  --set ingressRoute.enabled=true \
+  --set 'ingressRoute.hosts[0]=odysseus.example.com' \
+  --set letsencrypt.createClusterIssuer=true \
+  --set letsencrypt.email=you@example.com
+```
+
+The chart's `crds/` directory makes the single command above work on a fresh
+cluster: Helm installs the cert-manager CRDs first, and cert-manager's
+`startupapicheck` hook waits for its webhook before the chart's
+`Certificate`/`ClusterIssuer` hooks are applied. The HTTP-01 solver sets
+`waitInsteadOfSelfCheck: 30s` by default so issuance also works behind NAT
+loopback or split-horizon DNS (requires cert-manager >= v1.21; set
+`letsencrypt.waitInsteadOfSelfCheck=""` to restore the self-check). Helm does
+not upgrade or delete `crds/` resources. The chart's post-delete cleanup hook
+removes hook-created `Certificate`/`ClusterIssuer` resources, cert-manager's
+`startupapicheck` hook resources, and generated ACME/webhook Secrets on
+`helm uninstall`, so the chart's Deployments, Pods, Jobs, PVCs, and
+StorageClass are deleted too. The TLS Secret is retained so reinstalls reuse
+the existing certificate instead of requesting a new one from Let's Encrypt. The chart also creates its own StorageClass with
+`reclaimPolicy: Retain` and uses it for its PVCs, so the retained PVs and
+their data remain on disk after uninstall; remove those PVs manually when the
+data is no longer needed. For storage that survives uninstall/reinstall, enable
+the static NFS PV option (`nfs.enabled=true`, `nfs.server`, `nfs.path`); each
+component PVC binds to its own NFS PV and the data stays on the NFS export. See
+the [chart README](charts/odysseus/README.md#storageclass-and-reclaim-policy)
+for StorageClass, NFS, and retention details.
+
+Set `cert-manager.enabled=false` when the cluster already has cert-manager, or
+point `certificate.issuerRef.name` at an existing issuer. GPU passthrough is
+disabled by default; on a node with the NVIDIA device plugin and an `nvidia`
+RuntimeClass, set `odysseus.gpu.enabled=true` (see
+[GPU access](charts/odysseus/README.md#gpu-access)). See the
+[chart README](charts/odysseus/README.md) and the
+[setup guide](website/setup.md#kubernetes-helm) for all values and TLS options.
+
 For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 
 `dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
