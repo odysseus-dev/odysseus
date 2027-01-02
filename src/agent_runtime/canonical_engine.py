@@ -57,7 +57,7 @@ from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
 from src.ajax_model import is_ajax_model
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
-from src.task_run_request import WHICH_TASK_TO_RUN, record_task_change, task_run_refusal
+from src.task_run_request import WHICH_TASK_TO_RUN, record_task_change, task_run_refusal, task_run_refusal_category
 from src.tool_history import flatten_tool_history, supports_native_history
 
 logger = logging.getLogger(__name__)
@@ -562,7 +562,7 @@ def _build_tool_event(block, description, output, text, *, round_num,
     }
     if output.get('blocked'):
         item['blocked'] = True
-    for key in ('operation_settlement', 'effect_uncertain', 'backend_reported_exit_code', SHARED_NOTE_RESULT_KEY):
+    for key in ('operation_settlement', 'effect_uncertain', 'backend_reported_exit_code', 'error_category', SHARED_NOTE_RESULT_KEY):
         if key in output:
             item[key] = output[key]
     if execution_path is not None:
@@ -618,8 +618,10 @@ def check_supported(options):
 @record_action
 async def _refuse_task_run(block, *, reason, **_dispatch):
     """Settle a task start that the user did not ask for, without running it."""
+    category = task_run_refusal_category(reason)
     return f'{block.tool_type}: BLOCKED', {
-        'error': reason, 'exit_code': 1, 'blocked': True, 'failure_kind': 'not_requested_by_user'}
+        'error': reason, 'exit_code': 1, 'blocked': True,
+        'failure_kind': category, 'error_category': category}
 
 
 async def stream_execution(options, profile):
@@ -1183,17 +1185,23 @@ async def stream_execution(options, profile):
             nonlocal task_run_question
             if not checks_task_runs:
                 return ''
+            from src.turn_contract import editor_request_instructions
+
             refusal = task_run_refusal(
-                block.tool_type, tool_arguments(block), user_text=last_user, history=raw_history,
+                block.tool_type, tool_arguments(block),
+                user_text=editor_request_instructions(last_user), history=raw_history,
                 task_names=task_names, created=created_tasks, started=started_tasks)
             if refusal is None:
                 return ''
             reason, question = refusal
             if question and question != WHICH_TASK_TO_RUN:
+                from backend.agent.capabilities import approval_eligible
                 from .authority import ExactOperation
 
                 operation = ExactOperation.normalize(block.tool_type, block.content)
-                if not invocation.authority.permits(operation) and effective_authority.permits_approval(operation):
+                allow_autonomy = not bool(getattr(security, 'delegated_credential', False))
+                if (not invocation.authority.permits(operation, allow_autonomy=allow_autonomy)
+                        and approval_eligible(effective_authority, operation, security=security, contract=contract)):
                     # Without a grant the call cannot run before its card is approved. The card asks the same question.
                     return ''
             task_run_question = task_run_question or question

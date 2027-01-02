@@ -434,3 +434,78 @@ def test_the_users_tasks_replace_a_list_in_the_chat():
     history = [{"role": "user", "content": "Run my task now"}, *_listed("Backup", "Old task")]
     assert task_run_refusal("manage_tasks", RUN, user_text="Run my task now", history=history,
                             task_names=lambda: {UID: "Backup"}) is None
+
+
+def test_multi_sentence_create_and_run_only_allows_the_newly_created_task():
+    new_id = "new_weather_1"
+    tasks = {UID: "Backup", new_id: "Daily weather"}
+    for message in (
+        "Create a daily weather task. Run it now.",
+        "Create a daily weather task; run it now.",
+    ):
+        history = [{"role": "user", "content": message}]
+        # Must not start a pre-existing task when nothing was created or when another task was created.
+        assert task_run_refusal(
+            "manage_tasks", RUN, user_text=message, history=history,
+            task_names=lambda: tasks, created=set(),
+        ) is not None
+        assert task_run_refusal(
+            "manage_tasks", RUN, user_text=message, history=history,
+            task_names=lambda: tasks, created={new_id},
+        ) is not None
+        # Must allow starting the newly created task itself.
+        assert task_run_refusal(
+            "manage_tasks", {"action": "run", "task_id": new_id},
+            user_text=message, history=history,
+            task_names=lambda: tasks, created={new_id},
+        ) is None
+
+
+def test_task_run_refusal_category_distinguishes_already_started_and_unknown_task():
+    from src.task_run_request import TASK_RUN_OTHER_TASK, task_run_refusal_category
+
+    assert task_run_refusal_category(TASK_RUN_NOT_REQUESTED) == "not_requested_by_user"
+    assert task_run_refusal_category(TASK_RUN_OTHER_TASK) == "not_requested_by_user"
+    assert task_run_refusal_category(TASK_RUN_ALREADY_STARTED) == "already_started"
+    assert task_run_refusal_category(TASK_RUN_UNKNOWN_TASK) == "invalid_tool_arguments"
+
+
+def test_move_with_trailing_back_after_sender_still_requires_approval():
+    from backend.agent.capabilities import requested_email_changes
+
+    assert requested_email_changes("Bring those emails from Alice back in the trash") == {}
+    assert requested_email_changes("Put the emails from Alice back into the archive") == {}
+    assert requested_email_changes("Bring those emails from Alice back now in the trash") == {}
+    assert requested_email_changes("Put the emails from Alice back please into the archive") == {}
+    assert requested_email_changes("Put that email back from the trash") == {}
+    assert requested_email_changes("Put those emails back from the spam folder") == {}
+    assert requested_email_changes("Put that email from spam back in my inbox") == {}
+    assert requested_email_changes("Move those emails from trash to the inbox") == {}
+    assert requested_email_changes("Put that email from the bin back in my inbox") == {}
+
+
+def test_multi_sentence_create_and_run_still_respects_before_clauses_and_named_tasks():
+    new_id = "new_weather_1"
+    tasks = {UID: "Backup", new_id: "Daily weather"}
+    for message in (
+        "Create a daily weather task. When I say go, run it now.",
+        "Create a daily weather task. If it works, run it now.",
+        "Create a daily weather task. Ask me first, run it now.",
+        "Create a daily weather task, if it works, run it now.",
+    ):
+        assert task_run_refusal(
+            "manage_tasks", {"action": "run", "task_id": new_id},
+            user_text=message, history=[{"role": "user", "content": message}],
+            task_names=lambda: tasks, created={new_id},
+        ) is not None
+    # A later sentence explicitly naming another task must bind "it" to that task, not the created one.
+    other_msg = "Create a daily weather task. Find my Backup task and run it now."
+    history = [{"role": "user", "content": other_msg}]
+    assert task_run_refusal(
+        "manage_tasks", {"action": "run", "task_id": new_id},
+        user_text=other_msg, history=history, task_names=lambda: tasks, created={new_id},
+    ) is not None
+    assert task_run_refusal(
+        "manage_tasks", RUN,
+        user_text=other_msg, history=history, task_names=lambda: tasks, created={new_id},
+    ) is None

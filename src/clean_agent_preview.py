@@ -73,7 +73,7 @@ from src.model_profiles import (
 )
 from src.containment import COMMANDS_OFF_HELP
 from src.delete_question import DELETE_ONLY_ASKED_ABOUT, delete_question_error
-from src.task_run_request import TASK_RUN_ALREADY_STARTED, record_task_change, task_run_refusal
+from src.task_run_request import record_task_change, task_run_refusal, task_run_refusal_category
 from src.tool_security import TOOL_OFF_HELP, turned_off_tool_help
 
 ENDPOINT_ID = 'cleanv3'
@@ -9328,7 +9328,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # is the only failure text returned verbatim; exception
                     # text goes through _public_preview_tool_error.
                     validator_error = ''
-                    task_run_refused = False
+                    task_run_error_category = ''
                     call_signature = None
                     semantic_scope = None
                     try:
@@ -9474,7 +9474,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         if not semantic_error and (refusal := refuse_task_run(name, args)):
                             semantic_error, question = refusal
-                            task_run_refused = semantic_error != TASK_RUN_ALREADY_STARTED
+                            task_run_error_category = task_run_refusal_category(semantic_error)
                             task_run_question = task_run_question or question
                         semantic_error = semantic_error or note_referent_error(
                             name, args, user_text=direct_user_text, history=history,
@@ -10041,7 +10041,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             ),
                             'error_category': (
                                 'tool_execution_error' if execution_attempted
-                                else 'not_requested_by_user' if task_run_refused else 'invalid_tool_arguments'),
+                                else task_run_error_category or 'invalid_tool_arguments'),
                             'exit_code': 1,
                         }
                     if isinstance(result.get('ask_user'), dict):
@@ -10462,7 +10462,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                   'execution_attempted': execution_attempted,
                                   'blocked': policy_denied or schema is None,
                                   'desc': desc, 'round': round_number}
-                    for error_category in ('tool_execution_error', 'invalid_tool_arguments', 'not_requested_by_user'):
+                    for error_category in ('tool_execution_error', 'invalid_tool_arguments', 'not_requested_by_user', 'already_started'):
                         if result.get('error_category') == error_category:
                             tool_event['error_category'] = error_category
                     reader_event = email_reader_event(direct_user_text, actual_tool, args, result, failed=failed)

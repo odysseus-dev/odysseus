@@ -430,11 +430,21 @@ def _change_order(clause, about_mail):
         if unsubscribe:
             return 'unsubscribe_email', None
         return ('block_sender', None) if block[1].casefold() == 'block' else ('manage_email_state', 'unblock_sender')
-    moved = _MOVE.fullmatch(clause) or _MARK.fullmatch(clause)
+    moved = _MOVE.fullmatch(clause)
+    marked = _MARK.fullmatch(clause)
     changed = _CHANGE.fullmatch(clause)
     if moved:
+        if re.search(
+            r"\bback(?:\s+(?:now|please|too|all|as\s+well|again|immediately|permanently|right\s+(?:now|away)|for\s+me))*\s*$",
+            moved[1], re.I,
+        ):
+            return None
         target, action = moved[1], _CHANGE_ACTIONS[moved[2].casefold()]
+    elif marked:
+        target, action = marked[1], _CHANGE_ACTIONS[marked[2].casefold()]
     elif back := _PUT_BACK.fullmatch(clause):
+        if re.search(r"\b(?:from|in)\s+(?:(?:my|the)\s+)?(?:spam|junk|trash|bin)(?:\s+folder)?\b", clause, re.I):
+            return None
         target, action = back[1] or back[2], 'unarchive'
     elif changed:
         target, action = changed[2], _CHANGE_ACTIONS[changed[1].casefold()]

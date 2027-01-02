@@ -67,6 +67,15 @@ TASK_RUN_UNKNOWN_TASK = (
 )
 TASK_RUN_ALREADY_STARTED = 'This task was already started for this request, so it was not started again.'
 WHICH_TASK_TO_RUN = 'Which task should I run?'
+
+
+def task_run_refusal_category(reason):
+    """Canonical failure/error category for a task_run_refusal reason."""
+    if reason == TASK_RUN_ALREADY_STARTED:
+        return 'already_started'
+    if reason == TASK_RUN_UNKNOWN_TASK:
+        return 'invalid_tool_arguments'
+    return 'not_requested_by_user'
 # Requests and questions in other languages count only when every word is known. Any other word gets a question first.
 _RUN_OTHER_VERBS = frozenset(
     'lance lancer lancez exécute exécuter exécutez démarre démarrer démarrez déclenche déclencher '
@@ -202,6 +211,7 @@ def _asks_to_run(text, names, others=(), *, task_context, listed=False, created=
         return False
     text, reveal = _hide_quotes(text)
     task_context = task_context or bool(re.search(r'\b(?:tasks?|jobs?|automations?)\b', text, re.I))
+    saw_new_task = False
     for sentence in re.findall(r'[^.;!?]+[.;!?]*', text):
         polite = re.match(r'\s*(?:(?:please|ok(?:ay)?|hey|hi|ajax)[\s,]+)*(?:can|could|would|will)\s+(?:you|u)\b', sentence, re.I)
         if '?' in sentence and not polite:
@@ -212,15 +222,22 @@ def _asks_to_run(text, names, others=(), *, task_context, listed=False, created=
             clause = part.strip()
             clause = clause[_RUN_LEAD.match(clause).end():].strip()
             match = _RUN_OBJECT.fullmatch(clause)
-            if created and match and before and _RUN_NEW_TASK.fullmatch(before[0]) and _RUN_NOW.search(clause) and (
-                    _RUN_POINTER.fullmatch(match['object'])):
-                return True
+            if match and _RUN_POINTER.fullmatch(match['object']) and (
+                    (not before and saw_new_task) or (before and _RUN_NEW_TASK.fullmatch(before[0]))):
+                if created and _RUN_NOW.search(clause) and not any(
+                        _RUN_HYPOTHETICAL.search(item)
+                        for item in before if not _RUN_NEW_TASK.fullmatch(item)):
+                    return True
+                before.append(clause)
+                continue
+            if _RUN_NEW_TASK.fullmatch(clause):
+                saw_new_task = True
             if match and all(_RUN_REPORT.search(item) or _RUN_FIRST_STEP.fullmatch(item)
                              and not _RUN_HYPOTHETICAL.search(item) for item in before):
                 target = reveal(match['object'])
                 # "Find the task named Clean up and run backup": the end can be part of the name.
                 in_name = any(re.search(r'\b(?:named|called)\b', item, re.I) for item in before)
-                if _RUN_POINTER.fullmatch(target) and _names_another_task(reveal(text), names, others):
+                if _RUN_POINTER.fullmatch(target) and (_names_another_task(reveal(sentence), names, others) or _names_another_task(reveal(text), names, others)):
                     return False
                 if (not in_name or _RUN_POINTER.fullmatch(target)) and _names_a_task(
                         target, names, others, task_context=task_context, listed=listed):
