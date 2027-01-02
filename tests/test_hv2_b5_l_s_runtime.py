@@ -38,6 +38,7 @@ def server_env(path):
     return {
         **os.environ,
         "ODYSSEUS_DATA_DIR": str(path),
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "DATABASE_URL": f"sqlite:///{path / 'app.db'}",
         "ODYSSEUS_CANONICAL_ENGINE_CANDIDATE": "true",
         "ODYSSEUS_INPROCESS_TASKS": "0",
