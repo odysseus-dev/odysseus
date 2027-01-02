@@ -2510,6 +2510,64 @@ def test_natural_upcoming_schedule_questions_select_calendar(message):
     assert requested_capabilities(message) == {"calendar"}
 
 
+@pytest.mark.parametrize("message", [
+    "What's on my calendar in January?",
+    "Check my calendar for 2026-12-10 and tell me what's on.",
+    "What's on my calendar next month?",
+    "What's on my calendar this year?",
+    "Do I have anything on my calendar on Christmas Day?",
+    "Show my calendar from September 9 to September 18.",
+    "What's on my calendar on Mar 3?",
+    "What's on my calendar on 3 Mar?",
+    "Show my calendar for the next 3 weeks.",
+    "What's on my calendar over the next thirty days?",
+    "What's on my calendar in the next couple of months?",
+    "Show my calendar for the past 2 weeks.",
+])
+def test_dated_calendar_questions_are_not_sealed_to_the_default_window(message):
+    # A listing with no start/end covers today plus 14 days, so sealing these
+    # answered "No events between <today> and <today+14>" for the wrong period.
+    assert required_read_operation_for_request(message) is None
+    assert requested_capabilities(message) == {"calendar"}
+
+
+@pytest.mark.parametrize("message", [
+    "What's on my calendar this week and what's the weather going to be?",
+    "What's coming up on my calendar, and do I have any unread emails?",
+])
+def test_compound_calendar_questions_are_not_sealed_to_the_calendar_read(message):
+    assert required_read_operation_for_request(message) is None
+
+
+def test_compound_calendar_and_email_question_routes_both_families():
+    # Capability routing resolves the sealed read through its own cached
+    # path. If that path still sealed the calendar listing, the turn would
+    # get calendar authority only and the email half would be refused.
+    message = "What's coming up on my calendar, and do I have any unread emails?"
+    assert requested_capabilities(message) == {"calendar", "email"}
+
+
+@pytest.mark.parametrize("message", [
+    "What's on my calendar tomorrow?",
+    "What's on my calendar on Tuesday?",
+    "What's on my calendar next week?",
+    "What's on my calendar for the next two weeks?",
+    "What's on my calendar for the next 10 days?",
+    "What's on my calendar for the next few days?",
+])
+def test_near_term_calendar_questions_keep_the_sealed_listing(message):
+    operation = RequiredReadOperation("manage_calendar", {"action": "list_events"})
+    assert required_read_operation_for_request(message) == operation
+
+
+def test_span_words_outside_ascii_do_not_break_calendar_routing():
+    # Under IGNORECASE alone, "ſeven" (long s) matches "seven" but is not a
+    # key of the span tables, so the lookup raised and broke routing.
+    message = "What's on my calendar for the next \u017feven weeks?"
+    operation = RequiredReadOperation("manage_calendar", {"action": "list_events"})
+    assert required_read_operation_for_request(message) == operation
+
+
 def test_open_calendar_at_named_month_is_ui_navigation():
     message = "now open calendar septmber 2026"
     assert selected_tools_for_request(message) == {"ui_control"}

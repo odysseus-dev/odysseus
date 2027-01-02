@@ -3262,7 +3262,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
     return _required_read_operation_for_request(message, history)
 
 
-def _required_read_operation_for_request(
+def _resolve_required_read_operation(
     message: str,
     history: Iterable = (),
     selected_cache: dict[str, frozenset[str] | None] | None = None,
@@ -4420,6 +4420,109 @@ def _required_read_operation_for_request(
             tool, action = _FUZZY_SAFE_READS[fuzzy_family]
             return RequiredReadOperation(tool, {"action": action} if action else {}, maximum)
     return None
+
+
+# `list_events` without start/end lists today plus the tool's default 14 days
+# (src/tools/calendar.py), so a sealed listing with no range only answers a
+# request that names no time outside that window. Near-term scopes (today,
+# tomorrow, a weekday, this or next week, this month, the next two weeks) keep
+# the sealed read, as the routing tests expect.
+_DEFAULT_CALENDAR_LIST_DAYS = 14
+_CALENDAR_TIME_OUTSIDE_DEFAULT_WINDOW = re.compile(
+    r"\b\d{4}-\d{1,2}-\d{1,2}\b"
+    r"|\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)\b"
+    r"|\b(?:january|february|march|april|june|july|august|september|october"
+    r"|november|december|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)\b"
+    # "may" and "mar" are also verbs, so a bare one does not count as a date.
+    r"|\bmay\s+\d{1,2}\b|\b\d{1,2}\s+(?:of\s+)?may\b"
+    r"|\bmar\.?\s+\d{1,2}\b|\b\d{1,2}\s+(?:of\s+)?mar\b"
+    r"|\b(?:in|during|until|till|since|before|after)\s+may\b"
+    r"|\b(?:next|last|past|previous|following)\s+month\b"
+    r"|\b(?:this|next|last|past|previous|following)\s+(?:year|quarter)\b"
+    r"|\b(?:yesterday|ago)\b"
+    r"|\b(?:last|past|previous)\s+(?:week(?:end)?|night|few\s+days|\d+\s+days"
+    r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|\bin\s+(?:a|an|\d+|two|three|four|five|six|a\s+few|a\s+couple\s+of)"
+    r"\s+(?:weeks?|months?|years?)\b"
+    r"|\b(?:christmas|xmas|new\s+year(?:['’]?s)?|easter|thanksgiving|halloween)\b",
+    re.I,
+)
+# A counted span: "the next 3 weeks", "the coming two months", "the past few
+# weeks". A span in the past starts before the default listing does. A span
+# ahead fits in the listing only when it is 14 days or shorter. re.ASCII keeps
+# every match a key of the tables below: without it, IGNORECASE also matches
+# look-alikes such as "ſeven" (long s), whose lookup would raise.
+_CALENDAR_SPAN = re.compile(
+    r"\b(?P<direction>next|coming|upcoming|following|last|past|previous)\s+"
+    r"(?P<count>\d{1,4}|(?:a\s+)?few|several|(?:a\s+)?couple\s+of|two|three|four"
+    r"|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|sixty"
+    r"|ninety)\s+(?P<unit>days?|weeks?|months?|years?)\b",
+    re.I | re.ASCII,
+)
+_CALENDAR_SPAN_COUNTS = {
+    "few": 3, "a few": 3, "several": 3, "couple of": 2, "a couple of": 2,
+    "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "fifteen": 15, "twenty": 20, "thirty": 30, "sixty": 60, "ninety": 90,
+}
+# The shortest length of each unit, so a span counts as too long only when
+# it is too long for certain.
+_CALENDAR_SPAN_UNIT_DAYS = {"day": 1, "week": 7, "month": 28, "year": 365}
+
+
+def _names_time_outside_default_calendar_window(text: str) -> bool:
+    """True when a calendar request names a date or period the default listing can miss."""
+    value = str(text or "")
+    if _CALENDAR_TIME_OUTSIDE_DEFAULT_WINDOW.search(value):
+        return True
+    for match in _CALENDAR_SPAN.finditer(value):
+        if match["direction"].lower() in ("last", "past", "previous"):
+            return True
+        count = " ".join(match["count"].lower().split())
+        count_value = int(count) if count.isdigit() else _CALENDAR_SPAN_COUNTS[count]
+        unit_days = _CALENDAR_SPAN_UNIT_DAYS[match["unit"].lower().rstrip("s")]
+        if count_value * unit_days > _DEFAULT_CALENDAR_LIST_DAYS:
+            return True
+    return False
+
+
+def _required_read_operation_for_request(
+    message: str,
+    history: Iterable = (),
+    selected_cache: dict[str, frozenset[str] | None] | None = None,
+) -> RequiredReadOperation | None:
+    """Resolve a sealed read, with one extra rule for calendar listings.
+
+    A listing without start/end only covers the default window, so sealing it
+    for a dated request ("what's on my calendar in January?") or a compound one
+    ("...and do I have any unread emails?") answers a different question. Leave
+    those to the model, which can pass a range, and can answer the other part
+    when capability routing grants that part's family. This only ever drops a
+    sealed read; it never adds one. Capability routing calls this directly with
+    its shared tool-selection cache, so the rule holds there too.
+    """
+    operation = _resolve_required_read_operation(message, history, selected_cache)
+    if (
+        operation is not None
+        and operation.tool == "manage_calendar"
+        and operation.args.get("action") == "list_events"
+        and not operation.args.get("start")
+        and not operation.args.get("end")
+    ):
+        text = re.sub(
+            r"\b(?:do\s+not|don['’]?t|dont|no)\b[^.!?\n]*",
+            "",
+            _normalize_request_lead(message),
+            flags=re.I,
+        )
+        families = {
+            family for family, pattern in _FAMILY_WORDS.items()
+            if re.search(pattern, text, re.I)
+        }
+        if _names_time_outside_default_calendar_window(text) or len(families) > 1:
+            return None
+    return operation
 
 
 def _families_for_tool(tool: str) -> frozenset[str]:
