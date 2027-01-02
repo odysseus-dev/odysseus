@@ -3098,13 +3098,19 @@ function _wireDockerNote(body) {
     body.querySelector('#cookbook-server-add')?.click();
   };
   const waitForComputer = async () => {
+    let problemShown = false;
     while (note.isConnected) {
       await new Promise(done => setTimeout(done, 3000));
       if (!note.isConnected) return;
       let state = null;
-      try { state = await request('GET'); } catch {}
+      let error = null;
+      try { state = await request('GET'); } catch (e) { error = e; }
       if (!note.isConnected) return;
       if (state?.status === 'connected') return _addThisComputer(state.host, state.platform);
+      // Never leave an older failure on screen: it may already be fixed.
+      if (error) msg.textContent = `Could not check the connection: ${error.message}. Trying again. If Odysseus was restarted, reload this page.`;
+      else if (state?.status === 'waiting' && problemShown) msg.textContent = 'Waiting for the command to finish on the computer where Odysseus is installed...';
+      problemShown = Boolean(error) || state?.status === 'failed';
       if (state?.status === 'failed') msg.textContent = `Odysseus still cannot reach this computer. Check that SSH is on and not blocked by a firewall. ${state.error || ''}`;
     }
   };

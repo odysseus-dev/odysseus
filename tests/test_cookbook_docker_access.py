@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 import asyncio
 from pathlib import Path
@@ -448,3 +450,101 @@ def test_connect_command_finds_the_docker_context_running_odysseus(tmp_path, run
         env={"PATH": f"{tmp_path}:{os.environ['PATH']}"}, capture_output=True, text=True, timeout=20,
     )
     assert expected in result.stdout
+
+
+def _run_connect_script(tmp_path, *, error="", answer="n", ufw_enabled=True, ufw_fixes_it=True):
+    """Run the real script with fake docker, ssh and ufw; answers come from stdin instead of the terminal."""
+    root = Path(__file__).resolve().parents[1]
+    tools, home, log = tmp_path / "bin", tmp_path / "home", tmp_path / "log"
+    tools.mkdir()
+    home.mkdir()
+    log.touch()
+    (tmp_path / "ufw.conf").write_text(f"ENABLED={'yes' if ufw_enabled else 'no'}\n", encoding="utf-8")
+    (tmp_path / "error").write_text(error, encoding="utf-8")
+    for name, body in {
+        "docker": f'''echo "docker $*" >> "{log}"
+case "$*" in
+  *id_ed25519.pub) echo "ssh-ed25519 AAAAexample odysseus-cookbook" ;;
+  *"stat -c"*) echo 1000:1000 ;;
+  *cookbook_this_computer*) cat > "{tmp_path}/reported" ;;
+  *"echo ok"*) if [ -s "{tmp_path}/error" ]; then cat "{tmp_path}/error" >&2; exit 255; fi; echo ok ;;
+  "network inspect"*) echo 172.18.0.0/16 ;;
+  *NetworkID*) echo net1 ;;
+esac
+''',
+        "ufw": f'echo "ufw $*" >> "{log}"\n' + (f': > "{tmp_path}/error"\n' if ufw_fixes_it else ""),
+        "sudo": 'exec "$@"\n',
+        "ssh-keyscan": "echo 127.0.0.1 ssh-ed25519 AAAAexample\n",
+        "tmux": "exit 0\n",
+    }.items():
+        (tools / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (tools / name).chmod(0o755)
+    script = (root / "docker/connect-this-computer.sh").read_text(encoding="utf-8").replace("/dev/tty", "/dev/stdin")
+    result = subprocess.run(
+        ["sh", "-c", script, "odysseus", "abc123"], input=f"{answer}\n",
+        env={"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(home), "UFW_CONF": str(tmp_path / "ufw.conf")},
+        capture_output=True, text=True, timeout=20,
+    )
+    assert (tmp_path / "reported").read_text(encoding="utf-8").strip()
+    return result, log.read_text(encoding="utf-8")
+
+
+TIMED_OUT = "ssh: connect to host host.docker.internal port 22: Connection timed out\n"
+UFW_RULE = "ufw allow from 172.18.0.0/16 to any port 22 proto tcp"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs a POSIX shell script")
+def test_connect_script_checks_the_connection_from_inside_the_container(tmp_path):
+    result, log = _run_connect_script(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "Done." in result.stdout
+    assert "docker exec -u 1000:1000 abc123 ssh " in log
+    assert "@host.docker.internal echo ok" in log
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs a POSIX shell script")
+@pytest.mark.parametrize("answer, fixes, done", [("y", True, True), ("y", False, False), ("n", True, False)])
+def test_connect_script_opens_ufw_only_when_allowed_and_checks_again(tmp_path, answer, fixes, done):
+    result, log = _run_connect_script(tmp_path, error=TIMED_OUT, answer=answer, ufw_fixes_it=fixes)
+    assert f"sudo {UFW_RULE}" in result.stdout
+    assert (UFW_RULE in log) is (answer == "y")
+    assert ("Done." in result.stdout) is done
+    assert (result.returncode == 0) is done
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs a POSIX shell script")
+@pytest.mark.parametrize("error, expected", [
+    (TIMED_OUT, "Allow port 22 (TCP) from the Docker network of Odysseus: 172.18.0.0/16"),
+    ("sam@host.docker.internal: Permission denied (publickey).\n", "did not accept the key"),
+])
+def test_connect_script_explains_a_failure_without_ufw(tmp_path, error, expected):
+    result, log = _run_connect_script(tmp_path, error=error, answer="y", ufw_enabled=False)
+    assert result.returncode == 1
+    assert expected in result.stdout
+    assert error.strip() in result.stdout
+    assert "Done." not in result.stdout
+    assert "ufw allow" not in log
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_docker_note_replaces_an_old_failure_when_the_next_check_differs():
+    source = (Path(__file__).resolve().parents[1] / "static/js/cookbook.js").read_text(encoding="utf-8")
+    start = source.index("  const waitForComputer = async () => {")
+    wait = source[start:source.index("  add.addEventListener('click'", start)]
+    script = """
+const note = { isConnected: true }, shown = [];
+const msg = { set textContent(text) { shown.push(text); } };
+const setTimeout = (done) => done();
+const replies = [{ status: 'waiting' }, { status: 'failed', error: 'timed out' }, new Error('HTTP 401'),
+  { status: 'waiting' }, { status: 'waiting' }, { status: 'connected', host: 'sam@host.docker.internal' }];
+const request = async () => { const r = replies.shift(); if (r instanceof Error) throw r; return r; };
+const _addThisComputer = (host) => shown.push(host);
+""" + wait + "await waitForComputer(); console.log(JSON.stringify(shown));"
+    result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert result.returncode == 0, result.stderr
+    shown = json.loads(result.stdout)
+    assert len(shown) == 4
+    assert "timed out" in shown[0]
+    assert "HTTP 401" in shown[1]
+    assert shown[2].startswith("Waiting")
+    assert shown[3] == "sam@host.docker.internal"
