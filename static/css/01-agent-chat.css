@@ -3281,7 +3281,7 @@ body.bg-pattern-ascii-fireflies {
     }
     .answer-now-btn:disabled { cursor: default; }
     .answer-now-btn.is-leaving { animation: answer-now-out 0.25s ease-in forwards; }
-    body:has(.answer-now-btn) #scroll-bottom-btn { margin-bottom: 48px; }
+    body.answer-now-shown #scroll-bottom-btn { margin-bottom: 62px; }
     @keyframes answer-now-in {
       0%   { height: 0; margin-top: 0; margin-bottom: 0; opacity: 0; transform: scale(0.3); }
       50%  { opacity: 1; }
