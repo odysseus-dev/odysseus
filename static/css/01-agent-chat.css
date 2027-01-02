@@ -3241,6 +3241,44 @@ body.bg-pattern-ascii-fireflies {
     .send-btn[data-mode="newchat"]:hover svg {
       transform: rotate(90deg);
     }
+    /* "Answer now" grows out of the Stop button, which stays. */
+    .answer-now-btn {
+      flex-shrink: 0;
+      height: 32px;
+      max-width: 120px;
+      padding: 0 12px;
+      border: 1px solid color-mix(in srgb, var(--send-btn-bg, var(--red)) 55%, transparent);
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--send-btn-bg, var(--red)) 18%, var(--panel, #2a2a2a));
+      color: var(--fg);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      cursor: pointer;
+      transform-origin: right center;
+      transition: background 0.25s, color 0.25s;
+      animation: answer-now-in 0.45s cubic-bezier(0.34, 1.4, 0.64, 1);
+    }
+    .answer-now-btn:hover:not(:disabled) {
+      background: var(--send-btn-bg, var(--red));
+      color: #fff;
+    }
+    .answer-now-btn:disabled { cursor: default; }
+    .answer-now-btn.is-answering span { animation: send-pending-pulse 1.1s ease-in-out infinite; }
+    .answer-now-btn.is-leaving { animation: answer-now-out 0.3s ease-in forwards; }
+    @keyframes answer-now-in {
+      0%   { max-width: 0; padding: 0; opacity: 0; transform: translateX(14px) scale(0.7); }
+      60%  { opacity: 1; }
+      100% { max-width: 120px; padding: 0 12px; opacity: 1; transform: none; }
+    }
+    @keyframes answer-now-out {
+      0%   { max-width: 120px; opacity: 1; }
+      100% { max-width: 0; padding: 0; border-width: 0; opacity: 0; transform: translateX(14px) scale(0.7); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .answer-now-btn, .answer-now-btn.is-leaving, .answer-now-btn.is-answering span { animation: none; }
+    }
     /* "New Session" expanding label */
     .send-btn-label {
       width: 0;
@@ -5253,6 +5291,7 @@ body.bg-pattern-ascii-fireflies {
       .scroll-nav-btn { width:44px; height:44px; font-size:14px; margin-bottom:0; }
       .send-btn { width:48px; height:48px !important; border-radius:12px; }
       .send-btn svg { width:22px; height:22px; }
+      .answer-now-btn { height:48px; padding:0 8px; border-radius:12px; font-size:11px; }
       #compare-toggle-btn { display:none !important; }
       .section[draggable] { -webkit-user-drag:none; }
       .drag-handle, .item-drag-handle, .folder-drag-handle { display:none !important; }

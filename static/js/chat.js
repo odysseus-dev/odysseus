@@ -1820,11 +1820,64 @@ import { invalidateSettings } from './appConfig.js';
   var createMsgFooter = chatRenderer.createMsgFooter;
   var displayMetrics = chatRenderer.displayMetrics;
 
+  // After this many tool calls, the user can ask for the answer from what was found so far.
+  const ANSWER_NOW_AFTER_CALLS = 8;
+
+  function hideAnswerNow() {
+    const button = document.querySelector('.answer-now-btn:not(.is-leaving)');
+    if (!button) return;
+    button.disabled = true;
+    button.classList.add('is-leaving');
+    setTimeout(() => button.remove(), 300);
+  }
+
+  let _answerNowTurn = null;
+
+  /** Grow "Answer now" out of the Stop button once a turn has used many tools. */
+  function offerAnswerNow(sessionId, event) {
+    const runId = _streamRunIds.get(sessionId);
+    if (event.type === 'agent_step') {
+      _answerNowTurn = event.can_answer_now ? { runId, calls: event.calls_used || 0 } : null;
+    } else if (_answerNowTurn && _answerNowTurn.runId === runId) {
+      _answerNowTurn.calls += 1;
+    }
+    if (!_answerNowTurn || _answerNowTurn.calls < ANSWER_NOW_AFTER_CALLS) return;
+    if (sessionModule.getCurrentSessionId() !== sessionId || !runId) return;
+    const submitBtn = document.querySelector('.send-btn');
+    if (!submitBtn || document.querySelector('.answer-now-btn:not(.is-leaving)')) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'answer-now-btn';
+    button.title = 'Stop looking things up and answer with what was found so far';
+    const label = document.createElement('span');
+    label.textContent = 'Answer now';
+    button.appendChild(label);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      button.classList.add('is-answering');
+      label.textContent = 'Answering…';
+      try {
+        const response = await fetch(`${API_BASE}/api/chat/finish/${encodeURIComponent(sessionId)}`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'X-Odysseus-Run-Id': _streamRunIds.get(sessionId) || '' },
+        });
+        if (!response.ok || !(await response.json()).accepted) hideAnswerNow();
+      } catch (_) {
+        button.disabled = false;
+        button.classList.remove('is-answering');
+        label.textContent = 'Answer now';
+        uiModule?.showError?.('Could not reach Odysseus. Check the connection, then press Answer now again.');
+      }
+    });
+    submitBtn.before(button);
+  }
+
   /**
    * Update submit button state
    */
   function updateSubmitButton(state, submitBtn) {
     if (!submitBtn) return;
+    hideAnswerNow();
 
     if (state === 'streaming') {
       // Clear any pending transitions from + → arrow swap
@@ -5478,6 +5531,7 @@ import { invalidateSettings } from './appConfig.js';
                   window.dispatchEvent(new CustomEvent('odysseus:agent-tool-output', { detail: json }));
                 } catch (_) {}
                 if (_isBg) continue;
+                offerAnswerNow(streamSessionId, json);
                 // Deferred batch members have no start event of their own.
                 if (json.deferred) continue;
                 // --- Update the current thread node ---
@@ -5712,6 +5766,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (_pu) _setStoredPlan(_pu);
 
               } else if (json.type === 'agent_step') {
+                if (!_isBg) offerAnswerNow(streamSessionId, json);
                 if (!_turnRendering.accepts(json)) continue;
                 if (!startsContinuationRound(json)) {
                   // Keep the current label stable; the TTFT ticker owns it
@@ -7079,6 +7134,7 @@ import { invalidateSettings } from './appConfig.js';
             if (json.type === 'tool_start') {
               startReplayTool(json);
             } else if (json.type === 'tool_output') {
+              offerAnswerNow(sessionId, json);
               finishReplayTool(json);
             } else if (json.type === 'tool_progress' && currentToolBubble) {
               const target = currentToolBubble.querySelector('.agent-thread-content');
@@ -7097,6 +7153,7 @@ import { invalidateSettings } from './appConfig.js';
               replayNodes.push(note);
               startReplayRound();
             } else if (json.type === 'agent_step') {
+              offerAnswerNow(sessionId, json);
               if (replayRendering.accepts(json) && startsContinuationRound(json)) startReplayRound();
             }
           }
@@ -8816,7 +8873,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20270102hftoken1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20270102answernow1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8825,7 +8882,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20270102hftoken1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20270102answernow1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;
