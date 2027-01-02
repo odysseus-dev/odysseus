@@ -1288,6 +1288,17 @@ def shell_output_terminal_response(raw, *, maximum=4000):
     return text[:maximum] + ('\n…' if len(text) > maximum else '')
 
 
+# "Run ls, then tell me which file is the smallest" wants an answer, not the output of ls.
+_ASKS_BEYOND_OUTPUT = re.compile(
+    r"\b(?:and|then|after(?:wards?)?|next|why|which|how|whether|if|explain|summari[sz]e|compare|count|check|fix|find)\b"
+    r"|[.!?;]\s+\w", re.I)
+
+
+def asks_beyond_output(user_text):
+    """Whether a request needs more than the output of its first shell command."""
+    return bool(_ASKS_BEYOND_OUTPUT.search(str(user_text or '').strip()))
+
+
 def direct_shell_output_request(user_text):
     """Whether raw stdout itself is the deliverable requested by the user."""
     text = str(user_text or '')
@@ -10709,12 +10720,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and canonical(block.tool_type) == 'bash'
                         and not failed
                     ):
-                        shell_terminal_response = shell_listing_terminal_response(
-                            output, user_text=latest_user,
-                            command=args.get('command') or args.get('cmd') or '',
-                        )
-                        if not shell_terminal_response and direct_shell_output_request(latest_user):
-                            shell_terminal_response = shell_output_terminal_response(output)
+                        shell_terminal_response = ''
+                        if not asks_beyond_output(latest_user):
+                            shell_terminal_response = shell_listing_terminal_response(
+                                output, user_text=latest_user,
+                                command=args.get('command') or args.get('cmd') or '',
+                            )
+                            if not shell_terminal_response and direct_shell_output_request(latest_user):
+                                shell_terminal_response = shell_output_terminal_response(output)
                         artifact_pending = bool(
                             required_artifacts and not successful_artifact_write
                         )
