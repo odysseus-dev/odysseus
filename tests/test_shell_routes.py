@@ -800,13 +800,14 @@ class TestPackageProbeStatus:
         user_base = tmp_path / "user-base"
         monkeypatch.setattr("site.USER_BASE", str(user_base))
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
         monkeypatch.setenv("PATH", "/usr/bin")
 
         _prepend_user_install_bins_to_path()
 
-        parts = os.environ["PATH"].split(os.pathsep)
-        assert str(user_base / "bin") in parts
-        assert str(tmp_path / "home" / ".local" / "bin") in parts
+        parts = [os.path.normpath(p) for p in os.environ["PATH"].split(os.pathsep)]
+        assert os.path.normpath(user_base / "bin") in parts
+        assert os.path.normpath(tmp_path / "home" / ".local" / "bin") in parts
 
 
 class TestSshBaseArgv:
