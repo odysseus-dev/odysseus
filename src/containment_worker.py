@@ -13,10 +13,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # This supervisor needs atomic I/O and platform primitives, not core's chat
 # facade (auth, database, LLM startup). Keep that facade out of the detached
-# process without changing the application's normal imports.
-core_package = types.ModuleType("core")
-core_package.__path__ = [str(Path(__file__).resolve().parent.parent / "core")]
-sys.modules["core"] = core_package
+# process without changing the application's normal imports. In a frozen
+# PyInstaller bundle core lives in PYZ rather than raw files on disk, so let
+# the frozen importer resolve core.atomic_io directly.
+_core_dir = Path(__file__).resolve().parent.parent / "core"
+if not getattr(sys, "frozen", False) and (_core_dir / "atomic_io.py").is_file():
+    core_package = types.ModuleType("core")
+    core_package.__path__ = [str(_core_dir)]
+    sys.modules["core"] = core_package
 
 from core.atomic_io import atomic_write_json, atomic_write_text
 from src import containment
