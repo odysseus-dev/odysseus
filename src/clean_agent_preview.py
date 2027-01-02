@@ -1299,12 +1299,14 @@ _ASKS_BEYOND_OUTPUT = re.compile(
 
 def asks_beyond_output(user_text):
     """Whether a request needs more than the output of its first shell command."""
-    return bool(_ASKS_BEYOND_OUTPUT.search(str(user_text or '').strip()))
+    from src.agent_runtime.verification_requests import user_request_text
+    return bool(_ASKS_BEYOND_OUTPUT.search(user_request_text(user_text).strip()))
 
 
 def direct_shell_output_request(user_text):
     """Whether raw stdout itself is the deliverable requested by the user."""
-    text = str(user_text or '')
+    from src.agent_runtime.verification_requests import user_request_text
+    text = user_request_text(user_text)
     return bool(re.search(
         r'\b(?:run|execute)\b[^\n]{0,32}\b(?:this\s+)?(?:command|script)\b'
         r'|\b(?:bash|shell|terminal|stdout|command output)\b'
@@ -5966,9 +5968,11 @@ def mutation_action_requested(user_text):
 
 def latest_user_request(history):
     """Return what the user last wrote, never an open document or other added context."""
+    from src.agent_runtime.verification_requests import user_request_text
     from src.llm_core import _is_untrusted_context_content
-    return next((m.get('content', '') for m in reversed(history)
-                 if m.get('role') == 'user' and not _is_untrusted_context_content(m.get('content'))), '')
+    raw = next((m.get('content', '') for m in reversed(history)
+                if m.get('role') == 'user' and not _is_untrusted_context_content(m.get('content'))), '')
+    return user_request_text(raw)
 
 
 def requests_mutation(user_text):
@@ -6009,7 +6013,8 @@ _WORKSPACE_FILE_TOKEN_TAIL_RE = re.compile(r"[^\s,，、;；`\"'<>]*")
 
 def declared_workspace_artifacts(user_text):
     """Return explicit output paths, excluding paths used only as inputs."""
-    text = str(user_text or '')
+    from src.agent_runtime.verification_requests import user_request_text
+    text = user_request_text(user_text)
     paths = []
     for match in iter_prefixed_token_matches(
         text, _WORKSPACE_PREFIX_RE, _WORKSPACE_FILE_RE, _WORKSPACE_FILE_TOKEN_TAIL_RE
