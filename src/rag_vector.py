@@ -45,14 +45,40 @@ KEYWORD_WEIGHT = 0.3
 COLLECTION_NAME = "odysseus_rag"
 
 
-def _generate_doc_id(text: str, owner: str = "") -> str:
+def _generate_doc_id(text: str, owner: str = "", source: str = "") -> str:
     # Owner-scope the id so two owners can index byte-identical chunks
     # without the second one's add early-returning on the first's id and
     # being silently dropped from their owner-filtered search results.
-    # Empty owner reproduces the legacy text-only id so the unowned/base
-    # index keeps its existing ids and isn't re-churned.
+    # Empty owner and source reproduce the legacy text-only id.
     key = f"{owner}\x00{text}" if owner else text
+    # Two files can hold the same chunk. Each keeps its own row, so removing
+    # one of them leaves the other searchable.
+    if source:
+        key = f"{source}\x00{key}"
     return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _without_copies(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep the best row of a chunk that several files of one owner hold."""
+    best: Dict[tuple, Dict[str, Any]] = {}
+    for row in rows:
+        best.setdefault(((row["metadata"] or {}).get("owner"), row["document"]), row)
+    return list(best.values())
+
+
+def _is_under(path: str, directory: str) -> bool:
+    return path == directory or path.startswith(directory + os.sep)
+
+
+def _is_gone(path: str) -> bool:
+    """True only when the file is known to be missing, not merely unreadable."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _rewrite_owner_path(value: str, path_map: Dict[str, str], path_prefixes: List[tuple]) -> str:
@@ -188,7 +214,7 @@ class VectorRAG:
         if not metadata or not isinstance(metadata, dict):
             return False
 
-        doc_id = _generate_doc_id(text, metadata.get("owner") or "")
+        doc_id = _generate_doc_id(text, metadata.get("owner") or "", metadata.get("source") or "")
         wrote = False
         for lane in self._lanes:
             try:
@@ -224,7 +250,7 @@ class VectorRAG:
         attempted_new = False
         write_failed = False
         for lane in self._lanes:
-            all_ids = [_generate_doc_id(t, m.get("owner") or "") for t, m in valid]
+            all_ids = [_generate_doc_id(t, m.get("owner") or "", m.get("source") or "") for t, m in valid]
             try:
                 existing = lane.collection.get(ids=all_ids)
                 existing_ids = set(existing.get("ids") or [])
@@ -394,7 +420,7 @@ class VectorRAG:
                     })
 
             candidates.sort(key=lambda c: c["similarity"], reverse=True)
-            top = dedupe_results(candidates, limit=k)
+            top = dedupe_results(_without_copies(candidates), limit=k)
             logger.info(f"Hybrid search for '{query[:60]}': {len(top)} results")
             return top
 
@@ -433,7 +459,7 @@ class VectorRAG:
                         })
 
             scored.sort(key=lambda x: x["similarity"], reverse=True)
-            return dedupe_results(scored, limit=k)
+            return dedupe_results(_without_copies(scored), limit=k)
         except Exception as e:
             logger.error(f"keyword fallback failed: {e}")
             return []
@@ -495,11 +521,18 @@ class VectorRAG:
     def index_personal_documents(
         self, directory: str, file_extensions: Optional[set] = None, owner: Optional[str] = None
     ) -> Dict[str, Any]:
+        """Index a directory, and forget what its files no longer say.
+
+        Adding a directory again replaces the chunks of changed and deleted
+        files. A file that could not be read keeps its old chunks, and so does
+        a changed file in a lane that did not store all of its new ones.
+        """
         if file_extensions is None:
             file_extensions = DEFAULT_FILE_EXTENSIONS
 
         indexed = 0
         failed = 0
+        current_ids: Dict[str, Set[str]] = {}
 
         try:
             for root, dirs, files in os.walk(directory):
@@ -525,6 +558,9 @@ class VectorRAG:
                                 content = f.read()
 
                         if not content or not content.strip():
+                            # A PDF without text may be one that failed to parse.
+                            if ext != '.pdf':
+                                current_ids[fpath] = set()
                             continue
 
                         meta = {
@@ -536,14 +572,19 @@ class VectorRAG:
                         if owner:
                             meta['owner'] = owner
 
+                        chunk_ids = set()
                         for i, chunk in enumerate(self._split_into_chunks(content)):
+                            chunk_ids.add(_generate_doc_id(chunk, owner or "", fpath))
                             if self.add_document(chunk, {**meta, 'chunk_id': i}):
                                 indexed += 1
                             else:
                                 failed += 1
+                        current_ids[fpath] = chunk_ids
                     except Exception as e:
                         logger.error(f"index {fpath}: {e}")
                         failed += 1
+
+            self._forget_stale_chunks(directory, owner, current_ids)
 
             return {
                 'success': True,
@@ -554,6 +595,42 @@ class VectorRAG:
         except Exception as e:
             logger.error(f"index_personal_documents {directory}: {e}")
             return {'success': False, 'indexed_count': indexed, 'failed_count': failed, 'message': str(e)}
+
+    def _forget_stale_chunks(self, directory: str, owner: Optional[str], current_ids: Dict[str, Set[str]]) -> None:
+        """Delete this owner's chunks that no file in the directory holds now.
+
+        ``current_ids`` maps each file that was read to the chunk ids it should
+        have. Lanes fail independently, so a lane drops a changed file's old
+        chunks only if it holds all the current ones itself. The legacy
+        collection never gets new chunks and is copied into the lanes at every
+        start, so it drops them as soon as one lane holds the current ones.
+        """
+        directory = os.path.abspath(directory)
+        in_some_lane: Set[str] = set()
+        # The active lanes come before the legacy collection.
+        for lane_name, collection in self._collections_for_delete():
+            try:
+                rows = collection.get(include=["metadatas"])
+                held = set(rows["ids"])
+                replaced = {source for source, ids in current_ids.items() if ids <= held}
+                in_some_lane |= replaced
+                if lane_name == "legacy":
+                    replaced = in_some_lane
+                stale = []
+                for doc_id, meta in zip(rows["ids"], rows["metadatas"]):
+                    source = meta.get("source") if isinstance(meta, dict) else None
+                    if not isinstance(source, str) or (meta.get("owner") or "") != (owner or ""):
+                        continue
+                    if source in current_ids:
+                        if source in replaced and doc_id not in current_ids[source]:
+                            stale.append(doc_id)
+                    elif _is_under(os.path.abspath(source), directory) and _is_gone(source):
+                        stale.append(doc_id)
+                if stale:
+                    collection.delete(ids=stale)
+                    logger.info("Removed %d outdated chunks from %s in the %s lane", len(stale), directory, lane_name)
+            except Exception as e:
+                logger.warning("removing outdated chunks failed in %s lane: %s", lane_name, e)
 
     def remove_directory(self, directory: str) -> Dict[str, Any]:
         """Remove all chunks under ``directory`` (recursively), and nothing else.
@@ -581,7 +658,7 @@ class VectorRAG:
                     for i, m in enumerate(results["metadatas"])
                     if isinstance(m, dict)
                     and isinstance(m.get("source"), str)
-                    and (m["source"] == directory or m["source"].startswith(directory + os.sep))
+                    and _is_under(m["source"], directory)
                 ]
                 if ids:
                     collection.delete(ids=ids)
