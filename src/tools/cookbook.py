@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from core import platform_compat
 from routes._validators import validate_remote_host
+from routes.cookbook_helpers import _ollama_serve_port
 
 from services.cookbook.task_records import record_started_task
 from src.tools._common import _parse_tool_args
@@ -287,17 +288,14 @@ async def _cookbook_env_for_host(host: str) -> Dict[str, Any]:
     }
 
 
-def _infer_serve_port(cmd: str) -> int:
+def _infer_serve_port(cmd: str, *, powershell: bool = False, local_windows: bool = False) -> int:
     """Infer likely listen port from a serve command."""
     if not cmd:
         return 8080
+    port = _ollama_serve_port(cmd, powershell=powershell, local_windows=local_windows)
+    if port is not None:
+        return port
     m = re.search(r"--port\\s+(\\d+)", cmd)
-    if m:
-        try:
-            return int(m.group(1))
-        except Exception:
-            pass
-    m = re.search(r"OLLAMA_HOST=[^\\s]*?:(\\d+)", cmd)
     if m:
         try:
             return int(m.group(1))
@@ -321,12 +319,16 @@ async def _ensure_served_endpoint(
     model: str,
     cmd: str,
     host: str | None,
+    platform: str | None = None,
 ) -> Dict[str, Any]:
     """Register/fetch a model endpoint for a running serve session."""
     from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
     import httpx
     endpoint_host, container_local = _infer_serve_host(host)
-    port = _infer_serve_port(cmd)
+    port = _infer_serve_port(
+        cmd, powershell=bool(host) and platform == "windows",
+        local_windows=platform_compat.IS_WINDOWS and not host,
+    )
     base_url = f"http://{endpoint_host}:{port}/v1"
     short_name = model.split("/")[-1] if "/" in model else model
     is_image = "diffusion_server.py" in (cmd or "") or "mlx_image_server.py" in (cmd or "")
@@ -629,7 +631,9 @@ async def do_serve_model(content: str, owner: Optional[str] = None) -> Dict:
             sid = data.get("session_id", "?")
             endpoint_id = data.get("endpoint_id") or ""
             if not endpoint_id:
-                endpoint_meta = await _ensure_served_endpoint(model=repo_id, cmd=cmd, host=host)
+                endpoint_meta = await _ensure_served_endpoint(
+                    model=repo_id, cmd=cmd, host=host, platform=payload.get("platform"),
+                )
                 endpoint_id = endpoint_meta.get("endpoint_id") or ""
             registered = record_started_task(payload, sid, endpoint_id=endpoint_id)
             note = "" if registered else " (it could not be saved, so the Cookbook may not show it)"
@@ -1122,7 +1126,9 @@ async def do_serve_preset(content: str, owner: Optional[str] = None) -> Dict:
             sid = data.get("session_id", "?")
             endpoint_id = data.get("endpoint_id") or ""
             if not endpoint_id:
-                endpoint_meta = await _ensure_served_endpoint(model=repo_id, cmd=cmd, host=host)
+                endpoint_meta = await _ensure_served_endpoint(
+                    model=repo_id, cmd=cmd, host=host, platform=payload.get("platform"),
+                )
                 endpoint_id = endpoint_meta.get("endpoint_id") or ""
             registered = record_started_task(payload, sid, endpoint_id=endpoint_id)
             note = "" if registered else " (it could not be saved, so the Cookbook may not show it)"

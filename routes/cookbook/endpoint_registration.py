@@ -4,7 +4,7 @@ import json
 import logging
 import uuid
 
-from routes.cookbook_helpers import ServeRequest
+from routes.cookbook_helpers import ServeRequest, _ollama_serve_port
 
 logger = logging.getLogger(__name__)
 
@@ -115,30 +115,28 @@ def _auto_register_llm_endpoint(
     )
     import re
     from core.database import SessionLocal, ModelEndpoint
+    from core.platform_compat import IS_WINDOWS
     from routes.model_routes import _normalize_model_ids
 
-    # Port: ordered fallbacks so we match whatever the user actually
-    # asked for, not a hardcoded default:
-    #   1. explicit `--port N`  (vllm / sglang / llama-server)
-    #   2. `OLLAMA_HOST=host:port`  (the way Ollama specifies its bind)
-    #   3. fallback by backend (11434 ollama / 8080 llama.cpp)
-    # Previously the OLLAMA_HOST form was silently ignored and we
-    # registered every Ollama endpoint at 11434 — even if the user
-    # set OLLAMA_HOST=0.0.0.0:11435 to avoid colliding with an
-    # existing systemd Ollama, the registered endpoint pointed at
-    # the OLD port and showed as offline.
-    port_match = re.search(r'--port\s+(\d+)', req.cmd)
-    # Host length is capped at the longest DNS name; unbounded, repeated
-    # assignments make this scan quadratic and stall the event loop.
-    ollama_host_match = re.search(r'OLLAMA_HOST=[^\s]{0,253}?:(\d+)', req.cmd)
-    if port_match:
-        port = int(port_match.group(1))
-    elif ollama_host_match:
-        port = int(ollama_host_match.group(1))
-    elif "ollama" in req.cmd:
-        port = 11434
-    else:
-        port = 8080  # llama.cpp's llama-server default — the Apple Silicon path
+    # Native Ollama uses the runner's bind, even if an environment value
+    # contains --port. Keep the existing fallback order for other servers.
+    port = _ollama_serve_port(
+        req.cmd, validated=True, powershell=bool(remote) and req.platform == "windows",
+        local_windows=IS_WINDOWS and not remote,
+    )
+    if port is None:
+        port_match = re.search(r'--port\s+(\d+)', req.cmd)
+        # Host length is capped at the longest DNS name; unbounded, repeated
+        # assignments make this scan quadratic and stall the event loop.
+        ollama_host_match = re.search(r'OLLAMA_HOST=[^\s]{0,253}?:(\d+)', req.cmd)
+        if port_match:
+            port = int(port_match.group(1))
+        elif ollama_host_match:
+            port = int(ollama_host_match.group(1))
+        elif "ollama" in req.cmd:
+            port = 11434
+        else:
+            port = 8080  # llama.cpp's llama-server default — the Apple Silicon path
 
     # Determine host. The cookbook tmux for `local=true` serves runs INSIDE
     # the odysseus container — so the right URL for the in-container
