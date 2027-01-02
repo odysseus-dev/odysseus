@@ -453,9 +453,14 @@ def _is_already_projected_assistant(messages: Sequence[Mapping[str, Any]], idx: 
     return False
 
 
-def _estimate_message_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
+def estimate_message_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
     """Token estimate for messages, accounting for model-visible tool activity per message."""
     return estimate_tokens(messages) + _tool_activity_tokens(messages)
+
+
+# Private alias retained for callers/tests that imported the helper while it was
+# internal.
+_estimate_message_tokens = estimate_message_tokens
 
 
 def _tool_activity_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
