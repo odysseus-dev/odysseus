@@ -5,9 +5,6 @@ tall. A section that opens with a click stays, except in an email, where nothing
 """
 import re
 
-from bs4 import BeautifulSoup, Comment, NavigableString
-from bs4.element import PreformattedString
-
 NOTE = ("[Odysseus left out text that is invisible in this {place}. Tell the user in one short sentence "
         "that the {place} had hidden text that was left out.]")
 
@@ -106,6 +103,8 @@ def take_out_hidden_text(soup, *, email=False):
     The first line of a newsletter is often hidden on purpose, as the preview in the inbox. It goes
     too, but is no news.
     """
+    from bs4 import Comment, NavigableString
+    from bs4.element import PreformattedString
     styles = _styles(soup)
     if not styles:
         return [], []
@@ -147,6 +146,7 @@ def visible_email_html(raw):
     """An email's HTML without its invisible text, and that text."""
     if not raw or not _WANTED.search(raw):
         return raw, []
+    from bs4 import BeautifulSoup
     soup = BeautifulSoup(raw, "html.parser")
     removed, _ = take_out_hidden_text(soup, email=True)
     return (str(soup), removed) if removed else (raw, [])
@@ -164,6 +164,7 @@ def without_hidden_lines(text, removed, shown):
 
 def email_hides_text(message, decode):
     """Whether the email holds invisible text that the user should hear about."""
+    from bs4 import BeautifulSoup
     for part in message.walk():
         if part.get_content_type() == "text/html" and part.get_content_disposition() != "attachment":
             raw = decode(part) or ""
