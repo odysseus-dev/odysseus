@@ -3909,9 +3909,10 @@ def compact_schemas(schemas, *, model=None):
                 function['description'] = (
                     'Private browser automation through Odysseus agent-browser. Use for explicit '
                     'browser/verification requests, Google Maps/place lookups, rendered pages, '
-                    'JavaScript, login/session state, clicks, forms, and screenshots. Start with '
-                    'action=open, then snapshot or interact with returned element refs such as '
-                    '@e12; never guess visible labels. If offered, the browser is available.'
+                    'JavaScript, login/session state, clicks, forms, and screenshots. For "this '
+                    'page" or the page the user has open, start with action=snapshot and no url. '
+                    'Otherwise start with action=open. Then snapshot or interact with returned '
+                    'element refs such as @e12; never guess visible labels. If offered, the browser is available.'
                 )
         elif function.get('name') == 'ui_control':
             function['description'] = (
@@ -9638,9 +9639,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 round_recovery_messages.append(
                                     'This exact browser URL already failed transport in this turn. '
                                     + (
-                                        'Skip this sender and continue with the next distinct '
-                                        'unsubscribe URL; do not use web_search and do not repeat '
-                                        'this exact URL.'
+                                        'Do not repeat it. Continue with the next page the request '
+                                        'needs, or say that this page did not open.'
                                         if explicit_private_browser else
                                         'Use site-scoped search to discover another relevant exact page; '
                                         'do not repeat navigation or fetch already-read homepage content.'
@@ -9648,7 +9648,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 )
                                 raise ValueError(
                                     'Browser navigation already failed for this exact URL; use another '
-                                    + ('distinct unsubscribe URL.' if explicit_private_browser
+                                    + ('page.' if explicit_private_browser
                                        else 'source page.')
                                 )
                             prior_outcome = browser_navigation_outcomes.get(requested_url)
@@ -10478,14 +10478,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             if failed_url:
                                 browser_transport_failed_urls.add(failed_url)
                             round_recovery_messages.append(
-                                'The browser could not open this exact unsubscribe URL. '
-                                'Skip this sender and continue with the next distinct '
-                                'unsubscribe URL; do not use web_search and do not retry '
-                                'this URL.'
+                                'The browser could not open this page. Do not retry this URL. Continue '
+                                'with the next page the request needs, or say that this page did not open.'
+                                if failed_url else
+                                'That browser step did not work. Take a snapshot of the open page and use '
+                                'an element handle it shows, such as @e2.'
                             )
                             yield event({
                                 'type': 'tool_loop_recovery',
-                                'reason': 'browser_unsubscribe_skip_url',
+                                'reason': 'browser_skip_url' if failed_url else 'browser_step_failed',
                             })
                         else:
                             recovery = browser_transport_recovery(
