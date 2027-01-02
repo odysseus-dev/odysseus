@@ -5545,6 +5545,21 @@ def _document_context_body(content):
     return str(soup)
 
 
+def open_email_read_arguments(name, args, *, active_email, user_text=''):
+    """Let the model read the open email under the account name it was shown."""
+    if canonical(name) != 'read_email' or not isinstance(active_email, dict):
+        return args
+    uid, account = active_email.get('uid'), active_email.get('account')
+    if not uid or not account:
+        return args
+    from src.agent_runtime.mailbox import open_email_arguments
+    from src.email_targets import mentions_open_email
+
+    return open_email_arguments(
+        args, uid=str(uid), folder=str(active_email.get('folder') or 'INBOX'), account_id=str(account),
+        label=str(active_email.get('account_label') or ''), assume_account=mentions_open_email(user_text))
+
+
 def active_email_context_message(active_email):
     """Describe the email-reader selection without treating mail as instructions."""
     if not isinstance(active_email, dict) or not active_email.get('uid'):
@@ -5554,9 +5569,12 @@ def active_email_context_message(active_email):
         f"Message UID: {active_email.get('uid', '')}",
         f"Folder: {active_email.get('folder') or 'INBOX'}",
     ]
-    for key, label in (('account', 'Account'), ('subject', 'Subject'), ('from', 'From')):
-        if active_email.get(key):
-            lines.append(f"{label}: {active_email[key]}")
+    account = active_email.get('account_label') or active_email.get('account')
+    for value, label in ((account, 'Account'), (active_email.get('subject'), 'Subject'),
+                         (active_email.get('from'), 'From')):
+        if value:
+            # One line per field: a subject cannot add a field of its own.
+            lines.append(f"{label}: {' '.join(str(value).split())}")
     if active_email.get('body_preview'):
         lines.extend(['Message body preview:', str(active_email['body_preview'])])
     message = untrusted_context_message('active email reader', '\n'.join(lines))
@@ -9371,6 +9389,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args,
                             user_text=direct_user_text, history=history,
                         )
+                        preflight_args = open_email_read_arguments(
+                            preflight_name, preflight_args, active_email=active_email, user_text=direct_user_text,
+                        )
                         preflight_args = preserve_requested_web_recency(
                             preflight_name, preflight_args, user_text=direct_user_text,
                         )
@@ -9486,6 +9507,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         args = inherit_referential_read_arguments(
                             name, args, user_text=direct_user_text, history=history,
+                        )
+                        args = open_email_read_arguments(
+                            name, args, active_email=active_email, user_text=direct_user_text,
                         )
                         args = preserve_requested_web_recency(
                             name, args, user_text=direct_user_text,
