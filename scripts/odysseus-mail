@@ -72,6 +72,7 @@ try:
         _extract_text, _extract_html,
         _list_attachments_from_msg,
     )
+    from src.email_mime import decode_address_header
     from routes.email_pollers import (
         _scheduled_poll_once, _run_auto_summarize_once,
     )
@@ -160,7 +161,7 @@ def cmd_list(args) -> None:
                     continue
                 msg = email_mod.message_from_bytes(raw_header)
                 subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
+                sender = decode_address_header(msg.get("From", "unknown"), _decode_header)
                 from email.utils import parseaddr, parsedate_to_datetime
                 sender_name, sender_addr = parseaddr(sender)
                 date_raw = msg.get("Date", "")
@@ -203,9 +204,9 @@ def cmd_read(args) -> None:
         raw = msg_data[0][1]
         msg = email_mod.message_from_bytes(raw)
         headers = {
-            "from": _decode_header(msg.get("From", "")),
-            "to": _decode_header(msg.get("To", "")),
-            "cc": _decode_header(msg.get("Cc", "")),
+            "from": decode_address_header(msg.get("From", ""), _decode_header),
+            "to": decode_address_header(msg.get("To", ""), _decode_header),
+            "cc": decode_address_header(msg.get("Cc", ""), _decode_header),
             "subject": _decode_header(msg.get("Subject", "")),
             "date": msg.get("Date", ""),
             "message_id": msg.get("Message-ID", ""),

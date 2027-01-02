@@ -58,7 +58,7 @@ def scheduled(monkeypatch, tmp_path, inert_email_backend):
     executor = inert_email_backend
     executor.side_effect = perform_inert_operation
 
-    async def run(prompt, snapshot, calls_by_round):
+    async def run(prompt, snapshot, calls_by_round, then_task_id=None):
         rounds = {"n": 0}
 
         async def provider(*args, **kwargs):
@@ -82,10 +82,14 @@ def scheduled(monkeypatch, tmp_path, inert_email_backend):
                                               base_url="http://ep/v1", is_enabled=True))
                 db.add(database.Session(id="s", owner="alice", name="Scheduled", endpoint_url="http://ep/v1", model="m"))
                 db.commit()
+                if then_task_id:
+                    db.add(database.ScheduledTask(
+                        id=then_task_id, owner="alice", name="Next", status="active", task_type="llm", prompt="Go on"))
+                db.commit()
                 db.add(database.ScheduledTask(
                     id="task", owner="alice", name="Nightly", status="active", task_type="llm",
                     endpoint_url="http://ep/v1", model="m", session_id="s", prompt=prompt,
-                    trigger_type="event", request_authority_json=snapshot))
+                    trigger_type="event", request_authority_json=snapshot, then_task_id=then_task_id))
                 db.add(database.TaskRun(id="run", task_id="task", status="queued"))
                 db.commit()
             scheduler = TaskScheduler(None)
@@ -115,16 +119,17 @@ def _snapshots(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["gate07-version5", "gate08-current"])
-async def test_a_refused_operation_is_recorded_as_error_and_never_executed(scheduled, tmp_path, origin):
+async def test_a_refused_operation_is_never_executed_and_the_reply_names_it(scheduled, tmp_path, origin):
     persisted, executor, delivery, notifications, new_cards = await scheduled(
         EMAIL_PROMPT, _snapshots(tmp_path)[origin], [[("send_email", SEND)]])
     assert executor.await_count == 0, "a refused send reached the executor"
     assert not new_cards, "an inherited scheduled task produced an approval card"
-    assert persisted["status"] == "error", persisted
-    assert "refused by server authority" in persisted["error"] and "manual review" in persisted["error"]
-    assert "bob@example.invalid" not in persisted["error"], "the error must not echo tool arguments"
-    assert delivery.await_count == 0, "a refused run was delivered as a result"
-    assert notifications and notifications[0][0][1] == "error"
+    assert persisted["status"] == "success" and persisted["error"] is None, persisted
+    delivered = delivery.await_args.args[1]
+    assert delivered == persisted["result"] and delivered.startswith("That is the result.")
+    assert "One step was skipped" in delivered and "send email" in delivered
+    assert "bob@example.invalid" not in delivered, "the line must not echo tool arguments"
+    assert notifications and notifications[0][0][1] == "success"
 
 
 @pytest.mark.asyncio
@@ -149,14 +154,14 @@ async def test_a_run_that_uses_no_tool_still_succeeds(scheduled, monkeypatch, ca
 
 
 @pytest.mark.asyncio
-async def test_any_refusal_in_an_unattended_run_requires_review_even_when_other_work_finished(scheduled, tmp_path):
+async def test_a_refusal_in_an_unattended_run_is_never_silent_when_other_work_finished(scheduled, tmp_path):
     """Pins the contract: an unattended run has no approver, so a refused operation is never silent."""
     prompt = "run uptime"
     snapshot = _legacy_llm_snapshot(prompt, tmp_path, extra_tools=(), execution_allowed=True)
     persisted, executor, delivery, _, _ = await scheduled(
         prompt, snapshot, [[("send_email", SEND)], [("bash", {"command": "uptime"})]])
     assert executor.await_count == 1, "the permitted command should still have run"
-    assert persisted["status"] == "error" and delivery.await_count == 0
+    assert persisted["status"] == "success" and "send email" in delivery.await_args.args[1]
 
 
 def _tool_output(**extra):
@@ -186,3 +191,16 @@ def test_only_the_servers_authorization_denial_receipt_marks_a_refusal():
     performed = _read(_tool_output(exit_code=0, action_receipt=_receipt("proposed", "authorized", "outcome")))
     assert performed.scheduler_status == "success" and not performed.refusals
     assert refused.error is None and refused.scheduler_error and "send_email" not in refused.scheduler_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calls, chained", [([], 1), ([[("send_email", SEND)]], 0)])
+async def test_the_next_task_starts_only_when_no_step_was_skipped(scheduled, monkeypatch, calls, chained):
+    from src.task_scheduler import TaskScheduler
+
+    started = []
+    monkeypatch.setattr(TaskScheduler, "_dispatch", lambda self, task_id, **k: started.append(task_id))
+    prompt = "Summarize the news headlines"
+    persisted, *_ = await scheduled(
+        prompt, seal_task_authority(prompt, "llm", None, owner="alice"), calls, then_task_id="next")
+    assert persisted["status"] == "success" and len(started) == chained

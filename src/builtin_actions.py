@@ -869,6 +869,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
         from routes.email_helpers import (
             SCHEDULED_DB,
             _decode_header,
+            _decode_address_header,
             _email_cache_owner_clause,
             _extract_reply,
             _extract_text,
@@ -1041,7 +1042,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                         continue
                     msg = _email_mod.message_from_bytes(raw)
                     subject = _decode_header(msg.get("Subject", ""))
-                    sender = _decode_header(msg.get("From", ""))
+                    sender = _decode_address_header(msg.get("From", ""))
                     body = (_extract_text(msg) or "").strip()
                     examined += 1
                     if len(body) < 80:
@@ -1646,7 +1647,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         import json as _json
 
         from core.database import SessionLocal, CalendarEvent, CalendarCal, Note
-        from routes.email_helpers import _imap_connect, _decode_header
+        from routes.email_helpers import _imap_connect, _decode_address_header, _decode_header
         from sqlalchemy import and_, or_
 
         # ----- Calendar: today's events -----
@@ -1715,7 +1716,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
                         hdr = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
                         parsed = _email.message_from_bytes(hdr)
                         subject = _decode_header(parsed.get("Subject") or "") or "(no subject)"
-                        from_raw = _decode_header(parsed.get("From") or "") or "?"
+                        from_raw = _decode_address_header(parsed.get("From") or "") or "?"
                         # Extract just the display name if "Name <addr>" form
                         if "<" in from_raw:
                             name = from_raw.split("<", 1)[0].strip().strip('"') or from_raw
@@ -2273,7 +2274,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         from datetime import datetime as _dt, timedelta as _td
         from pathlib import Path as _P
         from core.database import SessionLocal as _SL, EmailAccount as _EA
-        from routes.email_helpers import _imap_connect, _decode_header
+        from routes.email_helpers import _imap_connect, _decode_address_header, _decode_header
         from src.llm_core import llm_call_async_with_fallback
 
         # Per-owner state file so multi-user runs don't clobber each other's
@@ -2552,7 +2553,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                                 results.pop()
                                 continue
                             subject = _decode_header(msg.get("Subject") or "")
-                            from_raw = _decode_header(msg.get("From") or "")
+                            from_raw = _decode_address_header(msg.get("From") or "")
                             header_blob = "\n".join(
                                 f"{name}: {msg.get(name, '')}"
                                 for name in (

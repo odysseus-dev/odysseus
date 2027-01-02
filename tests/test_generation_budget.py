@@ -397,3 +397,157 @@ def test_history_is_trimmed_by_what_the_provider_counted(monkeypatch):
     assert allowance == 1024
     assert limit // 3 < used <= limit - allowance  # uses the window, and leaves room to answer
     assert kept > 2
+
+
+AJAX = "pewdsiepie/Ajax-9B-MLX-4bit"
+AJAX_URL = "http://127.0.0.1:1/v1"
+
+
+@pytest.fixture
+def ajax_server(monkeypatch):
+    """A local server whose window can change, and the requests that reach it."""
+    from src import model_context, model_customization
+
+    class Server:
+        window = 128000
+        known = True
+        override = None
+        lookups = 0
+        payloads = []
+
+        def query(self, url, model):
+            self.lookups += 1
+            return self.window, self.known
+
+    server = Server()
+    server.payloads = []
+    monkeypatch.setattr(model_context, "_recent_context_cache", {})
+    monkeypatch.setattr(model_context, "_RECENT_CONTEXT_SECONDS", 0.0)
+    monkeypatch.setattr(model_context, "_query_context_length", server.query)
+    monkeypatch.setattr(model_customization, "context_window_override", lambda url, model: server.override)
+    return server
+
+
+def _sent_by_stream(monkeypatch, server, max_tokens=0):
+    """The output budget of the request a direct ``stream_llm`` call builds (skill tests)."""
+    async def inner(url, model, messages, **options):
+        server.payloads.append(llm_core._openai_stream_payload(
+            url, url, "openai", model, messages, 0.3, options["max_tokens"], None, None, False, None))
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(llm_core, "_stream_llm_inner", inner)
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm(
+            AJAX_URL, AJAX, [{"role": "user", "content": "work"}], max_tokens=max_tokens)]
+
+    asyncio.run(run())
+    return server.payloads[-1]["max_tokens"]
+
+
+@pytest.mark.parametrize("window, known, budget", [
+    (4096, True, 1024), (16384, True, 2048), (32768, True, 4096),
+    (65536, True, 8192), (262144, True, 8192), (128000, False, 8192),
+])
+def test_ajax_without_a_budget_gets_one_that_fits_the_window(monkeypatch, ajax_server, window, known, budget):
+    # Nothing has looked the window up before: a skill test is often the first request.
+    ajax_server.window, ajax_server.known = window, known
+    assert _sent_by_stream(monkeypatch, ajax_server) == budget
+
+
+def test_ajax_default_budget_follows_the_admin_window(monkeypatch, ajax_server):
+    ajax_server.override = 16384
+    assert _sent_by_stream(monkeypatch, ajax_server) == 2048
+    assert ajax_server.lookups == 0
+
+
+def test_ajax_default_budget_follows_a_restarted_server(monkeypatch, ajax_server):
+    from src.model_context import get_context_length
+
+    ajax_server.window = 65536
+    get_context_length(AJAX_URL + "/chat/completions", AJAX)
+    assert _sent_by_stream(monkeypatch, ajax_server) == 8192
+    ajax_server.window = 16384
+    assert _sent_by_stream(monkeypatch, ajax_server) == 2048
+    ajax_server.window, ajax_server.known = 128000, False
+    assert _sent_by_stream(monkeypatch, ajax_server) == 8192
+
+
+def test_ajax_keeps_an_explicit_budget(monkeypatch, ajax_server):
+    ajax_server.window = 16384
+    assert _sent_by_stream(monkeypatch, ajax_server, max_tokens=600) == 600
+    assert ajax_server.lookups == 0
+
+
+@pytest.mark.parametrize("url, model", [
+    ("http://127.0.0.1:1/v1", "llama3.1"),
+    ("https://api.example.com/v1", AJAX),
+    ("http://127.0.0.1:11434/api", AJAX),
+])
+def test_other_models_and_servers_get_no_default_budget(ajax_server, url, model):
+    assert llm_core._default_output_budget(url, model, 0) == 0
+    assert ajax_server.lookups == 0
+
+
+def _chat(provider, monkeypatch, content="work"):
+    monkeypatch.setattr(llm_core, "stream_llm", provider)
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm_with_fallback(
+            [(AJAX_URL, AJAX, {})], [{"role": "user", "content": content}], max_tokens=0)]
+
+    return asyncio.run(run())
+
+
+def test_ajax_default_budget_is_fitted_to_a_nearly_full_chat(monkeypatch, ajax_server):
+    ajax_server.window = 32768
+    sent = []
+
+    async def provider(url, model, messages, **options):
+        sent.append((options["max_tokens"], llm_core.get_context_length(url, model)))
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(llm_core, "get_context_length", lambda url, model: ajax_server.window)
+    _chat(provider, monkeypatch, content="word " * 20000)
+    assert 1 <= sent[0][0] < 4096
+
+
+def test_ajax_chat_without_a_budget_recovers_from_a_rejected_one(monkeypatch, ajax_server):
+    sent = []
+
+    async def provider(url, model, messages, **options):
+        sent.append(options["max_tokens"])
+        if len(sent) == 1:
+            yield ('event: error\ndata: {"status": 400, "text": "maximum context length is 32768; '
+                   'request has 28000 input tokens"}\n\n')
+            return
+        yield 'data: {"delta": "recovered"}\n\n'
+        yield "data: [DONE]\n\n"
+
+    chunks = _chat(provider, monkeypatch)
+    assert sent[0] == 8192
+    assert 1 <= sent[1] <= 4096
+    assert any("recovered" in chunk for chunk in chunks)
+
+
+def test_ajax_async_call_without_a_budget_gets_the_default(monkeypatch, ajax_server):
+    seen = {}
+
+    async def collect(stream, *args, **kwargs):
+        await stream.aclose()
+        return "ok", AJAX
+
+    def fake_stream(url, model, messages, **options):
+        seen.update(options)
+
+        async def empty():
+            yield ""
+        return empty()
+
+    llm_core._response_cache.clear()
+    ajax_server.window = 32768
+    monkeypatch.setattr(llm_core, "_collect_streamed_text", collect)
+    monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
+    asyncio.run(llm_core.llm_call_async(
+        AJAX_URL, AJAX, [{"role": "user", "content": "work"}], max_tokens=0, stream=True))
+    assert seen["max_tokens"] == 4096

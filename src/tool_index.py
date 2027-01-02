@@ -343,6 +343,8 @@ class ToolIndex:
         # believed it had only email tools and refused web/other tasks (#1707).
         frozenset({"email", "emails", "mail", "mails", "gmail", "googlemail", "message", "messages", "send", "reply", "replies", "inbox", "unread"}):
             {"list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment", "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "send_email", "reply_to_email", "bulk_email", "block_sender", "manage_email_state", "delete_email", "archive_email", "mark_email_read", "resolve_contact", "ui_control"},
+        frozenset({"endpoint", "endpoints"}):
+            {"manage_endpoints"},
         frozenset({"calendar", "event", "meeting", "schedule", "appointment"}):
             {"manage_calendar"},
         # Detached background `bash` jobs (#!bg): check on / read output / kill.
@@ -526,20 +528,17 @@ class ToolIndex:
             {"create_document", "edit_document", "update_document"},
     }
 
-    def get_tools_for_query(
-        self, query: str, k: int = 8, always_include: Optional[Set[str]] = None
-    ) -> Set[str]:
-        """Get the set of tool names to include for a given user query."""
-        base = set(always_include or ALWAYS_AVAILABLE)
-        retrieved = self.retrieve(query, k=k)
-        base.update(retrieved)
+    @classmethod
+    def hinted_tools(cls, query: str) -> Set[str]:
+        """Tools the wording itself points to. Needs no embedding model."""
+        base: Set[str] = set()
         # Keyword-based force-include for common intents. Match on word
         # boundaries, not raw substrings, so short hints like "fix", "line",
         # "serve", "reply" or "unread" don't fire inside unrelated words
         # ("prefix", "deadline"/"online", "observe"/"reserve", "replying",
         # "unreadable"). Same word-boundary matching used in topic_analyzer.
         ql = query.lower()
-        for keywords, tools in self._KEYWORD_HINTS.items():
+        for keywords, tools in cls._KEYWORD_HINTS.items():
             if any(re.search(rf"\b{re.escape(kw)}\b", ql) for kw in keywords):
                 base.update(tools)
         for tool, phrases in NON_LATIN_LITERAL_TOOL_HINTS.items():
@@ -550,13 +549,23 @@ class ToolIndex:
         # daily/nightly/etc., or a clock time like "at 7:30 am" / "7am", which
         # all signal a recurring/scheduled task. Force-include manage_tasks so
         # the agent can actually create the cron job instead of fumbling.
-        if self._SCHEDULE_RE.search(ql) and not self._CALENDAR_EVENT_RE.search(ql):
+        if cls._SCHEDULE_RE.search(ql) and not cls._CALENDAR_EVENT_RE.search(ql):
             base.add("manage_tasks")
         # URL/site requests need web tools even when embedding retrieval is
         # stubbed/unavailable. Keep this structural, not always-on, so trivial
         # prompts do not drag web schemas into the agent context.
-        if self._WEB_RE.search(query):
+        if cls._WEB_RE.search(query):
             base.update({"web_search", "web_fetch"})
+        return base
+
+    def get_tools_for_query(
+        self, query: str, k: int = 8, always_include: Optional[Set[str]] = None
+    ) -> Set[str]:
+        """Get the set of tool names to include for a given user query."""
+        base = set(always_include or ALWAYS_AVAILABLE)
+        base.update(self.retrieve(query, k=k))
+        base.update(self.hinted_tools(query))
+        ql = query.lower()
         # Hardware-aware model recommendations are fulfilled by the Cookbook
         # hwfit API, not by the generic endpoint/model catalog. Keep app_api in
         # the caller-selected surface for natural variants such as "best model
