@@ -48,6 +48,7 @@ def _stub_sync_deps(monkeypatch):
     cal_routes_mod._ensure_positive_duration = lambda start, end, all_day: end
     cal_routes_mod._end_without_dtend = lambda comp, start, all_day: start
     cal_routes_mod._source_tzid = lambda dt: None
+    cal_routes_mod._is_cancelled = lambda comp: False
     if "routes" not in sys.modules:
         monkeypatch.setitem(sys.modules, "routes", routes_mod)
     monkeypatch.setitem(sys.modules, "routes.calendar_routes", cal_routes_mod)

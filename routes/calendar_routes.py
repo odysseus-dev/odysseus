@@ -87,6 +87,11 @@ def _end_without_dtend(comp, start_dt, all_day):
     return _ensure_positive_duration(start_dt, start_dt + span, all_day)
 
 
+
+def _is_cancelled(comp) -> bool:
+    """True when a VEVENT says STATUS:CANCELLED (the meeting was called off)."""
+    return str(comp.get("status", "")).strip().upper() == "CANCELLED"
+
 # Single-user fallback identity. Used only when:
 #   1. The app is configured for single-user (no auth middleware), AND
 #   2. The request didn't resolve to an authenticated user.
@@ -1873,6 +1878,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     is_utc=row_is_utc,
                     rrule=(comp.get("rrule").to_ical().decode() if comp.get("rrule") else ""),
                     tzid=None if all_day else _source_tzid(dt_val),
+                    status="cancelled" if _is_cancelled(comp) else "confirmed",
                 )
                 db.add(ev)
                 event_uids.append(uid_val)
