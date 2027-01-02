@@ -46,8 +46,12 @@ def _ics_naive_dtstart(dt):
 def _source_tzid(dt) -> str | None:
     """IANA zone name of an imported tz-aware DTSTART, or None for naive/UTC values."""
     tz = getattr(dt, "tzinfo", None) if isinstance(dt, datetime) else None
-    name = getattr(tz, "key", None) or getattr(tz, "zone", None)
-    if not name or name.upper() in {"UTC", "ETC/UTC"}:
+    return _valid_tzid(getattr(tz, "key", None) or getattr(tz, "zone", None))
+
+
+def _valid_tzid(name) -> str | None:
+    """Return a non-UTC IANA zone name, or None when it is missing, UTC or unknown."""
+    if not isinstance(name, str) or not name or name.upper() in {"UTC", "ETC/UTC"}:
         return None
     try:
         ZoneInfo(name)
@@ -238,6 +242,7 @@ class EventCreate(BaseModel):
     rrule: Optional[str] = None
     color: Optional[str] = None  # per-event color override
     reminder_minutes: Optional[int] = None
+    tzid: Optional[str] = None  # client's IANA zone; recurrences expand in it
 
 
 class EventUpdate(BaseModel):
@@ -250,6 +255,7 @@ class EventUpdate(BaseModel):
     rrule: Optional[str] = None
     color: Optional[str] = None
     reminder_minutes: Optional[int] = None
+    tzid: Optional[str] = None
 
 
 # ── Helpers ──
@@ -1525,6 +1531,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 dtend=dtend,
                 all_day=data.all_day,
                 is_utc=_is_utc and not data.all_day,
+                tzid=_valid_tzid(data.tzid) if _is_utc and not data.all_day else None,
                 rrule=data.rrule or "",
                 color=data.color or None,
                 caldav_sync_pending="create" if cal.source == "caldav" else None,
@@ -1588,6 +1595,10 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 # off if start arrives naive but end was UTC — only escalate.
                 if _s_utc:
                     ev.is_utc = True
+                # Imported/CalDAV rows keep their source zone; form-created
+                # rows had none, so their recurrences expanded in UTC.
+                if _s_utc and not ev.tzid:
+                    ev.tzid = _valid_tzid(data.tzid)
             if data.dtend is not None:
                 ev.dtend, _e_utc = _parse_dt_pair(data.dtend)
                 if _e_utc:
