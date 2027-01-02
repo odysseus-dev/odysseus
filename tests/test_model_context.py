@@ -335,3 +335,31 @@ class TestGetContextLength:
 
         endpoint = "http://100.117.136.97:34521/v1/chat/completions"
         assert model_context.get_context_length(endpoint, "unknown-proxy-model") == model_context.DEFAULT_CONTEXT
+
+    def test_model_ctx_from_entry_accepts_ctx_len(self):
+        assert model_context._model_ctx_from_entry({"id": "local-model", "ctx_len": 36864}) == 36864
+        assert model_context._model_ctx_from_entry({"id": "local-model", "meta": {"ctx_len": 16384}}) == 16384
+        assert model_context._model_ctx_from_entry({"id": "local-model", "ctx_len": 0}) is None
+
+    def test_local_endpoint_reads_ctx_len_from_v1_models(self, monkeypatch):
+        _install_endpoint_db(monkeypatch, [
+            types.SimpleNamespace(
+                base_url="http://127.0.0.1:8082/v1",
+                endpoint_kind="local",
+                api_key=None,
+                is_enabled=True,
+            )
+        ])
+
+        def fake_get(url, *args, **kwargs):
+            if url.endswith("/v1/models"):
+                return _FakeResp({"data": [{"id": "custom-local-model", "ctx_len": 36864}]})
+            return _FakeResp({}, ok=False)
+
+        monkeypatch.setattr(model_context.httpx, "get", fake_get)
+
+        ctx, known = model_context.get_context_length_known(
+            "http://127.0.0.1:8082/v1/chat/completions",
+            "custom-local-model",
+        )
+        assert (ctx, known) == (36864, True)

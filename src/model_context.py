@@ -382,6 +382,7 @@ def _model_ctx_from_entry(m: dict) -> Optional[int]:
         "max_model_len",
         "max_context_length",
         "max_seq_len",
+        "ctx_len",
     ):
         val = m.get(field)
         if val and isinstance(val, (int, float)) and val > 0:
@@ -389,7 +390,7 @@ def _model_ctx_from_entry(m: dict) -> Optional[int]:
     meta = m.get("meta") or m.get("model_extra") or {}
     if isinstance(meta, dict):
         # n_ctx is the actual serving context (set via -c flag in llama.cpp)
-        for field in ("n_ctx", "context_length", "context_window", "max_model_len"):
+        for field in ("n_ctx", "ctx_len", "context_length", "context_window", "max_model_len"):
             val = meta.get(field)
             if val and isinstance(val, (int, float)) and val > 0:
                 return int(val)
