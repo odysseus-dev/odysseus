@@ -892,6 +892,7 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
+    ("POST",   "/api/cookbook/hf-token"),
     # Host-control routes: package install, engine rebuild, and process
     # signalling should not be reachable through the generic API bridge.
     ("POST",   "/api/cookbook/packages/install"),
@@ -1064,6 +1065,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": f"Don't {method} {path} via app_api - use the email tools, such as `send_email`, `archive_email`, `delete_email` or `bulk_email`.", "exit_code": 1}
         if "/api/email/accounts" in path_lower:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
+        if "/api/cookbook/hf-token" in path_lower:
+            return {"error": "Don't POST /api/cookbook/hf-token via app_api - the Hugging Face token can only be saved from Cookbook > Settings.", "exit_code": 1}
         if "/api/cookbook/packages/install" in path_lower:
             return {"error": "Don't POST /api/cookbook/packages/install via app_api - package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
         if "/api/cookbook/rebuild-engine" in path_lower:

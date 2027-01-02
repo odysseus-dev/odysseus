@@ -127,12 +127,47 @@ def test_save_leaves_a_corrupt_state_file_untouched(tmp_path):
     assert path.read_text(encoding="utf-8") == garbage
 
 
-def test_save_replaces_a_non_object_env(tmp_path):
+def test_save_rejects_a_non_object_env_without_clobbering(tmp_path):
     path = _state_file(tmp_path)
-    _write_state(tmp_path, {"env": "stale", "tasks": [{"sessionId": "keep-me"}]})
-    save_stored_hf_token(TOKEN, state_path=path)
-    assert _read_state(tmp_path)["tasks"] == [{"sessionId": "keep-me"}]
+    raw = json.dumps({"env": "stale", "tasks": [{"sessionId": "keep-me"}]})
+    path.write_text(raw, encoding="utf-8")
+    with pytest.raises(HTTPException) as exc:
+        save_stored_hf_token(TOKEN, state_path=path)
+    assert exc.value.status_code == 500
+    assert path.read_text(encoding="utf-8") == raw
+    assert str(path) not in str(exc.value.detail)
+
+
+def test_save_accepts_empty_or_whitespace_state_file(tmp_path):
+    path = _state_file(tmp_path)
+    path.write_text("  \n\t ", encoding="utf-8")
+    assert save_stored_hf_token(TOKEN, state_path=path) == TOKEN
     assert load_stored_hf_token(state_path=path) == TOKEN
+
+
+def test_save_rejects_symlink_state_file(tmp_path):
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    link = _state_file(tmp_path)
+    link.symlink_to(target)
+    with pytest.raises(HTTPException) as exc:
+        save_stored_hf_token(TOKEN, state_path=link)
+    assert exc.value.status_code == 500
+    assert link.is_symlink()
+    assert target.read_text(encoding="utf-8") == "{}"
+    assert str(link) not in str(exc.value.detail)
+
+
+def test_save_rejects_duplicate_json_keys_and_sanitizes_500_detail(tmp_path):
+    path = _state_file(tmp_path)
+    raw = '{"env": {}, "env": {"hfToken": "enc:old"}}'
+    path.write_text(raw, encoding="utf-8")
+    with pytest.raises(HTTPException) as exc:
+        save_stored_hf_token(TOKEN, state_path=path)
+    assert exc.value.status_code == 500
+    assert path.read_text(encoding="utf-8") == raw
+    assert "duplicate" not in str(exc.value.detail).lower()
+    assert str(path) not in str(exc.value.detail)
 
 
 # ── the route ──
@@ -286,7 +321,87 @@ def test_handler_awaits_the_explicit_save_before_showing_saved():
     assert "val.slice(0, 3) + '…' + val.slice(-3)" not in handler
 
 
+def test_handler_orders_state_mutation_and_persistence_after_save():
+    full = _js("cookbook.js")
+    start = full.index("const hfInput = document.getElementById('hwfit-hftoken');")
+    end = full.index("function _hfTokenMark(")
+    handler = full[start:end]
+    assert handler.index("const saved = await saveHfToken(val);") < handler.index("_envState.hfToken = val;")
+    assert "_hfTokenMark(hfInput, Boolean(_envState.hfTokenConfigured));" in handler
+    assert "_hfTokenMark(hfInput, false);" not in handler
+    assert "if (reqId !== hfSaveSeq) return;" in handler
+    assert "if (saved.ok && !saved.configured)" in handler
+    assert handler.index("_envState.hfTokenMasked = '';") < handler.index("await _persistEnvState();")
+    assert handler.index("_envState.hfTokenMasked = saved.masked;") < handler.rindex("await _persistEnvState();")
+
+
 def test_background_sync_redaction_is_untouched():
     running = _js("cookbookRunning.js")
     assert "const { hfToken, ...env } = safe.env;" in running
     assert "body: JSON.stringify(_stripStateSecrets(state))," in running
+
+
+@pytest.mark.asyncio
+async def test_hf_token_route_matches_native_control_and_app_api_blocklist(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import core.middleware as middleware
+    import src.tools.system as system_tools
+
+    assert ("POST", "/api/cookbook/hf-token") in system_tools._APP_API_BLOCKLIST_METHOD_PATH
+    blocked = await system_tools.do_app_api(
+        json.dumps({"action": "call", "method": "POST", "path": "/api/cookbook/hf-token", "body": {"token": TOKEN}})
+    )
+    assert blocked["exit_code"] == 1
+    assert "Cookbook > Settings" in blocked["error"]
+
+    state_path = _state_file(tmp_path)
+    monkeypatch.setattr(cookbook_routes, "COOKBOOK_STATE_FILE", str(state_path))
+
+    def _build_app(*, current_user=None):
+        app = FastAPI()
+        app.state.auth_manager = SimpleNamespace(
+            is_configured=True,
+            is_admin=lambda u: u == "admin",
+        )
+        if current_user is not None:
+            @app.middleware("http")
+            async def _attach_user(request, call_next):
+                request.state.current_user = current_user
+                return await call_next(request)
+        app.include_router(cookbook_routes.setup_cookbook_routes())
+        return app
+
+    # 1. AUTH_ENABLED=false, non-loopback caller must be denied by protect_native_control
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    with TestClient(_build_app(), client=("198.51.100.10", 50000)) as client:
+        resp = client.post("/api/cookbook/hf-token", json={"token": TOKEN})
+    assert resp.status_code == 403
+    assert "Anonymous native process control" in resp.json()["detail"]
+    assert not state_path.exists()
+
+    # 2. AUTH_ENABLED=false under ASGI root_path still enforces protect_native_control
+    with TestClient(_build_app(), root_path="/odysseus", client=("198.51.100.10", 50000)) as client:
+        resp = client.post("/api/cookbook/hf-token", json={"token": TOKEN})
+    assert resp.status_code == 403
+    assert "Anonymous native process control" in resp.json()["detail"]
+    assert not state_path.exists()
+
+    # 3. AUTH_ENABLED=true, INTERNAL_TOOL_USER must be denied by protect_native_control
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    with TestClient(_build_app(current_user=middleware.INTERNAL_TOOL_USER), client=("127.0.0.1", 50000)) as client:
+        resp = client.post("/api/cookbook/hf-token", json={"token": TOKEN})
+    assert resp.status_code == 403
+    assert "Internal shell execution" in resp.json()["detail"]
+    assert not state_path.exists()
+
+    # 4. AUTH_ENABLED=true, internal tool header with admin owner is still denied
+    with TestClient(_build_app(current_user="admin"), client=("127.0.0.1", 50000)) as client:
+        resp = client.post(
+            "/api/cookbook/hf-token",
+            json={"token": TOKEN},
+            headers={middleware.INTERNAL_TOOL_HEADER: "forged-or-internal"},
+        )
+    assert resp.status_code == 403
+    assert "Internal shell execution" in resp.json()["detail"]
+    assert not state_path.exists()

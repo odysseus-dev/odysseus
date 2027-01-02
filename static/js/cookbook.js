@@ -2881,26 +2881,33 @@ function _wireTabEvents(body) {
   // HF token — save on change
   const hfInput = document.getElementById('hwfit-hftoken');
   if (hfInput) {
+    let hfSaveSeq = 0;
     hfInput.addEventListener('change', async () => {
       const val = hfInput.value.trim();
       if (!val) return;
-      // In-session downloads read the live copy off _envState (they send it as a
-      // task payload, which the state sync's redaction never touches), so keep
-      // it regardless of whether the save lands. localStorage and the debounced
-      // sync both strip hfToken; only saveHfToken() can persist it.
-      _envState.hfToken = val;
+      const reqId = ++hfSaveSeq;
       const saved = await saveHfToken(val);
+      if (reqId !== hfSaveSeq) return;
       if (!saved.ok || !saved.configured) {
-        // The old code flashed Saved for a request that carried no token at
-        // all. Now the mark needs the server to say it holds the token, and the
-        // typed value stays visible so the user can retry.
-        _hfTokenMark(hfInput, false);
+        if (saved.ok && !saved.configured) {
+          _envState.hfToken = '';
+          _envState.hfTokenConfigured = false;
+          _envState.hfTokenMasked = '';
+          try { await _persistEnvState(); } catch {}
+          hfInput.placeholder = 'hf_...';
+        }
+        // Keep any previously stored checkmark intact on failed replacement,
+        // and leave the typed value visible so the user can edit and retry.
+        _hfTokenMark(hfInput, Boolean(_envState.hfTokenConfigured));
         _hfTokenFlash(hfInput, saved.error || 'Not saved', false);
         return;
       }
-      try { await _persistEnvState(); } catch {}
+      // Update in-memory state and metadata before persisting so localStorage
+      // gets the confirmed configured/masked values while stripping hfToken.
+      _envState.hfToken = val;
       _envState.hfTokenConfigured = saved.configured;
       _envState.hfTokenMasked = saved.masked;
+      try { await _persistEnvState(); } catch {}
       hfInput.placeholder = `Stored (${saved.masked || 'configured'}) - enter a new token to replace`;
       hfInput.value = '';
       _hfTokenMark(hfInput, true);
