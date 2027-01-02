@@ -25,6 +25,18 @@
       "icon": "4d013f83"
     },
     {
+      "label": "Rotate View",
+      "insert": "rotate view",
+      "hint": "Tool",
+      "kind": "Tool",
+      "toolId": "rotateview",
+      "toolAction": null,
+      "aliases": [
+        "rotateview"
+      ],
+      "icon": "82d49f08"
+    },
+    {
       "label": "Zoom",
       "insert": "zoom",
       "hint": "Tool",
@@ -772,6 +784,34 @@
     [
       "pick the hand brush",
       "hand"
+    ],
+    [
+      "Rotate View",
+      "rotateview"
+    ],
+    [
+      "ROTATE VIEW",
+      "rotateview"
+    ],
+    [
+      "rotateview",
+      "rotateview"
+    ],
+    [
+      "use the rotate view tool",
+      "rotateview"
+    ],
+    [
+      "switch to rotateview",
+      "rotateview"
+    ],
+    [
+      "select rotate view",
+      "rotateview"
+    ],
+    [
+      "pick the rotateview brush",
+      "rotateview"
     ],
     [
       "Zoom",
@@ -1715,7 +1755,7 @@
         "Rotate 180|Local",
         "Rotate 90|Local",
         "Rotate left|Local",
-        "Crop|Tool"
+        "Rotate View|Tool"
       ]
     ],
     [
@@ -1723,7 +1763,8 @@
       [
         "Rotate 180|Local",
         "Rotate 90|Local",
-        "Rotate left|Local"
+        "Rotate left|Local",
+        "Rotate View|Tool"
       ]
     ],
     [

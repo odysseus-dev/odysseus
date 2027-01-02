@@ -9,34 +9,30 @@
  * @returns {{x: number, y: number}}
  */
 import { state } from './state.js';
+import { canvasFrame, clientToCanvas } from './view-rotation.js';
 
 let _cachedCanvas = null;
-let _cachedRect = null;
-let _cachedRectTime = 0;
+let _cachedFrame = null;
+let _cachedFrameTime = 0;
 
 export function invalidateCanvasCoordsCache() {
   _cachedCanvas = null;
-  _cachedRect = null;
-  _cachedRectTime = 0;
+  _cachedFrame = null;
+  _cachedFrameTime = 0;
 }
 
 export function canvasCoords(e, canvas) {
   const now = performance.now();
-  let rect;
-  if (_cachedCanvas === canvas && _cachedRect && (state.drawing || (now - _cachedRectTime < 64))) {
-    rect = _cachedRect;
+  let frame;
+  if (_cachedCanvas === canvas && _cachedFrame && (state.drawing || (now - _cachedFrameTime < 64))) {
+    frame = _cachedFrame;
   } else {
-    rect = canvas.getBoundingClientRect();
+    frame = canvasFrame(canvas);
     _cachedCanvas = canvas;
-    _cachedRect = rect;
-    _cachedRectTime = now;
+    _cachedFrame = frame;
+    _cachedFrameTime = now;
   }
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
   const clientX = e.touches && e.touches.length ? e.touches[0].clientX : e.clientX;
   const clientY = e.touches && e.touches.length ? e.touches[0].clientY : e.clientY;
-  return {
-    x: (clientX - rect.left) * scaleX,
-    y: (clientY - rect.top) * scaleY,
-  };
+  return clientToCanvas(frame, canvas, clientX, clientY);
 }

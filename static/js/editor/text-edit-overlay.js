@@ -1,3 +1,4 @@
+import { canvasFrame, canvasToClient, rotateVector } from './view-rotation.js';
 /** Direct on-canvas editor for retained text layers. */
 
 function textFont(text) {
@@ -16,13 +17,16 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel, keep
 
   function position() {
     if (!input || !layer || !state.mainCanvas?.isConnected) return;
-    const canvasRect = state.mainCanvas.getBoundingClientRect();
+    const frame = canvasFrame(state.mainCanvas);
     const offset = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-    const scaleX = canvasRect.width / Math.max(1, state.mainCanvas.width);
-    const scaleY = canvasRect.height / Math.max(1, state.mainCanvas.height);
+    const scaleX = frame.width / Math.max(1, state.mainCanvas.width);
+    const scaleY = frame.height / Math.max(1, state.mainCanvas.height);
     const text = layer.text;
-    input.style.left = `${canvasRect.left + offset.x * scaleX}px`;
-    input.style.top = `${canvasRect.top + offset.y * scaleY}px`;
+    const corner = canvasToClient(frame, state.mainCanvas, offset.x, offset.y);
+    input.style.left = `${corner.x}px`;
+    input.style.top = `${corner.y}px`;
+    input.style.transformOrigin = '0 0';
+    input.style.transform = frame.angle ? `rotate(${frame.angle}deg)` : '';
     // Only rewrite the width when the model's frame width (or the zoom) changed.
     // Writing it every animation frame overwrote the native resize handle's
     // width before the ResizeObserver could report it, so the box could not be
@@ -43,9 +47,9 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel, keep
     input.style.color = 'transparent';
     input.style.webkitTextFillColor = 'transparent';
     if (handle) {
-      const rect = input.getBoundingClientRect();
-      handle.style.left = `${rect.right - 8}px`;
-      handle.style.top = `${rect.bottom - 8}px`;
+      const grip = rotateVector(input.offsetWidth, input.offsetHeight, frame.angle);
+      handle.style.left = `${corner.x + grip.x - 8}px`;
+      handle.style.top = `${corner.y + grip.y - 8}px`;
       handle.style.display = '';
     }
   }
@@ -115,17 +119,16 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel, keep
       if (!input || !layer || event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
-      const canvasRect = state.mainCanvas.getBoundingClientRect();
-      const scale = canvasRect.width / Math.max(1, state.mainCanvas.width);
-      const rect = input.getBoundingClientRect();
-      dragStart = { x: event.clientX, y: event.clientY, w: rect.width, h: rect.height, scale };
+      const scale = canvasFrame(state.mainCanvas).width / Math.max(1, state.mainCanvas.width);
+      dragStart = { x: event.clientX, y: event.clientY, w: input.offsetWidth, h: input.offsetHeight, scale };
       resizing = true;
       handle.setPointerCapture?.(event.pointerId);
     });
     handle.addEventListener('pointermove', (event) => {
       if (!dragStart || !input || !layer) return;
-      const w = Math.max(80, Math.round(dragStart.w + (event.clientX - dragStart.x)));
-      const h = Math.max(36, Math.round(dragStart.h + (event.clientY - dragStart.y)));
+      const moved = rotateVector(event.clientX - dragStart.x, event.clientY - dragStart.y, -(state.viewAngle || 0));
+      const w = Math.max(80, Math.round(dragStart.w + moved.x));
+      const h = Math.max(36, Math.round(dragStart.h + moved.y));
       input.style.width = `${w}px`;
       input.style.height = `${h}px`;
       appliedWidth = w;
@@ -135,7 +138,7 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel, keep
       if (!dragStart) return;
       dragStart = null;
       resizing = false;
-      if (input) appliedWidth = input.getBoundingClientRect().width;
+      if (input) appliedWidth = input.offsetWidth;
       input?.focus({ preventScroll: true });
     };
     handle.addEventListener('pointerup', endDrag);
@@ -143,9 +146,8 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel, keep
     document.body.appendChild(handle);
     resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
       if (!input || !layer) return;
-      const canvasRect = state.mainCanvas.getBoundingClientRect();
-      const scale = canvasRect.width / Math.max(1, state.mainCanvas.width);
-      const width = Math.max(1, input.getBoundingClientRect().width / Math.max(0.01, scale));
+      const scale = canvasFrame(state.mainCanvas).width / Math.max(1, state.mainCanvas.width);
+      const width = Math.max(1, input.offsetWidth / Math.max(0.01, scale));
       onInput?.(layer, input.value, input, width);
     }) : null;
     resizeObserver?.observe(input);

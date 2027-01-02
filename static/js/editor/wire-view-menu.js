@@ -17,6 +17,8 @@ export function wireViewMenu({ closeOtherTopbarMenus, registerDocClickAway, prec
     }
     const size = menu.querySelector('#ge-grid-size');
     if (size && document.activeElement !== size) size.value = String(state.gridSize || 16);
+    const angle = menu.querySelector('#ge-view-angle');
+    if (angle) angle.value = String(state.viewAngle || 0);
     const clear = menu.querySelector('[data-view-action="clear-guides"]');
     if (clear) clear.disabled = (state.guides?.vertical?.length || 0) + (state.guides?.horizontal?.length || 0) === 0;
     for (const panel of panelVisibility.list()) {
@@ -62,6 +64,10 @@ export function wireViewMenu({ closeOtherTopbarMenus, registerDocClickAway, prec
     rememberView(state);
     schedulePersist?.();
     composite();
+  });
+  menu.querySelector('#ge-view-angle')?.addEventListener('input', event => {
+    event.stopPropagation();
+    state.container?.querySelector('.ge-canvas-area')?._setViewAngle?.(event.target.value);
   });
   registerDocClickAway(event => {
     if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) menu.hidden = true;

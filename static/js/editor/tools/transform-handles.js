@@ -19,6 +19,7 @@
  * editor/tools/transform-drag.js calls `getHandleAt` and routes
  * pointer events.
  */
+import { canvasFrame, canvasToClient } from '../view-rotation.js';
 import { state } from '../state.js';
 import {
   hitTestTransformHandle,
@@ -89,6 +90,9 @@ export function syncOverlay(margin, extents = null) {
   state.transformOverlay.style.left = Math.round(state.mainCanvas.offsetLeft + left * state.zoom) + 'px';
   state.transformOverlay.style.top  = Math.round(state.mainCanvas.offsetTop  + top  * state.zoom) + 'px';
   state.transformOverlay.style.transform = state.mainCanvas.style.transform || 'none';
+  // A rotated view turns both around the middle of the canvas.
+  state.transformOverlay.style.transformOrigin =
+    `${(state.imgWidth / 2 - left) * state.zoom}px ${(state.imgHeight / 2 - top) * state.zoom}px`;
   return { left, top };
 }
 
@@ -121,11 +125,9 @@ function rotationHandleInside(frame) {
     const area = state.container && state.container.querySelector('.ge-canvas-area');
     if (area && !inside) {
       const aRect = area.getBoundingClientRect();
-      const mRect = state.mainCanvas.getBoundingClientRect();
-      const scaleX = mRect.width / state.mainCanvas.width;
-      const scaleY = mRect.height / state.mainCanvas.height;
-      const knobClientX = mRect.left + outside.x * scaleX;
-      const knobClientY = mRect.top + outside.y * scaleY;
+      const knob = canvasToClient(canvasFrame(state.mainCanvas), state.mainCanvas, outside.x, outside.y);
+      const knobClientX = knob.x;
+      const knobClientY = knob.y;
       if (knobClientY < aRect.top + 6) inside = true;
       if (knobClientX < aRect.left + 6 || knobClientX > aRect.right - 6) inside = true;
       const popupRect = state.transformPopup?.getBoundingClientRect?.();

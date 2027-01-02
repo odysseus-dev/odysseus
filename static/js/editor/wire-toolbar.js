@@ -345,7 +345,7 @@ export function wireToolbar({
         let cursor = 'crosshair';
         if (state.tool === 'move') cursor = `url("${moveCursorSvg}") 12 12, move`;
         else if (state.tool === 'eyedropper') cursor = `url("${eyedropperCursorSvg}") 2 22, crosshair`;
-        else if (state.tool === 'hand') cursor = 'grab';
+        else if (state.tool === 'hand' || state.tool === 'rotateview') cursor = 'grab';
         else if (state.tool === 'transform') cursor = 'default';
         else if (state.tool === 'zoom') cursor = 'zoom-in';
         else if (useCircle) cursor = 'none';

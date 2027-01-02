@@ -27,6 +27,7 @@ export function shortcutsPopupHTML() {
           <h5>Tools</h5>
           <div>${key('move')} Move</div>
           <div>${key('hand')} Hand <span style="opacity:0.5">(hold Space temporarily)</span></div>
+          <div>${key('rotateview')} Rotate view <span style="opacity:0.5">(Shift = 15° steps, double-click = straight)</span></div>
           <div><kbd>Arrow</kbd> Move 1 px <span style="opacity:0.5">(Shift = 10 px)</span></div>
           <div>${key('text')} Text</div>
           <div>${key('brush')} Brush</div>

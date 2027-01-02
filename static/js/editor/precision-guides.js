@@ -131,11 +131,13 @@ export function createPrecisionGuides({ canvasArea, composite, saveState, schedu
     if (frame) cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
       frame = null;
-      canvasArea.classList.toggle('ge-rulers-visible', !!state.rulersVisible);
-      corner.hidden = !state.rulersVisible;
-      horizontal.hidden = !state.rulersVisible;
-      vertical.hidden = !state.rulersVisible;
-      if (state.rulersVisible) {
+      // A ruler can only measure a straight picture.
+      const visible = !!state.rulersVisible && !state.viewAngle;
+      canvasArea.classList.toggle('ge-rulers-visible', visible);
+      corner.hidden = !visible;
+      horizontal.hidden = !visible;
+      vertical.hidden = !visible;
+      if (visible) {
         drawRuler(horizontal, 'horizontal');
         drawRuler(vertical, 'vertical');
       }

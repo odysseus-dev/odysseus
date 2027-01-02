@@ -466,6 +466,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/psd-export.js',
   '/static/js/editor/draw-dispatch.js',
   '/static/js/editor/lasso-overlay.js',
+  '/static/js/editor/view-rotation.js',
   '/static/js/editor/wand-selection.js',
   '/static/js/editor/sam-selection.js',
   '/static/js/editor/selection-commands.js',

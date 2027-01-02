@@ -6,6 +6,7 @@
 
 import { drawHistogram } from '../fx/histogram.js';
 import { applyCanvasPan } from '../canvas-navigation.js';
+import { canvasFrame, canvasToClient, clientToCanvas } from '../view-rotation.js';
 import {
   getRecentColors, suggestColorsFor, recordRecentColor, removeRecentColor, clearRecentColors,
 } from '../../colorPicker.js?v=20261231release104';
@@ -561,16 +562,18 @@ export function createColorPanels({
         const w = (state.imgWidth || source.width) * s;
         const h = (state.imgHeight || source.height) * s;
         ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, w, h);
-        const zoom = state.zoom || 1;
         const area = canvasArea?.getBoundingClientRect();
         if (area && area.width && area.height) {
-          const viewX = (-(state.panX || 0)) / zoom * s;
-          const viewY = (-(state.panY || 0)) / zoom * s;
-          const viewW = area.width / zoom * s;
-          const viewH = area.height / zoom * s;
+          const frame = canvasFrame(source);
           ctx.strokeStyle = '#ff5a5f';
           ctx.lineWidth = 1.5;
-          ctx.strokeRect(viewX, viewY, viewW, viewH);
+          ctx.beginPath();
+          for (const [x, y] of [[area.left, area.top], [area.right, area.top], [area.right, area.bottom], [area.left, area.bottom]]) {
+            const corner = clientToCanvas(frame, source, x, y);
+            ctx.lineTo(corner.x * s, corner.y * s);
+          }
+          ctx.closePath();
+          ctx.stroke();
         }
       } catch { /* not ready */ }
     }
@@ -581,14 +584,15 @@ export function createColorPanels({
     const mx = (event.clientX - rect.left) / rect.width * navCanvas.width;
     const my = (event.clientY - rect.top) / rect.height * navCanvas.height;
     const s = navScale();
-    const docX = mx / s;
-    const docY = my / s;
-    const zoom = state.zoom || 1;
     const area = canvasArea;
-    if (!area) return;
-    const panX = -docX * zoom + area.clientWidth / 2;
-    const panY = -docY * zoom + area.clientHeight / 2;
-    applyCanvasPan(state, area, panX, panY);
+    if (!area || !state.mainCanvas) return;
+    const box = area.getBoundingClientRect();
+    const point = canvasToClient(canvasFrame(state.mainCanvas), state.mainCanvas, mx / s, my / s);
+    applyCanvasPan(
+      state, area,
+      (state.panX || 0) + box.left + box.width / 2 - point.x,
+      (state.panY || 0) + box.top + box.height / 2 - point.y,
+    );
     drawNavigator();
   };
   let navDragging = false;
@@ -596,6 +600,13 @@ export function createColorPanels({
   navCanvas.addEventListener('pointermove', (event) => { if (navDragging) panFromNavigator(event); });
   navCanvas.addEventListener('pointerup', (event) => { navDragging = false; navCanvas.releasePointerCapture?.(event.pointerId); });
   navCanvas.addEventListener('pointerleave', () => { navDragging = false; });
+
+  // Follow zooming, and draw once when the panel is opened.
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(drawNavigator);
+    observer.observe(navCanvas);
+    if (state.mainCanvas) observer.observe(state.mainCanvas);
+  }
 
   const refresh = () => {
     refreshSwatches();
@@ -606,5 +617,5 @@ export function createColorPanels({
   };
   refresh();
 
-  return { swatches, gradients, channels, histogram, info, navigator, refresh };
+  return { swatches, gradients, channels, histogram, info, navigator, drawNavigator, refresh };
 }

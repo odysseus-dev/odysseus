@@ -1676,6 +1676,7 @@ function _buildEditor(container) {
 
   // Canvas events (mouse + touch + pinch-zoom + pan) — full
   // implementation in editor/canvas-events.js.
+  let refreshNavigator = null;
   canvasNavigation = wireCanvasEvents({
     signal,
     canvasArea,
@@ -1691,9 +1692,11 @@ function _buildEditor(container) {
     },
     syncZoomControls: () => _syncZoomControls(),
     onViewportChange: () => {
+      _invalidateCoordsCaches();
       _syncSelectionOverlay();
       if (state.transformActive) _drawTransformHandles();
       _precisionGuides?.redrawRulers();
+      refreshNavigator?.();
     },
     onTwoFingerTap: () => undo(),
     onThreeFingerTap: () => redo(),
@@ -1705,7 +1708,7 @@ function _buildEditor(container) {
   // implementation in editor/build/right-panel.js.
   const colorPanels = createColorPanels({
     state,
-    canvasArea: state.container?.querySelector('.ge-canvas-area'),
+    canvasArea,
     setColor: (hex) => {
       state.color = hex;
       const pick = document.querySelector('#ge-color-row .ge-color-picker');
@@ -1761,6 +1764,7 @@ function _buildEditor(container) {
     },
     endEdit: () => { panelEdit = ''; },
   });
+  refreshNavigator = colorPanels.drawNavigator;
   // Let the module-level _renderLayerPanel keep these panels fresh.
   _setSidePanelRefresh(() => { colorPanels.refresh(); studioPanels.refresh(); });
   const actionsPanel = createActionsPanel({
@@ -3331,6 +3335,7 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
   state.transformCenter = null;
   state.panX = 0;
   state.panY = 0;
+  state.viewAngle = 0;
   state.spacePanActive = false;
   state.navigationPanning = false;
   state.guides = { vertical: [], horizontal: [] };

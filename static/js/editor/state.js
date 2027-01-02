@@ -336,6 +336,8 @@ export const state = {
   zoom: 1,
   panX: 0,
   panY: 0,
+  // Degrees the view is turned. The picture itself stays as it is.
+  viewAngle: 0,
   spacePanActive: false,
   navigationPanning: false,
   rulersVisible: true,
