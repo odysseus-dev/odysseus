@@ -32,7 +32,28 @@ $ErrorActionPreference = 'Stop'
 try {
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
         Write-Host 'Installing the SSH server that comes with Windows. This can take a few minutes.'
-        Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null
+        try {
+            Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null
+        } catch {
+            Write-Host "Windows Update could not install OpenSSH: $_"
+        }
+        if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+            $winget = $null
+            $wingetCommand = Get-Command winget -ErrorAction SilentlyContinue
+            if ($wingetCommand) { $winget = $wingetCommand.Source }
+            if (-not $winget) {
+                $candidate = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+                if (Test-Path $candidate) { $winget = $candidate }
+            }
+            if (-not $winget) {
+                throw 'OpenSSH is not installed. Windows Update failed, and winget is not available. Install OpenSSH Server, then run this command again.'
+            }
+            Write-Host 'Installing OpenSSH with winget instead. This can take a few minutes.'
+            & $winget install --id Microsoft.OpenSSH.Preview -e --silent --accept-source-agreements --accept-package-agreements
+            if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+                throw "winget could not install OpenSSH (exit $LASTEXITCODE)."
+            }
+        }
     }
     Set-Service sshd -StartupType Automatic
     Start-Service sshd

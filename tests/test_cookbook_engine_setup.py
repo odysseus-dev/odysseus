@@ -133,6 +133,8 @@ def test_windows_connect_script_is_plain_ascii_and_reports_the_platform():
     script = (ROOT / "docker/connect-this-computer.ps1").read_bytes()
     assert script.isascii()  # Windows PowerShell garbles anything else that comes through a pipe
     assert b"echo $user windows > /app/data/cookbook_this_computer" in script
+    assert b"Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0'" in script
+    assert b"Microsoft.OpenSSH.Preview" in script
 
 
 @posix_shell
