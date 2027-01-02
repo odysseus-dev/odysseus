@@ -93,19 +93,20 @@ export function handleUIControl(uiData) {
 
     } else if (uiEvent === 'set_theme' || uiData.ui_event === 'set_theme') {
       var tm = themeModule;
-      if (tm && tm.THEMES && tm.applyColors && tm.save) {
+      if (tm) {
         var themeName = uiData.theme_name;
         if (themeName === 'chatgpt') themeName = 'gpt';  // renamed preset
-        var customThemes = tm.getCustomThemes ? tm.getCustomThemes() : {};
-        var colors = tm.THEMES[themeName] || customThemes[themeName] || uiData.colors;
-        if (colors) {
-          tm.applyColors(colors);
-          tm.save(themeName, colors);
-          var grid = document.getElementById('themeGrid');
-          if (grid) {
-            grid.querySelectorAll('.theme-swatch').forEach(function(s) { s.classList.remove('active'); });
-            var sw = grid.querySelector('[data-theme="' + themeName + '"]');
-            if (sw) sw.classList.add('active');
+        if (tm.applyThemeSelection) {
+          tm.applyThemeSelection(themeName, uiData.colors);
+        } else if (tm.THEMES && tm.applyColors && tm.save) {
+          var hasOwn = Object.prototype.hasOwnProperty;
+          var customThemes = tm.getCustomThemes ? tm.getCustomThemes() : {};
+          var isPreset = hasOwn.call(tm.THEMES, themeName);
+          var colors = (isPreset ? tm.THEMES[themeName] : (customThemes && hasOwn.call(customThemes, themeName) ? customThemes[themeName] : null)) || uiData.colors;
+          if (colors) {
+            tm.applyColors(colors);
+            // A custom theme keeps its background settings next to its colors.
+            tm.save(themeName, colors, isPreset ? undefined : colors);
           }
         }
       }
