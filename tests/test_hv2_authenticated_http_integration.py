@@ -448,6 +448,7 @@ def test_authenticated_http_candidate_workflows(tmp_path):
     )
     environment = os.environ.copy()
     environment.update({
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(tmp_path),
         "DATABASE_URL": "sqlite:///" + str(tmp_path / "app.db"),
         "AUTH_ENABLED": "true",
