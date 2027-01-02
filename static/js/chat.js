@@ -3180,7 +3180,7 @@ import { invalidateSettings } from './appConfig.js';
 	      // "system", "app", "change", or "review" occur in ordinary web and
 	      // personal-tool questions. Workspace intent can select Agent mode,
 	      // but shell authority still comes from the visible Bash toggle.
-	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|shell|tmux|pytest|git|docker|container|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
+	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|tmux|pytest|git|docker|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
 	      const workspaceAgentIntent = !isIncognito && !_explanatoryQuestion && (_directCodingIntent || _explicitWorkspaceTarget);
 	      if (isPlanMode || _pendingApprovedPlan) {
 	        isAgentMode = true;
@@ -8872,7 +8872,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20270102answernow8').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20270102browserkb1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8881,7 +8881,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20270102answernow8').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20270102browserkb1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;
