@@ -291,7 +291,10 @@ class ChatProcessor:
             k1, b = 1.5, 0.75
             for qt in matches[mem_id]:
                 df = doc_freq[qt]
-                idf = math.log((N - df + 0.5) / (df + 0.5) + 1)
+                # Stopwords are already excluded; floor IDF so a topic shared by
+                # most of a small memory store (e.g. 5+ "project" memories for
+                # "what are my projects") still clears the relevance gate.
+                idf = max(math.log((N - df + 0.5) / (df + 0.5) + 1), 0.8)
                 tf = 1  # binary presence (memory entries are short)
                 tf_norm = (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * mem_len / avg_len))
                 score += idf * tf_norm

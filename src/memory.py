@@ -56,25 +56,31 @@ def drop_memory(entries: List[Dict], entry: Dict) -> None:
 
 def tokenize(text: str) -> List[str]:
     """Simple tokenizer that splits on whitespace and removes punctuation."""
-    return [word.strip('.,!?";') for word in text.split()]
+    return [word for word in (w.strip('.,!?";:()[]{}') for w in text.split()) if word]
+
+
+def _alike_jaccard(tokens1: set, tokens2: set) -> float:
+    """Jaccard similarity treating singular/plural and close word forms as matches."""
+    if not tokens1 and not tokens2:
+        return 1.0
+    if not tokens1 or not tokens2:
+        return 0.0
+    from services.memory.facts import alike
+    matched_1 = {t1 for t1 in tokens1 if any(alike(t1, t2) for t2 in tokens2)}
+    matched_2 = {t2 for t2 in tokens2 if any(alike(t1, t2) for t1 in tokens1)}
+    overlap = min(len(matched_1), len(matched_2))
+    union_size = len(tokens1) + len(tokens2) - max(len(matched_1), len(matched_2))
+    return overlap / max(union_size, 1)
+
 
 def get_text_similarity(text1: str, text2: str) -> float:
     """Calculate Jaccard similarity between two texts."""
     if not text1 or not text2:
         return 0.0
-    
+
     tokens1 = set(tokenize(text1.lower()))
     tokens2 = set(tokenize(text2.lower()))
-    
-    if not tokens1 and not tokens2:
-        return 1.0
-    if not tokens1 or not tokens2:
-        return 0.0
-        
-    intersection = tokens1.intersection(tokens2)
-    union = tokens1.union(tokens2)
-    
-    return len(intersection) / len(union)
+    return _alike_jaccard(tokens1, tokens2)
 
 # Enough to see how a fact changed, without letting one entry grow for ever.
 HISTORY_LIMIT = 10
@@ -431,16 +437,21 @@ class MemoryManager:
         query_tokens = set(tokenize(query_lower))
         
         # Determine query type based on keywords
+        from services.memory.facts import alike
+
+        def _matches_any(keywords: list) -> bool:
+            return any(alike(qw, kw) for qw in query_words for kw in keywords)
+
         query_type = None
-        if query_words.intersection(identity_words) or re.search(r'\bwho\s+am\s+i\b', query_lower):
+        if _matches_any(identity_words) or re.search(r'\bwho\s+am\s+i\b', query_lower):
             query_type = "identity"
-        elif query_words.intersection(contact_words):
+        elif _matches_any(contact_words):
             query_type = "contact"
-        elif query_words.intersection(preference_words):
+        elif _matches_any(preference_words):
             query_type = "preference"
-        elif query_words.intersection(task_words):
+        elif _matches_any(task_words):
             query_type = "task"
-        elif query_words.intersection(fact_words):
+        elif _matches_any(fact_words):
             query_type = "fact"
         
         relevant = []
@@ -459,7 +470,7 @@ class MemoryManager:
             if not query_tokens or not memory_tokens:
                 continue
                 
-            base_similarity = len(query_tokens & memory_tokens) / len(query_tokens | memory_tokens)
+            base_similarity = _alike_jaccard(query_tokens, memory_tokens)
             final_score = base_similarity
             
             # Apply boosts based on semantic matching

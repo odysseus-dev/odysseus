@@ -411,14 +411,20 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         # vector-only top-k result can bury an exact fact such as "Maya uses
         # Pacific time" beneath several related Maya fixture facts.
         if not exact_results and not exact_marker_query and len(results) < 20:
+            from services.memory.facts import alike, content_words
+            _search_noise = {"what", "does", "with", "saved", "memory", "memories", "search", "look", "find", "list", "show"}
             query_terms = {
-                token for token in re.findall(r"[a-z0-9]+", query_lower)
-                if len(token) >= 4 and token not in {"what", "does", "with", "saved", "memory", "search", "look"}
+                token for token in content_words(query_lower)
+                if (len(token) >= 3 or not token.isascii()) and token not in _search_noise
             }
             lexical = []
             for memory in memories:
                 text_lower = str(memory.get("text") or "").lower()
-                overlap = sum(1 for token in query_terms if token in text_lower)
+                mem_words = content_words(text_lower)
+                overlap = sum(
+                    1 for token in query_terms
+                    if token in text_lower or any(alike(token, mw) for mw in mem_words)
+                )
                 if overlap:
                     lexical.append((overlap, memory))
             for _, memory in sorted(lexical, key=lambda item: (-item[0], str(item[1].get("id", "")))):
