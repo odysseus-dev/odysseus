@@ -1318,9 +1318,14 @@ _DEFAULT_THEME_REQUEST = re.compile(
     r"(?:\s+(?:please|again|for\s+me|now))*[\s.!?]*",
     re.I,
 )
-_THEME_QUESTION = re.compile(r"\b(?:which|what|current|active)\b", re.I)
-_THEME_CHANGE_WORDS = re.compile(
-    r"\b(?:go|switch|change|revert|return|use|set|apply|restore|reset|put|bring|make|undo|create|want|like|back)\b", re.I,
+_CURRENT_THEME_QUESTION = re.compile(
+    r"(?:(?:hey|hi|ok(?:ay)?|please)[,\s]+)*"
+    r"(?:(?:what(?:\s+is|'s)|which)\s+(?:the\s+|my\s+)?(?:current\s+|active\s+)?theme"
+    r"(?:\s+(?:is\s+(?:currently\s+)?(?:active|on|enabled|selected|in\s+use|set)|am\s+i\s+(?:currently\s+)?using|do\s+i\s+have(?:\s+on)?|is\s+this))?"
+    r"|(?:what(?:\s+is|'s)|tell\s+me|show\s+me|check)\s+(?:the\s+|my\s+)?(?:current|active)\s+theme"
+    r"|(?:current|active)\s+theme)"
+    r"(?:\s+(?:right\s+now|now|please))?[\s?!.]*",
+    re.I,
 )
 
 
@@ -1371,10 +1376,11 @@ def ui_panel_terminal_response(raw, *, args=None, user_text=''):
     if action == 'create_theme' and confirmed == 'create_theme':
         theme = str(result.get('theme_name') or command.get('name') or command.get('value') or '').strip()
         return f'{theme.replace("_", " ").title()} theme was created and applied.' if theme else ''
-    # Unless the user only asks which theme is on, reading it can be the first step of a change.
+    # Unless the user only asks which theme is on, reading it can be the first step of a change
+    # or a question about the default/available themes.
+    cleaned_user_text = editor_request_instructions(_conversation_user_text(user_text)).strip()
     if (action == 'get_theme' and result.get('theme_known') is True
-            and _THEME_QUESTION.search(str(user_text or ''))
-            and not _THEME_CHANGE_WORDS.search(str(user_text or ''))):
+            and _CURRENT_THEME_QUESTION.fullmatch(cleaned_user_text)):
         theme = str(result.get('current_theme') or '').strip()
         return f'Current theme: {theme}.' if theme else ''
     if action == 'get_toggles' and result.get('toggle_states_known') is True:
@@ -10399,7 +10405,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and not failed
                     ):
                         structured_terminal_response = ui_panel_terminal_response(
-                            result, args=args, user_text=latest_user,
+                            result, args=args,
+                            user_text=editor_request_instructions(_conversation_user_text(latest_user)),
                         ) or structured_terminal_response
                     if (
                         len(proposed) == 1

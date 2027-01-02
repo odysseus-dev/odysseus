@@ -2422,7 +2422,63 @@ function _initEmbers() {
   runBgEffect(canvas, draw);
 }
 
-const themeModule = { initThemeUI, openPopup, togglePopup, closePopup, makeDraggable,
+export function applyThemeSelection(name, fallbackColors) {
+  const own = (obj, key) => Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
+  const customThemes = _loadCustomThemes();
+  const isPreset = own(THEMES, name);
+  const ct = !isPreset && own(customThemes, name) ? customThemes[name] : null;
+  const colors = (isPreset ? THEMES[name] : ct) || fallbackColors;
+  if (!colors || typeof colors !== 'object') return false;
+  applyColors(colors);
+  try { syncPickers(colors); } catch (_) {}
+  const f = normalizeFont(ct && ct.font);
+  const d = ct && ct.density ? ct.density : DEFAULT_DENSITY;
+  const p = ct && ct.bgPattern ? ct.bgPattern : (own(THEME_DEFAULT_PATTERN, name) ? THEME_DEFAULT_PATTERN[name] : 'none');
+  const ec = ct && ct.bgEffectColor ? ct.bgEffectColor : (own(THEME_DEFAULT_EFFECT_COLOR, name) ? THEME_DEFAULT_EFFECT_COLOR[name] : '');
+  const ei = (ct && ct.bgEffectIntensity !== undefined) ? ct.bgEffectIntensity : (own(THEME_DEFAULT_INTENSITY, name) ? THEME_DEFAULT_INTENSITY[name] : 1);
+  const sz = (ct && ct.bgEffectSize !== undefined) ? ct.bgEffectSize : (own(THEME_DEFAULT_SIZE, name) ? THEME_DEFAULT_SIZE[name] : 1);
+  const sp = (ct && ct.bgEffectSpeed !== undefined) ? ct.bgEffectSpeed : (own(THEME_DEFAULT_SPEED, name) ? THEME_DEFAULT_SPEED[name] : 1);
+  const fr = (ct && ct.frosted !== undefined)
+    ? !!ct.frosted
+    : (own(THEME_DEFAULT_FROSTED, name) && THEME_DEFAULT_FROSTED[name] === true);
+  applyFontDensity(f, d);
+  applyBgEffectColor(ec);
+  applyBgEffectIntensity(ei);
+  applyBgEffectSize(sz);
+  applyBgEffectSpeed(sp);
+  applyFrostedGlass(fr);
+  applyBgPattern(p);
+  if (typeof document !== 'undefined' && document.getElementById) {
+    ['themeGrid', 'themeUserGrid'].forEach((id) => {
+      const g = document.getElementById(id);
+      if (g) {
+        g.querySelectorAll('.theme-swatch').forEach((s) => {
+          s.classList.toggle('active', Boolean(s.dataset && s.dataset.theme === name));
+        });
+      }
+    });
+    const fs = document.getElementById('theme-font-select');
+    const ds = document.getElementById('theme-density-select');
+    const ps = document.getElementById('theme-bg-pattern-select');
+    const ecs = document.getElementById('theme-bg-effect-color');
+    const eis = document.getElementById('theme-bg-intensity');
+    const szs = document.getElementById('theme-bg-size');
+    const sps = document.getElementById('theme-bg-speed');
+    const frs = document.getElementById('theme-frosted-toggle');
+    if (fs) fs.value = f;
+    if (ds) ds.value = d;
+    if (ps) ps.value = p;
+    if (ecs) ecs.value = ec || colors.fg || '#9cdef2';
+    if (eis) eis.value = String(Math.round(ei * 100));
+    if (szs) szs.value = String(Math.round(sz * 100));
+    if (sps) sps.value = String(Math.round(sp * 100));
+    if (frs) frs.checked = fr;
+  }
+  save(name, colors, { font: f, density: d, bgPattern: p, bgEffectColor: ec, bgEffectIntensity: ei, bgEffectSize: sz, bgEffectSpeed: sp, frosted: fr });
+  return true;
+}
+
+const themeModule = { initThemeUI, applyThemeSelection, openPopup, togglePopup, closePopup, makeDraggable,
                        THEMES, applyColors, applyFontDensity, applyBgPattern,
                        applyBgEffectColor, applyBgEffectIntensity, applyBgEffectSize, applyBgEffectSpeed,
                        applyFrostedGlass,

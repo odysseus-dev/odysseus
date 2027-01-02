@@ -112,3 +112,23 @@ def test_a_question_about_the_theme_still_ends_with_the_answer(monkeypatch):
     assert theme == "ocean"
     assert "Current theme: ocean." in output
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("message", [
+    "What is the default theme?",
+    "Which theme is the default?",
+    "What themes are available?",
+    "What theme is active? Turn it to light.",
+    "What theme is active? Replace it with light.",
+    "What theme is active? Also open my notes.",
+    "What is the current theme and its colors?",
+])
+def test_default_available_and_mixed_theme_questions_do_not_short_circuit_to_current_theme(message):
+    result = {"results": "Current theme: ocean. The default theme is dark.", "current_theme": "ocean", "theme_known": True}
+    assert preview.ui_panel_terminal_response(result, args={"action": "get_theme"}, user_text=message) == ""
+
+
+def test_get_theme_terminal_response_handles_multimodal_user_text():
+    result = {"results": "Current theme: ocean. The default theme is dark.", "current_theme": "ocean", "theme_known": True}
+    multimodal = [{"type": "text", "text": "Which theme is active?"}]
+    assert preview.ui_panel_terminal_response(result, args={"action": "get_theme"}, user_text=multimodal) == "Current theme: ocean."
