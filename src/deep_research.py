@@ -963,8 +963,14 @@ class DeepResearcher:
     @staticmethod
     def _extract_explicit_urls(text: str) -> List[str]:
         urls: List[str] = []
+        openers = {")": "(", "]": "[", "}": "{"}
         for raw in re.findall(r'https?://[^\s<>"\']+', text or ""):
-            url = raw.rstrip('.,);]}')
+            url = raw.rstrip('.,;')
+            while url and url[-1] in openers:
+                closer = url[-1]
+                if url.count(closer) <= url.count(openers[closer]):
+                    break
+                url = url[:-1].rstrip('.,;')
             parsed = urllib.parse.urlparse(url)
             if parsed.scheme in {"http", "https"} and parsed.netloc:
                 urls.append(urllib.parse.urlunparse(parsed))
