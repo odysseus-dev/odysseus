@@ -468,8 +468,8 @@ def requested_email_changes(text, history=(), owner=None):
     if len(accounts) > 1:
         # A call does not say which part of the request it belongs to.
         return {}
-    if accounts and not accounts_called(accounts[0], connected_accounts(owner)):
-        # "In my main account" says nothing about which mailbox, so the user confirms it.
+    if accounts and len(accounts_called(accounts[0], connected_accounts(owner))) != 1:
+        # "In my main account" fits no mailbox, and "in my Gmail account" can fit two, so the user confirms it.
         return {}
     about_mail = _history_is_about_mail(text, history)
     found, asks, rest = set(), False, text

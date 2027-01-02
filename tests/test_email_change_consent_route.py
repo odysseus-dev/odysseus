@@ -207,6 +207,8 @@ STILL_ASKS = {
                       "Fixture account", [SEARCH, DELETE])],
     "an account that is no mailbox": [("Delete the email from Weekly Deals about the new sign-in in my Google account",
                                        [SEARCH, DELETE])],
+    "an account name that fits two mailboxes": [("Delete the emails from Weekly Deals in my example account",
+                                                 [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],
     "a forbidden change": [("Never search and delete my emails", [SEARCH, DELETE])],
     "ask me first": [("Ask me first, then delete those emails", [SEARCH, DELETE])],
@@ -379,6 +381,16 @@ def test_what_counts_as_an_order(text, tools):
     assert set(requested_email_changes(text)) == tools
 
 
+@pytest.mark.parametrize("name, runs", [
+    ("Gmail", False), ("Work", True), ("old work", True), ("leo@gmail.com", True), ("leo", False)])
+def test_an_account_name_has_to_fit_one_mailbox(monkeypatch, name, runs):
+    """An exact name wins over a mailbox that only contains it."""
+    from backend.agent.capabilities import requested_email_changes
+    monkeypatch.setattr("backend.agent.capabilities.connected_accounts", lambda owner: [
+        "Work <leo@gmail.com>", "Old Work <leo.work@gmail.com>"])
+    assert set(requested_email_changes(f"Delete the emails from Weekly Deals in my {name} account")) == (DELETES if runs else set())
+
+
 @pytest.mark.parametrize("text, tools", [
     ("Yes please delete them all", DELETES),
     ("yes, delete them", DELETES),
@@ -424,6 +436,8 @@ def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
     # These name no connected mailbox.
     "Delete the email from Weekly Deals about the new sign-in in my Google account",
     "Delete the emails from Weekly Deals in my main account",
+    # This one fits both.
+    "Delete the emails from Weekly Deals in my example account",
     "Yes", "Sure", "ok, go ahead",
     # Words for another thing than sending or answering mail.
     "Send me an email summary",
