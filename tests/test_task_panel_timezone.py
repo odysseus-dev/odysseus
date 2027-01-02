@@ -217,3 +217,101 @@ async def test_execute_llm_task_isolates_and_restores_user_time_context(monkeypa
         ]
     finally:
         clear_user_time_context()
+
+
+def test_show_form_hoists_init_local_schedule_bindings_for_save_handler():
+    source = (ROOT / "static/js/tasks.js").read_text(encoding="utf-8")
+    show_start = source.index("function _showForm(")
+    render_start = source.index("function renderTriggerOpts()", show_start)
+    save_start = source.index("document.getElementById('task-form-save').addEventListener(", render_start)
+    outer_header = source[show_start:render_start]
+    render_body = source[render_start:save_start]
+
+    assert "let initLocalTimeStr = null;" in outer_header
+    assert "let initLocalDay = null;" in outer_header
+    assert "const initLocalTimeStr" not in render_body
+    assert "const initLocalDay" not in render_body
+    assert "initLocalTimeStr = _getTimePickerValue('task-form-time-wrap');" in render_body
+    assert "initLocalDay = (" in render_body
+
+    # Dynamically execute the real schedule-save snippet from _showForm in Asia/Tokyo
+    # to confirm untouched UTC action tasks stay verbatim while edits and LLM migrations convert.
+    save_sched_start = source.index("const staysUtc =", save_start)
+    save_sched_end = source.index("if (payload.schedule === 'once'", save_sched_start)
+    save_snippet = source[save_sched_start:save_sched_end]
+    helpers = _tasks_js_time_helpers()
+    script = (
+        "process.env.TZ = 'Asia/Tokyo';\n"
+        "const RealDate = Date;\n"
+        "class FixedDate extends RealDate { constructor(...a) { super(...(a.length ? a : [Date.UTC(2027, 0, 2, 12, 0, 0)])); } }\n"
+        "globalThis.Date = FixedDate;\n"
+        + helpers
+        + """
+function runCase({ existing, taskType, pickedTime, pickedDay, bounceTrigger }) {
+  let initLocalTimeStr = null;
+  let initLocalDay = null;
+  function initSchedule() {
+    initLocalTimeStr = null;
+    initLocalDay = null;
+    const localParts = existing && existing.scheduled_time && !(existing.timezone && existing.schedule !== 'once')
+      ? _utcTimeToLocalParts(existing.scheduled_time)
+      : { hours: 9, minutes: 0, dayDelta: 0 };
+    initLocalTimeStr = String(localParts.hours).padStart(2, '0') + ':' + String(localParts.minutes).padStart(2, '0');
+    initLocalDay = (existing && (existing.schedule === 'weekly' || existing.schedule === 'monthly'))
+      ? _shiftScheduleDay(existing.schedule, existing.scheduled_day ?? (existing.schedule === 'monthly' ? 1 : 0), localParts.dayDelta)
+      : null;
+  }
+  initSchedule();
+  if (bounceTrigger) {
+    initLocalTimeStr = null;
+    initLocalDay = null;
+    initSchedule();
+  }
+  const payload = { task_type: taskType, schedule: existing.schedule };
+  const _getTimePickerValue = () => pickedTime;
+  const document = { getElementById: (id) => (id === 'task-form-day' ? { value: String(pickedDay) } : null) };
+"""
+        + save_snippet
+        + """
+  }
+  return payload;
+}
+const legacyAction = { id: 'a1', task_type: 'action', schedule: 'weekly', scheduled_day: 0, scheduled_time: '23:00', timezone: null };
+const untouched = runCase({ existing: legacyAction, taskType: 'action', pickedTime: '08:00', pickedDay: 1, bounceTrigger: true });
+const edited = runCase({ existing: legacyAction, taskType: 'action', pickedTime: '09:00', pickedDay: 1, bounceTrigger: false });
+const migrated = runCase({ existing: { ...legacyAction, task_type: 'llm' }, taskType: 'llm', pickedTime: '08:00', pickedDay: 1, bounceTrigger: false });
+console.log(JSON.stringify({ untouched, edited, migrated }));
+"""
+    )
+    done = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["untouched"] == {"task_type": "action", "schedule": "weekly", "scheduled_time": "23:00", "scheduled_day": 0}
+    assert out["edited"] == {"task_type": "action", "schedule": "weekly", "scheduled_time": "00:00", "scheduled_day": 1}
+    assert out["migrated"] == {"task_type": "llm", "schedule": "weekly", "timezone": "Asia/Tokyo", "scheduled_time": "08:00", "scheduled_day": 1}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_clears_inherited_user_time_context(monkeypatch):
+    from src.task_scheduler import TaskScheduler
+    from src.user_time import (
+        clear_user_time_context, get_user_tz_name, get_user_tz_offset, set_user_timezone,
+    )
+
+    observed = []
+    scheduler = TaskScheduler(None)
+
+    async def fake_execute(task_id, **kwargs):
+        observed.append((task_id, get_user_tz_name(), get_user_tz_offset()))
+
+    monkeypatch.setattr(scheduler, "_execute_task", fake_execute)
+    set_user_timezone("America/New_York", -300)
+    try:
+        assert scheduler._dispatch("t-dispatched") is True
+        handle = scheduler._task_handles["t-dispatched"]
+        await handle
+        assert observed == [("t-dispatched", None, None)]
+        assert get_user_tz_name() == "America/New_York"
+        assert get_user_tz_offset() == -300
+    finally:
+        clear_user_time_context()

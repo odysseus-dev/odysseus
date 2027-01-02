@@ -1804,11 +1804,15 @@ function _showForm(existing, initTaskType, initTriggerType) {
 
   // --- Trigger type toggle ---
   let triggerType = curTriggerType;
+  let initLocalTimeStr = null;
+  let initLocalDay = null;
   const triggerToggle = document.getElementById('task-form-trigger-toggle');
   const triggerOpts = document.getElementById('task-form-trigger-opts');
 
   function renderTriggerOpts() {
     triggerOpts.innerHTML = '';
+    initLocalTimeStr = null;
+    initLocalDay = null;
     if (triggerType === 'schedule') {
       triggerOpts.innerHTML = `
         <label class="task-form-label">Frequency</label>
@@ -1841,8 +1845,8 @@ function _showForm(existing, initTaskType, initTriggerType) {
         }
       }
       _buildTimePicker('task-form-time-wrap', initH, initM);
-      const initLocalTimeStr = _getTimePickerValue('task-form-time-wrap');
-      const initLocalDay = (existing && (existing.schedule === 'weekly' || existing.schedule === 'monthly'))
+      initLocalTimeStr = _getTimePickerValue('task-form-time-wrap');
+      initLocalDay = (existing && (existing.schedule === 'weekly' || existing.schedule === 'monthly'))
         ? _shiftScheduleDay(existing.schedule, existing.scheduled_day ?? (existing.schedule === 'monthly' ? 1 : 0), initDayDelta)
         : null;
 
