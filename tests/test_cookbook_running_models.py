@@ -216,3 +216,5 @@ def test_a_launch_on_a_windows_computer_outlives_the_connection():
     assert "Win32_Process" in script and "Start-Process" not in script
     assert script.index("New-Item -ItemType Directory") < script.index("Invoke-CimMethod")
     assert "'serve-ab12'" in script and "'.serve-ab12_run.ps1'" in script
+    assert script.index("Get-ChildItem Env:") < script.index("Invoke-CimMethod")
+    assert "ProcessStartupInformation = $startup" in script

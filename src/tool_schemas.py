@@ -18,7 +18,7 @@ from typing import Any, Optional
 from src.tool_capabilities import qualified_native_capability
 from src.tool_types import ToolBlock, TOOL_TAGS
 from src.tool_parsing import StrictJSONContractError, _TOOL_NAME_MAP, _strict_json_loads
-from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.tool_security import BUILTIN_EMAIL_TOOLS, PLAN_MODE_READONLY_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +190,11 @@ def _schema_properties_for_tool(name: str, tool_type: str) -> dict[str, dict[str
     return {}
 
 
+# Not "search" and "find": a null there can be the thing to look for, and without it
+# the search returns everything.
+_LOOKUPS = frozenset({"list", "get", "read", "view"})
+
+
 def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce transport-rendered scalar strings back to schema types.
 
@@ -223,6 +228,12 @@ def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[st
     properties = _schema_properties_for_tool(name, tool_type)
     if not properties:
         return args
+    tool = _schema_name_for_tool(name, tool_type)
+    verb = str(args.get("action") or tool).split("_")[0]
+    if verb in _LOOKUPS or tool in PLAN_MODE_READONLY_TOOLS:
+        # Some models fill every field they do not need with null. Other calls stay
+        # refused: there a default could do something that the model did not mean.
+        args = {key: value for key, value in args.items() if value is not None}
     for key, spec in properties.items():
         value = args.get(key)
         if not isinstance(spec, dict):
@@ -1153,7 +1164,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "query": {"type": "string", "description": "Optional text filter for list_events. Use with explicit start/end when verifying whether a named event is present or absent; do not pass query by itself."},
                     "event_type": {"type": "string", "description": "Tag / category for the event. Common values: work, personal, health, travel, meal, social, admin, other. Aliases accepted: tag, category, type. For update_event, omit this unless the user explicitly asks to tag, retag, categorize, or clear the tag; omitting preserves manual tags."},
                     "importance": {"type": "string", "enum": ["low", "normal", "high", "critical"], "description": "Priority level (defaults to 'normal')"},
-                    "reminder_minutes": {"type": "integer", "description": "For create_event/update_event: create or replace the Odysseus reminder this many minutes before the event, e.g. 5 for 'reminder 5 min before'. For update_event, use reminder='off' to remove the reminder."},
+                    "reminder_minutes": {"type": "integer", "description": "For create_event/update_event: create or replace the Odysseus reminder this many minutes before the event, e.g. 5 for 'reminder 5 min before'. For a clock time on the day before, pass reminder='the day before at 19:00' instead. For update_event, use reminder='off' to remove the reminder."},
                     "rrule": {"type": "string", "description": "Recurrence rule in iCalendar RRULE format, e.g. 'FREQ=WEEKLY;BYDAY=MO' for weekly on Monday, 'FREQ=MONTHLY;BYMONTHDAY=1' for the first day of each month, 'FREQ=MONTHLY;BYDAY=1MO,-1MO' for the first and last Monday of each month, 'FREQ=MONTHLY;BYDAY=2TH' for the second Thursday of each month, or 'FREQ=MONTHLY;BYDAY=-1SU' for the last Sunday of each month. Use with create_event or update_event. For update_event, pass an explicit empty string to remove recurrence and make the event single-occurrence."}
                 },
                 "required": ["action"]

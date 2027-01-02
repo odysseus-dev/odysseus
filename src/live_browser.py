@@ -147,6 +147,13 @@ def _stealth_env(env: dict[str, str]) -> None:
         env["AGENT_BROWSER_ARGS"] = (extra + "," if extra else "") + _AUTOMATION_FLAG
 
 
+def _chromium_env(env: dict[str, str]) -> None:
+    program = browser_tool.chromium(browser_tool.find())
+    if program:
+        env["AGENT_BROWSER_EXECUTABLE_PATH"] = program
+        env.setdefault("AGENT_BROWSER_USER_AGENT", re.sub(r"Chrome/\d+", f"Chrome/{browser_tool.CHROMIUM_VERSION.split('.')[0]}", _STEALTH_UA))
+
+
 def _proxy_env(env: dict[str, str], proxy_url: str) -> None:
     """Send every request of the browser through the address check."""
     env["AGENT_BROWSER_PROXY"] = proxy_url
@@ -364,6 +371,9 @@ class LiveBrowser:
         self._chat = ""
         self._chat_used = 0.0
         self._chat_tabs: dict[str, str] = {}
+        # Set while the user looks at another tab than the one the chat works in.
+        self._agent_tab = ""
+        self._user_tab = ""
 
     async def _ensure_proxy(self) -> None:
         if self._proxy is not None:
@@ -387,6 +397,7 @@ class LiveBrowser:
         env.setdefault("AGENT_BROWSER_STREAM_QUALITY", "70")
         env.setdefault("AGENT_BROWSER_STREAM_MAX_WIDTH", "1600")
         env.setdefault("AGENT_BROWSER_STREAM_MAX_HEIGHT", "1000")
+        _chromium_env(env)
         _stealth_env(env)
         _audio_env(env)
         _proxy_env(env, self._proxy.url if self._proxy is not None else CLOSED_PROXY)
@@ -494,6 +505,8 @@ class LiveBrowser:
                 if not isinstance(data, dict):
                     continue
                 if data.get("type") == "frame" and data.get("data"):
+                    if self._user_tab:
+                        continue
                     try:
                         self._frame = base64.b64decode(data["data"])
                     except Exception:
@@ -507,7 +520,7 @@ class LiveBrowser:
                     except (TypeError, ValueError):
                         pass
                     self._frame_seq += 1
-                elif data.get("type") == "url" and data.get("url"):
+                elif data.get("type") == "url" and data.get("url") and not self._user_tab:
                     self._url = str(data["url"])
         except (aiohttp_mod.ClientError, asyncio.CancelledError):
             pass
@@ -640,6 +653,10 @@ class LiveBrowser:
     async def send_input(self, payload: dict[str, Any]) -> None:
         if not self._port:
             raise LiveBrowserError("The browser is not running")
+        if self._user_tab:
+            # The chat's tab is in front for a moment; this input is for the user's.
+            async with self._lock:
+                pass
         if not await self.ensure_stream():
             raise LiveBrowserError("The browser stream is not available")
         ws = self._ws
@@ -974,13 +991,64 @@ class LiveBrowser:
             self._task = asyncio.create_task(self._open_task(target))
             return {"running": True, "starting": True, "url": target}
 
+    def start_turn(self, chat: str | None) -> None:
+        """A new message works on the page the user has open now."""
+        if str(chat or "") == self._chat:
+            self._agent_tab = ""
+
+    def _chat_is_browsing(self) -> bool:
+        return bool(self._chat) and time.monotonic() - self._chat_used < _CHAT_BROWSING_FOR
+
+    async def _list_tabs(self) -> tuple[set[str], str]:
+        result = await self._run("tab", "list", "--json", timeout=_STREAM_TIMEOUT)
+        tabs = [tab for tab in (result.get("data") or {}).get("tabs") or [] if isinstance(tab, dict)]
+        active = next((str(tab.get("tabId") or "") for tab in tabs if tab.get("active")), "")
+        return {str(tab.get("tabId") or "") for tab in tabs}, active
+
+    async def _enter_agent_tab(self) -> None:
+        try:
+            open_tabs, active = await self._list_tabs()
+            if self._agent_tab not in open_tabs or self._agent_tab == active:
+                self._agent_tab = ""
+                return
+            self._user_tab = active
+            await self._run("tab", self._agent_tab, timeout=_STREAM_TIMEOUT)
+            # A tab change drops the element refs; the same page gets the same ones again.
+            await self._run("snapshot", timeout=_STREAM_TIMEOUT)
+        except LiveBrowserError as exc:
+            logger.debug("Could not return to the chat's browser tab: %s", exc)
+
+    async def leave_agent_tab(self) -> None:
+        """Show the user's own tab again after a step in the chat's tab. Hold ``lock``."""
+        user_tab = self._user_tab
+        if not user_tab:
+            return
+        try:
+            open_tabs, active = await self._list_tabs()
+            self._agent_tab = active
+            if user_tab in open_tabs and user_tab != active:
+                await self._run("tab", user_tab, timeout=_STREAM_TIMEOUT)
+            else:
+                self._agent_tab = ""
+        except LiveBrowserError as exc:
+            logger.debug("Could not return to the user's browser tab: %s", exc)
+        finally:
+            self._user_tab = ""
+        await self._capture_frame()
+
     async def use_tab_of_chat(self, chat: str | None, opens_page: bool) -> None:
         """Give chats that browse at the same time a tab each. Hold ``lock`` while calling this.
 
         A single chat keeps to the tab that is open, so it sees the page the user is looking at.
+        If the user switches tabs while it works, it stays in the tab it was in.
         """
         chat = str(chat or "")
-        busy = bool(self._chat) and time.monotonic() - self._chat_used < _CHAT_BROWSING_FOR
+        if self._agent_tab and chat == self._chat:
+            self._chat_used = time.monotonic()
+            await self._enter_agent_tab()
+            return
+        agent_tab, self._agent_tab = self._agent_tab, ""
+        busy = self._chat_is_browsing()
         previous, self._chat, self._chat_used = self._chat, chat, time.monotonic()
         if not chat or not previous or chat == previous:
             return
@@ -988,13 +1056,10 @@ class LiveBrowser:
         if not known and not (busy and opens_page):
             return
         try:
-            result = await self._run("tab", "list", "--json", timeout=_STREAM_TIMEOUT)
-            tabs = [tab for tab in (result.get("data") or {}).get("tabs") or [] if isinstance(tab, dict)]
-            active = next((str(tab.get("tabId") or "") for tab in tabs if tab.get("active")), "")
-            open_tabs = {str(tab.get("tabId") or "") for tab in tabs}
+            open_tabs, active = await self._list_tabs()
             self._chat_tabs = {key: tab for key, tab in self._chat_tabs.items() if tab in open_tabs}
             if active:
-                self._chat_tabs[previous] = active
+                self._chat_tabs[previous] = agent_tab or active
             if known and known in open_tabs:
                 if known != active:
                     await self._run("tab", known, timeout=_STREAM_TIMEOUT)
@@ -1030,7 +1095,8 @@ class LiveBrowser:
             for tab in tabs:
                 if tab["active"] and tab["url"]:
                     self._url = tab["url"]
-            return {"running": True, "tabs": tabs}
+            agent_tab = self._agent_tab or next((tab["id"] for tab in tabs if tab["active"]), "")
+            return {"running": True, "tabs": tabs, "agent_tab": agent_tab}
 
     async def tab_action(
         self, action: str, tab_id: str | None = None, url: str | None = None
@@ -1042,6 +1108,9 @@ class LiveBrowser:
         async with self._lock:
             if not self._port:
                 raise LiveBrowserError("The browser is not running")
+            if action in {"new", "select"} and not self._agent_tab and self._chat_is_browsing():
+                with contextlib.suppress(LiveBrowserError):
+                    _, self._agent_tab = await self._list_tabs()
             if action == "new":
                 target = _clean_url(url) if str(url or "").strip() else self._start_url()
                 await self._run("tab", "new", target, timeout=_OPEN_TIMEOUT)
@@ -1059,6 +1128,8 @@ class LiveBrowser:
                 if not tab_id:
                     raise LiveBrowserError("A tab id is required")
                 await self._run("tab", tab_id, timeout=_STREAM_TIMEOUT)
+                if tab_id == self._agent_tab:
+                    self._agent_tab = ""
         result = await self.tabs()
         if action in {"close", "select"}:
             active = next(

@@ -1,6 +1,8 @@
 import asyncio
+import datetime
 import sys
 import types
+import warnings
 
 from src.agent_tools import TOOL_HANDLERS
 from src.agent_tools.document_tools import (
@@ -104,6 +106,38 @@ def test_manage_documents_list_filters_to_calling_owner(monkeypatch):
     assert result["documents"] == []
     assert ("owner", "eq", "alice") in query.filters
     assert query.requested_limit == 50
+
+
+def test_manage_documents_list_displays_naive_utc_and_offset_times(monkeypatch):
+    instant = datetime.datetime(2026, 1, 2, 12, tzinfo=datetime.timezone.utc)
+    updated = instant - datetime.timedelta(hours=2, minutes=10)
+    offset = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(datetime, "datetime", Clock)
+    docs = [
+        SimpleNamespace(
+            id="naive", title="Naive", language="text", current_content="",
+            updated_at=updated.replace(tzinfo=None),
+        ),
+        SimpleNamespace(
+            id="aware", title="Aware", language="text", current_content="",
+            updated_at=updated.astimezone(offset),
+        ),
+    ]
+    _install_database_stub(monkeypatch, "core.database", _Query(docs))
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*utcnow.*", category=DeprecationWarning)
+        result = asyncio.run(
+            TOOL_HANDLERS["manage_documents"]('{"action":"list"}', {"owner": "alice"})
+        )
+
+    assert result["response"].count("updated 2h ago") == 2
 
 
 def test_manage_documents_search_broadens_to_any_term_after_no_strict_match(monkeypatch):

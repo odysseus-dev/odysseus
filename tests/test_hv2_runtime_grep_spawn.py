@@ -149,6 +149,7 @@ def test_activated_child_import_refuses_same_persistence_domain(tmp_path):
     env = {
         "PATH": os.defpath,
         "HOME": str(tmp_path),
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(data),
         "DATABASE_URL": f"sqlite:///{data / 'app.db'}",
         "ODYSSEUS_HV2_ACTIVATE": "1",

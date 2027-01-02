@@ -403,6 +403,7 @@ def live_results(tmp_path_factory):
         **os.environ,
         "AUTH_ENABLED": "true",
         "LOCALHOST_BYPASS": "false",
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(data),
         "DATABASE_URL": f"sqlite:///{data}/app.db",
         "BACKGROUND_TASK_FOREGROUND_GATE": "true",
@@ -724,6 +725,7 @@ async def test_slot_waiter_yields_when_foreground_resumes_and_lets_manual_run(mo
 
     async def fake_stream_llm(url, model, messages, **kwargs):
         text = str(messages[-1].get("content", "")) if messages else ""
+        text = text.split("\n\n(")[0]
         executed.append((text, kwargs.get("workload")))
         if "manual-1" in text:
             t1_started.set()

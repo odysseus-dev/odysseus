@@ -778,9 +778,31 @@ def _import_vcards(text: str) -> Dict:
     return {"imported": imported, "failed": failed, "total": len(blocks)}
 
 
+# Google writes "E-mail 1 - Value" and "Phone 1 - Value" (its import template
+# says "Email 1 - Value"); Outlook writes "E-mail Address", "E-mail 2 Address",
+# "Mobile Phone" and "Business Phone 2".
+_CSV_EMAIL_HEADER = r"e-?mail( \d+)?([ _]address| - value)?"
+_CSV_PHONE_HEADER = (
+    r"((mobile|primary|home|business|other|car) )?phone( \d+)?( - value)?|telephone|tel"
+)
+
+
+def _csv_values(row: Dict[str, str], header: str) -> List[str]:
+    """Distinct values of the matching columns. Google joins several values
+    with the same label in one cell with " ::: "."""
+    values = [
+        value.strip()
+        for key, cell in row.items()
+        if re.fullmatch(header, key)
+        for value in cell.split(":::")
+    ]
+    return list(dict.fromkeys(v for v in values if v))
+
+
 def _import_csv_contacts(text: str) -> Dict:
-    """Import contacts from CSV. Supports common headers:
-    name/full_name/display_name, email/email_address/e-mail, phone/tel.
+    """Import contacts from CSV. Supports Google Contacts and Outlook exports
+    and common headers: name/full_name/display_name, first/last name,
+    email/email_address/e-mail, phone/tel.
     Falls back to first columns as name,email,phone when no headers exist."""
     raw = (text or "").strip()
     if not raw:
@@ -806,15 +828,18 @@ def _import_csv_contacts(text: str) -> Dict:
             name = (
                 lowered.get("name") or lowered.get("full name") or lowered.get("full_name")
                 or lowered.get("display name") or lowered.get("display_name")
-                or lowered.get("fn") or ""
+                or lowered.get("fn")
+                or " ".join(filter(None, (
+                    lowered.get("first name") or lowered.get("first_name") or lowered.get("given name"),
+                    lowered.get("middle name") or lowered.get("middle_name") or lowered.get("additional name"),
+                    lowered.get("last name") or lowered.get("last_name") or lowered.get("family name"),
+                )))
             )
-            email = (
-                lowered.get("email") or lowered.get("email address")
-                or lowered.get("email_address") or lowered.get("e-mail")
-                or lowered.get("mail") or ""
-            )
-            phone = lowered.get("phone") or lowered.get("telephone") or lowered.get("tel") or ""
-            rows.append((name, email, phone))
+            rows.append((
+                name,
+                _csv_values(lowered, _CSV_EMAIL_HEADER) or _csv_values(lowered, "mail"),
+                _csv_values(lowered, _CSV_PHONE_HEADER),
+            ))
     else:
         stream.seek(0)
         reader = csv.reader(stream, dialect=dialect)
@@ -823,9 +848,9 @@ def _import_csv_contacts(text: str) -> Dict:
             if not any(cols):
                 continue
             rows.append((
-                cols[0] if len(cols) > 0 else "",
-                cols[1] if len(cols) > 1 else "",
-                cols[2] if len(cols) > 2 else "",
+                cols[0],
+                [c for c in cols[1:2] if c],
+                [c for c in cols[2:3] if c],
             ))
 
     imported = 0
@@ -837,26 +862,27 @@ def _import_csv_contacts(text: str) -> Dict:
         for e in (c.get("emails") or [])
         if e
     }
-    for name, email, phone in rows:
-        email = (email or "").strip()
-        name = (name or "").strip() or (email.split("@")[0] if email else "")
-        if not email:
+    for name, emails, phones in rows:
+        if not emails:
             continue
+        email = emails[0]
+        name = name or email.split("@")[0]
         total += 1
-        if email.lower() in existing_emails:
+        if any(e.lower() in existing_emails for e in emails):
             continue
         ok = _create_contact(name, email)
         if ok:
             imported += 1
-            existing_emails.add(email.lower())
-            # If the CSV had a phone number, rewrite the just-created row
-            # through the richer update path so phone lands in CardDAV too.
-            if phone:
+            existing_emails.update(e.lower() for e in emails)
+            # If the CSV had a phone number or more emails, rewrite the
+            # just-created row through the richer update path so they land
+            # in CardDAV too.
+            if phones or len(emails) > 1:
                 try:
                     contacts = _fetch_contacts(force=True)
                     created = next((c for c in contacts if email.lower() in [e.lower() for e in c.get("emails", [])]), None)
                     if created and created.get("uid"):
-                        _update_contact(created["uid"], name, [email], [phone])
+                        _update_contact(created["uid"], name, emails, phones)
                 except Exception:
                     pass
         else:

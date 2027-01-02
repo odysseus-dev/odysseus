@@ -141,6 +141,16 @@ Downloads live in `./cookbook-data/huggingface`
 serve engines live in `./cookbook-data/local` (`~/.local` in the container), so they
 survive container recreation.
 
+**Model download folder.** Cookbook saves Hugging Face models in
+`~/.cache/huggingface/hub` (on Windows, in your user folder on `C:`). To use another
+folder or drive, click **Change** under the download box, or open **Cookbook ->
+Settings -> Servers**. Under **Model Directory**, click **+ Add**, enter a full path
+such as `D:\models`, then click the new folder so it is checked. New downloads go to
+its `hub` subfolder; models you already have stay where they are and are still listed.
+Each server has its own setting. Ollama keeps its own folder (set `OLLAMA_MODELS`). In Docker, the
+path is inside the container, so mount the folder first, or move `./cookbook-data`
+and point `APP_COOKBOOK_DIR` in `.env` at its new place.
+
 **Remote servers.** In **Cookbook -> Settings -> Servers**, generate the
 Odysseus SSH key and add the public key to the remote server's
 `~/.ssh/authorized_keys`. From the host you can also run:
@@ -469,7 +479,8 @@ It also provides the agent's Bash tool.
 **No sandbox on native Windows and macOS:** in a signed-in administrator's chat, the
 agent's Bash and Python run as your own user and can reach all your files, including
 Odysseus's own data and logins. To turn them off, use **Settings > Agent Tools > Agent >
-Run commands without a sandbox**. In the Docker install they run in a sandbox instead.
+Run commands without a sandbox**. In the Docker install they run in a sandbox
+instead, except on Linux systems whose kernel offers none, such as Unraid: there the same switch decides.
 
 The launcher also starts a local ChromaDB for memory and document search and opens
 your browser; set `ODYSSEUS_NO_OPEN=1` to skip the browser.
@@ -569,7 +580,7 @@ adapter (and the 0.9 GB vision file for GGUF).
 | [GGUF 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) (`Q8_0`) | 11 GB (9.8 GB model) | Macs and most GPUs | llama.cpp |
 | [GPTQ 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GPTQ-Int4) | 12 GB (11.9 GB model) | NVIDIA, 24 GB card (Linux / WSL2) | vLLM |
 | [Full size](https://huggingface.co/pewdsiepie/Ajax-9B) | 20 GB (19.3 GB model) | NVIDIA, 48 GB card (Linux / WSL2) | vLLM |
-| [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon (native macOS) | MLX |
+| [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon, 16 GB RAM only with other apps closed (native macOS) | MLX |
 | [MLX 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-8bit) | 11 GB (10.4 GB model) | Apple Silicon, 32 GB+ RAM (native macOS) | MLX |
 
 ## Troubleshooting & Advanced Setup
@@ -985,7 +996,7 @@ To back up or restore everything in `data/`, see the
 For upgrading from 1.0.3 to 1.0.4 and rolling back, see the
 [1.0.4 Upgrade Guide](upgrade-1.0.4.md).
 
-From 1.0.4, 1.0.5 or 1.0.6 to 1.0.7 there are no extra steps: make a backup, update the checkout or
+From 1.0.4 or later to 1.0.9 there are no extra steps: make a backup, update the checkout or
 the image, and start Odysseus again.
 
 For using Notes (checklists, images, sharing, reminders and agent actions), see

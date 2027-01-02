@@ -10,8 +10,9 @@ import { makeWindowDraggable } from './windowDrag.js';
 import { RECIPE_BACKENDS, recipesForBackend, pickRecipe, recipeCommands, RECIPE_DEFAULT_VARIANT } from './cookbook-deps-recipes.js';
 import {
   _hwfitCache, _hwfitFetch, _hwfitInit, _cachedModelIds, _gpuToggleTotal, _resetGpuToggleState,
-  _cancelHwfitRequests,
+  _cancelHwfitRequests, openServerSettings,
 } from './cookbook-hwfit.js';
+import { saveHfToken } from './cookbook-hf-token.js';
 
 // Sub-modules
 import {
@@ -1055,6 +1056,13 @@ export function _persistEnvState() {
   try { localStorage.setItem(LAST_STATE_KEY, JSON.stringify(_envStateForStorage())); }
   catch (_) {}
   _saveTasks(_loadTasks());
+  _renderDownloadDir();
+}
+
+/** Show where Hugging Face downloads for the selected server are saved. */
+function _renderDownloadDir() {
+  const pill = document.getElementById('cookbook-dl-dir');
+  if (pill) pill.textContent = (_selectedServer() || _localServer())?.downloadDir || '~/.cache/huggingface/hub';
 }
 
 // ── Dependencies ──
@@ -2067,7 +2075,7 @@ function _wireTabEvents(body) {
       });
       // Directory flagged as the download target ('' = default HF cache).
       const dlEl = entry.querySelector('.cookbook-modeldir-dl.active');
-      const downloadDir = dlEl ? (dlEl.dataset.dlDir || '') : '';
+      const downloadDir = normalizeCookbookModelDir(dlEl?.dataset.dlDir);
       servers.push({ name, host, port, env, envPath, color, modelDirs: dirs, downloadDir, platform });
     });
     _envState.servers = servers;
@@ -2233,7 +2241,12 @@ function _wireTabEvents(body) {
     }
   }
 
-  const editDirsLink = document.querySelector('.cookbook-serve-dir-edit');
+  _renderDownloadDir();
+  document.getElementById('cookbook-dl-dir-change')?.addEventListener('click', () => {
+    openServerSettings((_selectedServer() || _localServer())?.host || '');
+  });
+
+  const editDirsLink = document.querySelector('.cookbook-serve-dirs .cookbook-serve-dir-edit');
   if (editDirsLink) {
     editDirsLink.addEventListener('click', () => {
       const settingsTab = body.querySelector('.cookbook-tab[data-backend="Settings"]');
@@ -2882,32 +2895,59 @@ function _wireTabEvents(body) {
   if (hfInput) {
     hfInput.addEventListener('change', async () => {
       const val = hfInput.value.trim();
+      if (!val) return;
+      // In-session downloads read the live copy off _envState (they send it as a
+      // task payload, which the state sync's redaction never touches), so keep
+      // it regardless of whether the save lands. localStorage and the debounced
+      // sync both strip hfToken; only saveHfToken() can persist it.
       _envState.hfToken = val;
-      try { await _persistEnvState(); } catch {}
-      if (val) {
-        _envState.hfTokenConfigured = true;
-        const masked = val.length > 6 ? val.slice(0, 3) + '…' + val.slice(-3) : '••••';
-        _envState.hfTokenMasked = masked;
-        hfInput.placeholder = `Stored (${masked}) - enter a new token to replace`;
-        hfInput.value = '';
-        let check = hfInput.parentNode.querySelector('.hwfit-hf-check');
-        if (!check) {
-          check = document.createElement('span');
-          check.className = 'hwfit-hf-check';
-          check.title = 'Token stored';
-          check.textContent = '✓';
-          check.style.cssText = 'font-weight:800;color:var(--green,#50fa7b);font-size:15px;line-height:1;flex-shrink:0;position:relative;top:2px;';
-          hfInput.parentNode.insertBefore(check, hfInput);
-        }
-        const flash = document.createElement('span');
-        flash.textContent = 'Saved';
-        flash.style.cssText = 'margin-left:8px;font-size:11px;color:var(--green,#50fa7b);opacity:0;transition:opacity 0.18s;flex-shrink:0;position:relative;top:1px;';
-        hfInput.parentNode.appendChild(flash);
-        requestAnimationFrame(() => { flash.style.opacity = '1'; });
-        setTimeout(() => { flash.style.opacity = '0'; setTimeout(() => flash.remove(), 220); }, 1400);
+      const saved = await saveHfToken(val);
+      if (!saved.ok || !saved.configured) {
+        // The old code flashed Saved for a request that carried no token at
+        // all. Now the mark needs the server to say it holds the token, and the
+        // typed value stays visible so the user can retry.
+        _hfTokenMark(hfInput, false);
+        _hfTokenFlash(hfInput, saved.error || 'Not saved', false);
+        return;
       }
+      try { await _persistEnvState(); } catch {}
+      _envState.hfTokenConfigured = saved.configured;
+      _envState.hfTokenMasked = saved.masked;
+      hfInput.placeholder = `Stored (${saved.masked || 'configured'}) - enter a new token to replace`;
+      hfInput.value = '';
+      _hfTokenMark(hfInput, true);
+      _hfTokenFlash(hfInput, 'Saved', true);
     });
   }
+}
+
+// The persistent ✓ next to the HF token field: present only while the server
+// holds a token, removed when a save fails.
+function _hfTokenMark(input, stored) {
+  const check = input.parentNode.querySelector('.hwfit-hf-check');
+  if (!stored) {
+    if (check) check.remove();
+    return;
+  }
+  if (check) return;
+  const span = document.createElement('span');
+  span.className = 'hwfit-hf-check';
+  span.title = 'Token stored';
+  span.textContent = '✓';
+  span.style.cssText = 'font-weight:800;color:var(--green,#50fa7b);font-size:15px;line-height:1;flex-shrink:0;position:relative;top:2px;';
+  input.parentNode.insertBefore(span, input);
+}
+
+// Transient confirmation or failure text next to the field. A failure lingers
+// about three times as long as a success: it is the one that needs reading.
+function _hfTokenFlash(input, text, ok) {
+  const flash = document.createElement('span');
+  flash.textContent = text;
+  flash.style.cssText = `margin-left:8px;font-size:11px;color:${ok ? 'var(--green,#50fa7b)' : 'var(--red,#e06c75)'};opacity:0;transition:opacity 0.18s;flex-shrink:0;position:relative;top:1px;`;
+  input.parentNode.appendChild(flash);
+  requestAnimationFrame(() => { flash.style.opacity = '1'; });
+  const hold = ok ? 1400 : 4000;
+  setTimeout(() => { flash.style.opacity = '0'; setTimeout(() => flash.remove(), 220); }, hold);
 }
 
 // ── Main render ──
@@ -3273,6 +3313,10 @@ function _renderRecipes() {
   }
   html += `<input type="text" class="cookbook-dl-repo" id="cookbook-dl-repo" placeholder="org/model-name, qwen2.5:14b, or HF URL" style="flex:1;min-width:0;" />`;
   html += `<button class="cookbook-btn cookbook-dl-btn" id="cookbook-dl-btn">Download</button>`;
+  html += `</div>`;
+  html += `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:10px;">`;
+  html += `<span>Hugging Face downloads go to</span><span class="cookbook-serve-dir-pill" id="cookbook-dl-dir"></span>`;
+  html += `<button type="button" class="cookbook-modeldir-add" id="cookbook-dl-dir-change" style="top:0;">Change</button>`;
   html += `</div>`;
   html += `<div id="cookbook-dl-gguf-row" class="cookbook-dl-gguf-row" style="display:none;">`;
   html += `<span class="cookbook-dl-gguf-label">GGUF</span>`;
