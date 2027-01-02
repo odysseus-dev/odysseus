@@ -71,7 +71,8 @@ def test_background_poll_recovers_done_for_stopped_dependency_install():
     source = _read("static/js/cookbookRunning.js")
 
     assert "const combinedOutput = `${task.output || ''}\\n${live.output_tail || ''}`;" in source
-    assert "const depDone = !!task.payload?._dep && _depInstallSucceeded(combinedOutput);" in source
+    assert "const depDone = !!task.payload?._dep && live.status === 'stopped'" in source
+    assert "&& _depInstallSucceeded(combinedOutput);" in source
     assert "(depDone || downloadDone) ? 'done' : (task.type === 'download' ? 'crashed' : 'stopped')" in source
 
 
@@ -86,7 +87,7 @@ def test_background_poll_recovers_done_for_completed_download():
 
     normalized = " ".join(source.split())
     assert (
-        "const downloadDone = task.type === 'download' "
+        "const downloadDone = task.type === 'download' && !task.payload?._dep "
         "&& String(combinedOutput || '').includes('DOWNLOAD_OK');"
     ) in normalized
 

@@ -35,7 +35,8 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.email_mime import decode_text_part as _decode_text_part
+from src.email_mime import decode_address_header, decode_text_part as _decode_text_part
+from src.hidden_text import NOTE as HIDDEN_TEXT_NOTE, email_hides_text, visible_email_html, without_hidden_lines
 from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
@@ -677,6 +678,10 @@ def _decode_header(raw):
         return _clean_header_value("".join(decoded))
 
 
+def _decode_address_header(raw):
+    return decode_address_header(raw, _decode_header)
+
+
 def _uid_from_fetch_meta(meta_b: bytes) -> str:
     m = re.search(rb"UID\s+(\d+)", meta_b or b"")
     return m.group(1).decode("ascii", errors="ignore") if m else ""
@@ -727,7 +732,7 @@ def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
 
 
 def _email_unsubscribe_candidate_from_msg(msg, uid: str, folder: str) -> dict | None:
-    sender = _decode_header(msg.get("From", ""))
+    sender = _decode_address_header(msg.get("From", ""))
     sender_name, sender_addr = email.utils.parseaddr(sender)
     subject = _decode_header(msg.get("Subject", "(no subject)"))
     list_id = _decode_header(msg.get("List-Id", ""))
@@ -1046,6 +1051,7 @@ def _extract_text(msg):
     if msg.is_multipart():
         text_parts = []
         html_parts = []
+        hidden = []
         for part in msg.walk():
             ct = part.get_content_type()
             cd = part.get_content_disposition()
@@ -1054,17 +1060,20 @@ def _extract_text(msg):
                 if text:
                     text_parts.append(text)
             elif ct == "text/html" and not html_parts and cd != "attachment":
-                raw_html = _decode_text_part(part)
+                raw_html, hidden = visible_email_html(_decode_text_part(part))
                 if raw_html:
                     text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
                     text = re.sub(r"<[^>]+>", "", text)
                     text = html.unescape(text)
                     html_parts.append(text.strip())
-        return "\n".join(text_parts or html_parts)
+        if text_parts:
+            return without_hidden_lines("\n".join(text_parts), hidden, "\n".join(html_parts))
+        return "\n".join(html_parts)
     else:
         text = _decode_text_part(msg)
         if text:
             if msg.get_content_type() == "text/html":
+                text, _ = visible_email_html(text)
                 text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
                 text = re.sub(r"</(?:p|div|li|tr|h[1-6])\s*>", "\n", text, flags=re.I)
                 text = re.sub(r"<[^>]+>", "", text)
@@ -1993,7 +2002,7 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
                 msg = email.message_from_bytes(raw_header)
 
                 subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
+                sender = _decode_address_header(msg.get("From", "unknown"))
                 date_str = msg.get("Date", "")
                 message_id = msg.get("Message-ID", "")
 
@@ -2426,7 +2435,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                         raw_header = msg_data[0][1]
                         msg = email.message_from_bytes(raw_header)
                         subject = _decode_header(msg.get("Subject", "(no subject)"))
-                        sender = _decode_header(msg.get("From", "unknown"))
+                        sender = _decode_address_header(msg.get("From", "unknown"))
                         date_str = msg.get("Date", "")
                         if start is not None or end is not None:
                             # Unknown dates cannot establish range membership.
@@ -2438,8 +2447,8 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                             if (start is not None and sent < start) or (end is not None and sent >= end):
                                 continue
                         message_id = msg.get("Message-ID", "")
-                        to_str = _decode_header(msg.get("To", ""))
-                        cc_str = _decode_header(msg.get("Cc", ""))
+                        to_str = _decode_address_header(msg.get("To", ""))
+                        cc_str = _decode_address_header(msg.get("Cc", ""))
                         sender_name, sender_addr = email.utils.parseaddr(sender)
                         sender_display = sender_name or sender_addr
                         cached = cache.get(subject, {})
@@ -2566,7 +2575,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         msg = email.message_from_bytes(raw)
 
         subject = _decode_header(msg.get("Subject", "(no subject)"))
-        sender = _decode_header(msg.get("From", "unknown"))
+        sender = _decode_address_header(msg.get("From", "unknown"))
         date_str = msg.get("Date", "")
         message_id_header = msg.get("Message-ID", "")
         body = _extract_text(msg)
@@ -2585,6 +2594,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
             "from_address": sender_addr,
             "date": date_str,
             "body": body[:8000],
+            "hidden_text": email_hides_text(msg, _decode_text_part),
             "attachments": attachments,
         }
     finally:
@@ -3128,7 +3138,7 @@ def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=No
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_header(orig.get("From", ""))
+    sender = _decode_address_header(orig.get("From", ""))
     _, sender_addr = email.utils.parseaddr(sender)
     to_addrs = sender_addr
 
@@ -3300,7 +3310,7 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_header(orig.get("From", ""))
+    sender = _decode_address_header(orig.get("From", ""))
     _, sender_addr = email.utils.parseaddr(sender)
     to_addrs = sender_addr
 
@@ -4578,6 +4588,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     size_label = f"{size} bytes" if size < 1024 else f"{size / 1024:.1f}KB"
                     text += f"  - [{a['index']}] {a['filename']} ({a['content_type']}, {size_label})\n"
                 text += "\n_Use `download_attachment` with the UID and index to download._\n"
+            if result.get("hidden_text"):
+                text += "\n" + HIDDEN_TEXT_NOTE.format(place="email") + "\n"
             text += f"\n---\n\n{result['body']}"
             return [TextContent(type="text", text=text)]
 
@@ -4718,15 +4730,17 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
             subjects = {}
+            permanent = bool(arguments.get("permanent", False))
             ok = _delete_email(
                 uid,
                 arguments.get("folder", "INBOX"),
-                permanent=bool(arguments.get("permanent", False)),
+                permanent=permanent,
                 account=acct,
                 subjects=subjects,
             )
+            done = f"Permanently deleted UID {uid}" if permanent else f"Moved UID {uid} to Trash"
             return [TextContent(type="text", text=(
-                f"Deleted UID {uid}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
+                f"{done}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
 
         elif name == "mark_email_read":
             _clear_email_list_cache()

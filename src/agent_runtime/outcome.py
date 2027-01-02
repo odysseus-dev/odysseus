@@ -105,21 +105,30 @@ class RunOutcome:
         """Unattended runs never record success while an effect is unresolved.
 
         The run itself ended and keeps its own status, but delivery and task
-        chaining follow ``success``, so an uncertain effect needs a person.
+        chaining follow ``success``, so an uncertain effect needs a person. A
+        refused operation was not performed: the reply goes out and names it.
         """
-        if self.safe_to_complete and not self.refusals:
+        if self.safe_to_complete and (not self.refusals or self.answer.strip()):
             return 'success'
         return 'aborted' if self.status == 'cancelled' else 'error'
 
     @property
     def scheduler_error(self) -> str | None:
         """Sanitized reason for a scheduler status other than success."""
-        if self.completion_error is None and self.refusals:
-            # An unattended run has no approver. A refused operation was not
-            # performed, so the run must not be recorded as having done its work.
+        if self.completion_error is None and self.refusals and not self.answer.strip():
+            # A refused operation was not performed, and no reply can say so.
             return (f'Execution outcome: {self.status} (an operation was refused by server '
                     'authority and was not performed; manual review required)')
         return self.completion_error
+
+    @property
+    def skipped_steps(self) -> str:
+        """The line that tells the reader of a task's reply what was not done."""
+        if self.scheduler_status != 'success' or not self.refusals:
+            return ''
+        names = list(dict.fromkeys(str(item.get('tool') or 'tool').replace('_', ' ') for item in self.refusals))
+        what, it = ('One step was', 'it') if len(self.refusals) == 1 else (f'{len(self.refusals)} steps were', 'them')
+        return f"{what} skipped because this task is not allowed to do {it}: {', '.join(names)}."
 
     def __iter__(self):
         # Preserve the background drain's existing presentation interface.

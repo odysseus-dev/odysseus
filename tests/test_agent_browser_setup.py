@@ -98,6 +98,7 @@ def test_interrupted_chrome_install_keeps_part_marker_and_retries(monkeypatch, t
     monkeypatch.setattr(install_agent_browser, "SHA512", base64.b64encode(hashlib.sha512(tgz).digest()).decode())
     monkeypatch.setattr(install_agent_browser.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(install_agent_browser.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(install_agent_browser, "CHROMIUM_FILES", {})  # a computer there is no build for
 
     install_calls = 0
 

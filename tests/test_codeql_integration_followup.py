@@ -154,29 +154,39 @@ def test_signature_text_is_decoded_once():
 @needs_node
 def test_browser_panel_shows_copies_of_the_reply_nodes():
     source = (ROOT / "static/js/liveBrowser.js").read_text(encoding="utf-8")
-    start = source.index("  const readLastAgentReply = () => {")
     end = source.index("  const refreshAgentLastPop")
     script = """
 let agentWorking = false;
+const agentPreviousPrompt = null;
 const nodes = [{ name: 'text' }, { name: 'link' }];
 const clone = { querySelectorAll: () => [], textContent: 'hello', innerHTML: 'hello <a>x</a>', childNodes: nodes };
-let messages = [{ querySelector: () => ({ cloneNode: () => clone }) }];
-globalThis.document = { querySelectorAll: () => messages };
+const row = (kind, extra = {}) => ({ classList: { contains: name => name === kind }, querySelector: () => null, ...extra });
+let rows = [row('msg-user'), row('msg-ai', { querySelector: () => ({ cloneNode: () => clone }) })];
+globalThis.document = { getElementById: () => ({ children: rows }) };
 const shown = [];
-const agentLastPop = {
+const agentLastPop = {};
+const agentStepEl = {};
+const agentReplyEl = {
   replaceChildren: (...items) => shown.push(items),
   set innerHTML(_value) { throw new Error('parsed as HTML'); },
 };
-""" + source[start:end] + """
+const AGENT_STEPS = { open: 'Opening', click: 'Clicking', snapshot: 'Reading the page' };
+""" + source[source.index("  const latestTurn = () => {"):end] + """
 showLastAgentReply();
 const key = readLastAgentReply().key;
-messages = [];
+rows = [row('msg-user')];
 showLastAgentReply();
-console.log(JSON.stringify({ shown, key, empty: readLastAgentReply().key }));
+const none = agentStepEl.textContent;
+agentWorking = true;
+const step = text => currentAgentStep([row('agent-thread', { querySelector: () => ({ querySelector: () => ({ textContent: text }) }) })]);
+console.log(JSON.stringify({ shown, none, key, empty: readLastAgentReply().key,
+  steps: [step('open: https://example.com'), step('snapshot'), currentAgentStep([])] }));
 """
     assert _node(script) == {
-        "shown": [[{"name": "text"}, {"name": "link"}], ["No agent reply yet."]],
+        "shown": [[{"name": "text"}, {"name": "link"}], []],
+        "none": "No agent reply yet.",
         "key": "hello <a>x</a>",
         "empty": "",
+        "steps": ["Opening https://example.com…", "Reading the page…", "Working…"],
     }
     assert "agentLastPop.innerHTML" not in source

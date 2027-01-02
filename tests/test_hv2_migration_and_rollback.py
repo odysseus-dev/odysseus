@@ -37,6 +37,7 @@ def _base_env(data_dir: Path, *, activate: bool = False, native_http: bool = Fal
         "CHROMADB_PORT": "59999",
         "AUTH_ENABLED": "1",
         "ODYSSEUS_DATA_DIR": str(data_dir),
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "DATABASE_URL": f"sqlite:///{data_dir / 'app.db'}",
         "ODYSSEUS_INPROCESS_TASKS": "0",
         "ODYSSEUS_INPROCESS_POLLERS": "0",

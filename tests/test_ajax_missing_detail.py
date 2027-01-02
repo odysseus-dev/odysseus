@@ -52,7 +52,9 @@ def test_other_actions_are_left_alone():
 
 
 @pytest.mark.parametrize("text, answered", [
-    ("it is 5591", False), ("that was the old one, use 5591", False), ("did that work?", True), ("what was it", True),
+    ("it is 5591", False), ("that was the old one, use 5591", False), ("did that work?", True),
+    ("why did it fail?", True), ("is it running?", True), ("what happened with that?", True),
+    ("what is left on it?", False), ("what was it", False), ("how does it work?", False), ("is that a lot?", False),
 ])
 def test_only_a_question_gets_the_earlier_failure_as_its_answer(text, answered):
     history = [
@@ -60,3 +62,12 @@ def test_only_a_question_gets_the_earlier_failure_as_its_answer(text, answered):
         {"role": "tool", "tool_call_id": "1", "content": '{"exit_code": 1, "error": "No room left."}'},
     ]
     assert bool(preview.prior_failed_operation_answer(text, history)) == answered
+
+
+def test_a_repeated_call_is_not_a_failure():
+    history = [
+        {"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": "manage_notes"}}]},
+        {"role": "tool", "tool_call_id": "1", "content": '{"exit_code": 1, "error": "This exact successful call '
+         'already returned evidence. Do not repeat it."}'},
+    ]
+    assert preview.prior_failed_operation_answer("did that work?", history) == ""

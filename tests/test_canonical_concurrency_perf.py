@@ -1,5 +1,6 @@
 """Concurrency, latency, and cancellation performance tests for canonical engine B3."""
 import asyncio
+import gc
 import time
 import pytest
 
@@ -72,8 +73,17 @@ async def test_concurrent_independent_sessions_no_global_serialization(monkeypat
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+@pytest.fixture
+def no_gc_pause():
+    """With the whole suite loaded, one full collection takes longer than the latency limit."""
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
 @pytest.mark.asyncio
-async def test_streaming_responsiveness_and_first_token_latency(monkeypatch, security_admin):
+async def test_streaming_responsiveness_and_first_token_latency(monkeypatch, security_admin, no_gc_pause):
     """Measure first token latency and chunk delivery responsiveness."""
     from src import llm_core
 

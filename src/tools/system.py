@@ -303,11 +303,17 @@ def _next_run_text(next_run, zone):
     return f". Next run: {local:%A %Y-%m-%d %H:%M} ({zone.key})"
 
 
+_NO_TASK_DATE = (
+    "scheduled_date is required for a one-off task. If the user named an event and no date, "
+    "find it with manage_calendar action=list_events and query=<its name>, without start or end."
+)
+
+
 def _task_date_utc(value, zone=None):
     """Parse the one-off ISO datetime into the DB's naive UTC. With a zone it is that zone's clock time."""
     from datetime import datetime, timedelta, timezone
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("scheduled_date is required for a one-off task")
+        raise ValueError(_NO_TASK_DATE)
     try:
         parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
     except ValueError as exc:
@@ -388,6 +394,16 @@ def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], ac
     if reason and not owner_has_admin_task_privileges(owner):
         return {"error": reason, "exit_code": 1}
     return None
+
+
+def scheduled_task_names(owner: Optional[str] = None) -> Dict[str, str]:
+    """Names by ID of the scheduled tasks that *owner* can run."""
+    from core.database import ScheduledTask, SessionLocal
+    with SessionLocal() as db:
+        query = db.query(ScheduledTask.id, ScheduledTask.name)
+        if owner:
+            query = query.filter(ScheduledTask.owner == owner)
+        return {str(task_id): str(name or "") for task_id, name in query}
 
 
 async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
@@ -710,7 +726,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
 
             if schedule_changed and (task.trigger_type or "schedule") == "schedule":
                 if task.schedule == "once" and task.scheduled_date is None:
-                    raise ValueError("scheduled_date is required for a one-off task")
+                    raise ValueError(_NO_TASK_DATE)
                 zone = _resolve_task_timezone(db, task)
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time, task.scheduled_day,
@@ -932,6 +948,46 @@ def _matches_app_api_prefix(candidate: str, prefix: str) -> bool:
     return c == p or c.startswith(p + "/")
 
 
+def normalize_app_api_path(raw_path: str) -> tuple[str, str]:
+    """Return the path that app_api checks and sends, or "" and why it is refused.
+
+    Every check on an app_api path must use this form.
+    """
+    import posixpath
+    from urllib.parse import unquote
+
+    raw_path = raw_path.strip()
+    # Reject query/fragment smuggling, backslashes, and control characters in path.
+    if any(ch in raw_path for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+        return "", f"Invalid app_api path: {raw_path}"
+    # Iteratively percent-decode to detect single/double-encoded traversal or slashes.
+    decoded = raw_path
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return "", f"Invalid encoded app_api path: {raw_path}"
+    # The decoded form is what the checks below see and what is sent, and the
+    # server decodes it once more. A path that is still encoded after the loop
+    # would be checked as one route and served as another.
+    if unquote(decoded) != decoded:
+        return "", f"Invalid encoded app_api path: {raw_path}"
+    if not decoded.startswith("/"):
+        decoded = "/" + decoded
+    # Reject explicit dot-segments (.. or .) before collapsing slashes.
+    raw_segments = [seg for seg in decoded.split("/") if seg]
+    if any(seg in (".", "..") for seg in raw_segments):
+        return "", f"Path traversal is not allowed via app_api: {raw_path}"
+    # Collapse repeated slashes (including POSIX-preserved leading '//') before normpath.
+    collapsed = "/" + "/".join(raw_segments)
+    path = posixpath.normpath(collapsed)
+    if not path.startswith("/"):
+        path = "/" + path
+    return path, ""
+
+
 async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
     """Generic loopback to allowed internal Odysseus API endpoints. Lets the
     agent reach the full UI-button surface (cookbook, email, notes,
@@ -1012,41 +1068,12 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         return {"output": "\n".join(lines), "endpoints": rows, "exit_code": 0}
 
     # action == "call"
-    import posixpath
-    from urllib.parse import unquote
-
     raw_path = args.get("path") or ""
     if not isinstance(raw_path, str) or not raw_path.strip():
         return {"error": "path is required (e.g. '/api/cookbook/gpus')", "exit_code": 1}
-    raw_path = raw_path.strip()
-    # Reject query/fragment smuggling, backslashes, and control characters in path.
-    if any(ch in raw_path for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
-        return {"error": f"Invalid app_api path: {raw_path}", "exit_code": 1}
-    # Iteratively percent-decode to detect single/double-encoded traversal or slashes.
-    decoded = raw_path
-    for _ in range(3):
-        nxt = unquote(decoded)
-        if nxt == decoded:
-            break
-        decoded = nxt
-    if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
-        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
-    # The decoded form is what the checks below see and what is sent, and the
-    # server decodes it once more. A path that is still encoded after the loop
-    # would be checked as one route and served as another.
-    if unquote(decoded) != decoded:
-        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
-    if not decoded.startswith("/"):
-        decoded = "/" + decoded
-    # Reject explicit dot-segments (.. or .) before collapsing slashes.
-    raw_segments = [seg for seg in decoded.split("/") if seg]
-    if any(seg in (".", "..") for seg in raw_segments):
-        return {"error": f"Path traversal is not allowed via app_api: {raw_path}", "exit_code": 1}
-    # Collapse repeated slashes (including POSIX-preserved leading '//') before normpath.
-    collapsed = "/" + "/".join(raw_segments)
-    path = posixpath.normpath(collapsed)
-    if not path.startswith("/"):
-        path = "/" + path
+    path, path_error = normalize_app_api_path(raw_path)
+    if path_error:
+        return {"error": path_error, "exit_code": 1}
     path_lower = path.lower()
 
     if any(_matches_app_api_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):

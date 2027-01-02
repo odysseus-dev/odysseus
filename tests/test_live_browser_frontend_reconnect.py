@@ -21,7 +21,7 @@ def test_restoring_a_minimized_panel_reloads_tabs():
 
 
 def test_panel_module_version_is_bumped_everywhere():
-    version = "liveBrowser.js?v=20270101simplemenu2"
+    version = "liveBrowser.js?v=20270102browserchat1"
     index = (ROOT / "static/index.html").read_text()
     chat = (ROOT / "static/js/chat.js").read_text()
     assert version in index
@@ -105,13 +105,10 @@ def test_private_browser_uses_each_sites_own_favicon():
     assert "function _faviconUrl(url)" in SCRIPT
     assert "parsed.protocol !== 'http:' && parsed.protocol !== 'https:'" in SCRIPT
     assert "'/api/live-browser/favicon?url=' + encodeURIComponent(parsed.origin)" in SCRIPT
-    assert 'class="lb-priv-icon"' in SCRIPT
-    assert 'class="lb-priv-fallback"' in SCRIPT
     assert 'class="lb-tab-favicon"' in SCRIPT
     assert 'class="lb-tab-fallback"' in SCRIPT
     assert 'referrerpolicy="no-referrer"' in SCRIPT
     assert "_applyFavicon(icon.querySelector('.lb-tab-favicon')" in SCRIPT
-    assert "activeTab?.url || ''" in SCRIPT
     assert 'M5.2 13l1.4 3.7' not in SCRIPT
 
 

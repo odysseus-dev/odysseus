@@ -396,7 +396,11 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
     # the integrations form still works, sync just no-ops with an error.
     from caldav.lib.error import AuthorizationError, NotFoundError
     from core.database import CalendarCal, CalendarEvent, SessionLocal
-    from routes.calendar_routes import _ensure_positive_duration, _source_tzid
+    from routes.calendar_routes import (
+        _end_without_dtend,
+        _ensure_positive_duration,
+        _source_tzid,
+    )
 
     result = {"calendars": 0, "events": 0, "deleted": 0, "errors": []}
 
@@ -509,10 +513,8 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                             dtend_p = comp.get("dtend")
                             if dtend_p:
                                 end_dt, _ = _to_utc_naive(dtend_p.dt)
-                            elif all_day:
-                                end_dt = start_dt + timedelta(days=1)
                             else:
-                                end_dt = start_dt + timedelta(hours=1)
+                                end_dt = _end_without_dtend(comp, start_dt, all_day)
                             # A synced event with DTEND <= DTSTART (e.g. a single-day
                             # all-day event whose source wrote DTEND equal to DTSTART)
                             # would be stored zero-duration and silently dropped by the
@@ -632,6 +634,7 @@ def _event_payload(ev) -> dict:
         "all_day": ev.all_day,
         "is_utc": ev.is_utc,
         "rrule": ev.rrule or "",
+        "tzid": ev.tzid or "",
         "recurrence_exdates": json.loads(ev.recurrence_exdates or "[]") if getattr(ev, "recurrence_exdates", "") else [],
     }
 

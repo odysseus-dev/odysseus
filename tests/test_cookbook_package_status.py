@@ -3,9 +3,12 @@
 The packages are small stand-ins on the Python path. The other server is a
 shell on this machine in place of SSH, so the real check runs in both cases.
 """
+import base64
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -128,6 +131,126 @@ async def test_another_server_reports_its_packages(packages, tmp_path):
     assert packages.imported() == []
 
 
+_POWERSHELL_COMMAND_PREFIX = "powershell -NoProfile -EncodedCommand "
+
+
+def _decode_powershell_command(command: str) -> str:
+    assert command.startswith(_POWERSHELL_COMMAND_PREFIX)
+    encoded = command[len(_POWERSHELL_COMMAND_PREFIX):]
+    return base64.b64decode(encoded).decode("utf-16-le")
+
+
+@pytest.mark.asyncio
+async def test_windows_server_runs_probes_in_powershell(packages, monkeypatch, tmp_path):
+    """Windows probes use one encoded PowerShell command, whatever the login shell is."""
+    log = tmp_path / "ssh-calls.jsonl"
+    fake_ssh = tmp_path / "windows_ssh.py"
+    fake_ssh.write_text(
+        "import base64, json, os, re, sys\n"
+        f"LOG = {str(log)!r}\n"
+        "PREFIX = 'powershell -NoProfile -EncodedCommand '\n"
+        "command = sys.argv[1]\n"
+        "script = base64.b64decode(command[len(PREFIX):]).decode('utf-16-le') if command.startswith(PREFIX) else ''\n"
+        "open(LOG, 'a', encoding='utf-8').write(json.dumps({'command': command, 'script': script}) + '\\n')\n"
+        "if 'python -X utf8 -' in script:\n"
+        "    python_part = script.split('python -X utf8 - ', 1)[1].split(';', 1)[0]\n"
+        "    names = re.findall(r\"'([^']+)'\", python_part)\n"
+        "    os.execv(sys.executable, [sys.executable, '-', *names])\n"
+        "elif 'Get-Command' in script:\n"
+        "    found = {'docker', 'git'}\n"
+        "    for name in re.findall(r\"Get-Command '([^']+)'\", script):\n"
+        "        print(f'{name}={int(name in found)}')\n"
+        "else:\n"
+        "    raise SystemExit('unexpected remote command')\n"
+    )
+    monkeypatch.setattr(
+        shell_routes,
+        "_ssh_base_argv",
+        lambda host, port: [sys.executable, str(fake_ssh)],
+    )
+    packages.install("sglang")
+    rows = await packages.ask(host="windows-pc", platform="windows")
+    assert rows["sglang"]["installed"] is True
+    assert rows["diffusers"]["installed"] is False
+    assert "probe_error" not in rows["sglang"]
+    assert rows["docker"]["installed"] is True
+    assert rows["tmux"]["installed"] is False
+    assert rows["tmux"]["applicable"] is False
+    assert "not used on Windows" in rows["tmux"]["status_note"]
+    # prebuilt on Windows, no cmake or g++ needed
+    assert "build_deps_missing" not in rows["llama_cpp"]
+    assert "build deps" not in (rows["llama_cpp"].get("status_note") or "")
+    assert packages.imported() == []
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    # one package probe, one system probe
+    assert len(calls) == 2
+    package_call, system_call = calls
+    assert all(call["command"].startswith(_POWERSHELL_COMMAND_PREFIX) for call in calls)
+    assert "python -X utf8 -" in package_call["script"]
+    assert "'sglang'" in package_call["script"]
+    assert "Get-Command 'docker'" in system_call["script"]
+    assert all("sh -c" not in call["script"] for call in calls)
+    assert all("command -v llama-server" not in call["script"] for call in calls)
+
+
+def test_windows_package_probe_script_uses_env_interpreter():
+    script = shell_routes._windows_package_probe_script(
+        r"C:\Users\me\My Env", ["llama_cpp", "sglang"]
+    )
+    assert "Activate.ps1" not in script
+    assert r"'C:\Users\me\My Env\Scripts\python.exe'" in script
+    assert r"'C:\Users\me\My Env\python.exe'" in script
+    assert "Test-Path -LiteralPath" in script
+    assert "& $python -X utf8 - 'llama_cpp' 'sglang'" in script
+    script = shell_routes._windows_package_probe_script("~\\venv", ["vllm"])
+    assert "(Join-Path $HOME 'venv\\Scripts\\python.exe')" in script
+    assert "(Join-Path $HOME 'venv\\python.exe')" in script
+    script = shell_routes._windows_package_probe_script(
+        r"C:\venv\Scripts\Activate.ps1", ["vllm"]
+    )
+    assert r"'C:\venv\Scripts\python.exe'" in script
+    assert "Activate.ps1" not in script
+    script = shell_routes._windows_package_probe_script(
+        r"C:\Users\O'Brien\Zoë\venv", ["vllm"]
+    )
+    assert r"'C:\Users\O''Brien\Zoë\venv\Scripts\python.exe'" in script
+
+
+def test_windows_probe_helpers_reject_untrusted_tokens():
+    with pytest.raises(ValueError):
+        shell_routes._windows_package_probe_script(None, ["vllm; calc"])
+    with pytest.raises(ValueError):
+        shell_routes._windows_package_probe_script("C:\\venv\ncalc", ["vllm"])
+    with pytest.raises(ValueError):
+        shell_routes._ssh_powershell_argv("user@host", None, "")
+    with pytest.raises(ValueError):
+        shell_routes._ssh_powershell_argv("-oProxyCommand=calc", None, "Write-Output 1")
+
+
+def test_windows_system_probe_script_checks_each_command():
+    script = shell_routes._windows_system_probe_script(["tmux", "docker"])
+    assert "Get-Command 'tmux'" in script
+    assert "Write-Output 'tmux=1'" in script
+    assert "Get-Command 'docker'" in script
+    assert "$ProgressPreference = 'SilentlyContinue'" in script
+    argv = shell_routes._ssh_powershell_argv("user@host", None, script)
+    assert _decode_powershell_command(argv[-1]) == script
+
+
+def test_windows_system_probe_script_runs_in_powershell_when_available():
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        pytest.skip("PowerShell is not installed")
+    script = shell_routes._windows_system_probe_script(["odysseus-missing-command"])
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0
+    assert "odysseus-missing-command=0" in result.stdout
+
+
 @pytest.mark.asyncio
 async def test_a_failed_check_does_not_call_packages_missing(packages, monkeypatch):
     monkeypatch.setattr(package_status, "_PROBE", "raise SystemExit('python is broken')")
@@ -167,6 +290,8 @@ def test_the_check_runs_on_older_pythons():
     from pathlib import Path
     source = Path(package_status.__file__).with_name("package_probe.py").read_text()
     ast.parse(source, feature_version=(3, 8))
+    # keep it ascii, it goes through stdin on Windows
+    assert package_status.probe_source_bytes().decode("ascii")
     assert len(package_status.probe_command(["vllm"])) < 32_000
     json.dumps(probe("vllm"))
 

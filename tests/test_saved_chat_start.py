@@ -3,6 +3,7 @@ import asyncio
 import json
 import runpy
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,6 +62,54 @@ def test_other_servers_are_left_alone(server):
     request, calls = _run(WEB, READ_ALL, **server)
     assert "id_slot" not in request
     assert not any("action" in path or path == "/completion" for path, _ in calls)
+
+
+def test_the_warm_up_of_a_launched_model_uses_the_saved_start(monkeypatch):
+    from src import clean_agent_preview as preview
+    from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
+    from src.first_prompt_warm_up import warming_up
+    from src.tool_policy import ToolPolicy
+    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+    from src.turn_contract import resolve_turn_contract
+
+    endpoint, steps = "http://model.invalid/v1/chat/completions", []
+
+    class Start:
+        def __init__(self, client, endpoint_url, headers):
+            assert endpoint_url == endpoint
+
+        async def load(self, request):
+            request["id_slot"] = 0
+            steps.append("load")
+
+        async def save(self, reply):
+            steps.append(("save", reply))
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        steps.append(("read", request["id_slot"]))
+
+        class Response:
+            async def aread(self):
+                return READ_ALL
+
+        yield Response()
+
+    monkeypatch.setattr(preview, "SavedStart", Start)
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    contract = resolve_turn_contract(capabilities=set(), schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+
+    async def chat():
+        warming_up.set(True)
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=endpoint, model="Ajax", headers={}, turn_contract=contract,
+            messages=[{"role": "user", "content": "What can you do?"}],
+            session_id=None, owner="tester", disabled_tools=set(), tool_policy=None, max_rounds=2,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=endpoint, model="Ajax"))]
+
+    asyncio.run(chat())
+    assert steps == ["load", ("read", 0), ("save", READ_ALL)]
 
 
 def _mac():

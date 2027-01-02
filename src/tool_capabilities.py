@@ -857,6 +857,25 @@ def line_action(tool_name: str, content: str) -> str:
     return _action_from_content(tool_name, content) or ""
 
 
+def _web_fetch_links(content: Any) -> list[str]:
+    """Every address a web_fetch call would open."""
+    payload = content
+    if isinstance(content, str):
+        raw = content.strip()
+        if not raw.startswith("{"):
+            return [raw.split("\n", 1)[0].strip()]
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            return []
+    if not isinstance(payload, Mapping):
+        return []
+    links = [payload["url"]] if payload.get("url") else []
+    urls = payload.get("urls") or []
+    links += [item.get("url") if isinstance(item, Mapping) else item for item in urls] if isinstance(urls, list) else [urls]
+    return [str(link or "").strip() for link in links]
+
+
 def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
     """Classify a sealed multiplexed action; ambiguous actions fail high."""
     base = capabilities_for_tool(tool_name)
@@ -1713,6 +1732,8 @@ class ToolRunSecurityContext:
     # for an approval, or the model that this one replaces. Where it belongs between
     # the messages of this run is not known, so it never says that data was read later.
     inherited_sources: tuple[str, ...] = ()
+    # The exact links this run's own web searches returned.
+    searched_links: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         if self.external_untrusted_context_seen and not self.all_sources:
@@ -1846,6 +1867,37 @@ class ToolRunSecurityContext:
 
         return authority.personal_chat and canonical_tool(str(tool_name)) in PERSONAL_TOOLS
 
+    def _task_may_write_note(self, tool_name: Any) -> bool:
+        """A scheduled task that asks for a note may write it after it read its owner's
+        calendar or notes. Nothing else may have been read, and notes that other people
+        can see count as something else."""
+        from src.agent_runtime.authority import active_request_authority
+
+        authority = active_request_authority()
+        return (
+            tool_name == "manage_notes"
+            and authority is not None and authority.task_writes_notes
+            and not self.delegated_credential
+            and not self.prompt_external_untrusted_seen and not self.explicit_untrusted_seen
+            and bool(self.all_sources) and set(self.all_sources) <= {"manage_calendar", "manage_notes"}
+        )
+
+    def _task_opens_search_result(self, tool_name: Any, content: Any) -> bool:
+        """A scheduled task may open a link that its own web search returned.
+
+        The model did not write such an address, so it cannot carry data out. Nothing
+        but search results, web pages and the weather may have been read, and no private data.
+        """
+        from src.agent_runtime.authority import active_request_authority
+
+        authority = active_request_authority()
+        if (tool_name != "web_fetch" or authority is None or not authority.scheduled_task
+                or self.delegated_credential or self.prompt_external_untrusted_seen or self.own_data_read
+                or not self.all_sources or not set(self.all_sources) <= {"web_search", "web_fetch", "get_weather"}):
+            return False
+        links = _web_fetch_links(content)
+        return bool(links) and set(links) <= self.searched_links
+
     def decision_for(self, tool_name: Any, content: Any = None, *, allow_autonomy: bool = True,
                      allow_session_bypass: bool = True) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1954,6 +2006,10 @@ class ToolRunSecurityContext:
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
             return ToolGateDecision(True)
+        if blocked_effects == {ToolEffect.WRITE_PRIVATE} and self._task_may_write_note(tool_name):
+            return ToolGateDecision(True)
+        if blocked_effects == {ToolEffect.NETWORK_EGRESS} and self._task_opens_search_result(tool_name, content):
+            return ToolGateDecision(True)
         if blocked_effects:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
@@ -1968,6 +2024,10 @@ class ToolRunSecurityContext:
         result: Any,
         content: Any = None,
     ) -> None:
+        if tool_name == "web_search" and isinstance(result, dict):
+            self.searched_links.update(
+                source["url"] for source in result.get("web_sources") or ()
+                if isinstance(source, dict) and isinstance(source.get("url"), str) and source["url"])
         if not tool_result_should_arm_gate(tool_name, result, content):
             return
         self._note_private_read(tool_name)
