@@ -4277,6 +4277,9 @@ export function addMessage(role, content, modelName, metadata) {
       const hasSearchChrome = !!metadata?.quick_lookup || metadata?.source === 'slash';
       if (!hasSearchChrome) wrap.appendChild(createMsgFooter(wrap));
       if (metadata && !hasSearchChrome) displayMetrics(wrap, metadata);
+      if (!hasSearchChrome && Array.isArray(metadata?.followups) && metadata.followups.length) {
+        wrap.insertAdjacentHTML('beforeend', buildFollowups(metadata.followups));
+      }
     } else {
       // Add timestamp to user header (like AI messages)
       r.appendChild(roleTimestamp(metadata?.timestamp));

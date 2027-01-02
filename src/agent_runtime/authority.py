@@ -235,6 +235,9 @@ class RequestAuthority:
     # (never persisted, inherited, delegated, or restored from tasks/jobs).
     live_owner_chat: bool = False
     personal_chat: bool = False
+    # A scheduled task whose own text asks to write a note. Set when the task is
+    # loaded, and like live_owner_chat never persisted or handed to a child.
+    task_writes_notes: bool = False
     full_access_granted: bool = False
     narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
@@ -254,7 +257,8 @@ class RequestAuthority:
                 or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
                 or any(type(v) is not bool for v in (
                     self.block_all, self.disable_mcp, self.inherited,
-                    self.live_owner_chat, self.personal_chat, self.full_access_granted))
+                    self.live_owner_chat, self.personal_chat, self.task_writes_notes,
+                    self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
@@ -546,7 +550,8 @@ class RequestAuthority:
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
                        autonomy=autonomy,
-                       live_owner_chat=False, full_access_granted=False, narrowed_authority=narrowed)
+                       live_owner_chat=False, task_writes_notes=False, full_access_granted=False,
+                       narrowed_authority=narrowed)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants.
@@ -561,7 +566,8 @@ class RequestAuthority:
         if base.project_id is not None and base.session_id != rebound:
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         return replace(base, session_id=rebound, inherited=True, approval_grants=(),
-                       live_owner_chat=False, full_access_granted=False, narrowed_authority=None,
+                       live_owner_chat=False, task_writes_notes=False, full_access_granted=False,
+                       narrowed_authority=None,
                        owned_scopes=tuple(replace(s, thread_id=rebound) for s in base.owned_scopes) if rebound else (),
                        process_resources=tuple(r for r in base.process_resources if r.thread_id == rebound),
                        job_resources=tuple(r for r in base.job_resources if r.thread_id == rebound),
@@ -1477,6 +1483,23 @@ def _any_calendar_days(authority):
         for grant in authority.grants))
 
 
+# Reading grants are generous with the word "notes", so this looks for the writing itself.
+_A_NOTE = r"(?:notes?|check-?lists?|to-?do lists?|shopping lists?)\b"
+_WRITES_A_NOTE = re.compile(
+    r"\b(?:add|write|make|create|update|edit|leave|take|start|append)"
+    r"(?: (?!(?:of|from|about|with|and|or|then|what|in|to|for|based)\b)[\w'’-]{1,30}){0,4} " + _A_NOTE
+    + r"|\b(?:add|append|save|put|store|copy|write)"
+    r"(?: (?!(?:from|and|or|then|what|which|is|are)\b)[\w'’-]{1,30}){1,10} (?:to|into|as)"
+    r"(?: (?:my|a|an|the|this|that|new)){0,2}(?: [\w'’-]{1,30}){0,2} " + _A_NOTE, re.I)
+_NEGATION = re.compile(r"(?:\b(?:not|never|without|no)|n['’]t)\b[^.!?;]{0,20}$", re.I)
+
+
+def _asks_to_write_a_note(prompt):
+    text = " ".join(_task_request(prompt).split())
+    return any(not _NEGATION.search(text[max(0, found.start() - 30):found.start()])
+               for found in _WRITES_A_NOTE.finditer(text))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1493,6 +1516,7 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         authority = _task_authority_for(authority, owner, session_id)
         if task_type == "llm":
             authority = _any_calendar_days(authority)
+            authority = replace(authority, task_writes_notes=_asks_to_write_a_note(prompt))
         if direct_schedule:
             authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority

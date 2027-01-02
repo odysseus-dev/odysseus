@@ -28,6 +28,7 @@ from src.context_compactor import (
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
+from src.date_facts import date_facts
 from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.tls_overrides import llm_verify
@@ -1288,6 +1289,17 @@ def shell_output_terminal_response(raw, *, maximum=4000):
     return text[:maximum] + ('\n…' if len(text) > maximum else '')
 
 
+# "Run ls, then tell me which file is the smallest" wants an answer, not the output of ls.
+_ASKS_BEYOND_OUTPUT = re.compile(
+    r"\b(?:and|then|after(?:wards?)?|next|why|which|how|whether|if|explain|summari[sz]e|compare|count|check|fix|find)\b"
+    r"|[.!?;]\s+\w", re.I)
+
+
+def asks_beyond_output(user_text):
+    """Whether a request needs more than the output of its first shell command."""
+    return bool(_ASKS_BEYOND_OUTPUT.search(str(user_text or '').strip()))
+
+
 def direct_shell_output_request(user_text):
     """Whether raw stdout itself is the deliverable requested by the user."""
     text = str(user_text or '')
@@ -1864,6 +1876,10 @@ def add_clock(history, note=''):
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
         if message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is not False:
+            content = message.get('content')
+            dates = date_facts(content, now.date()) if isinstance(content, str) else ''
+            if dates:
+                clock['content'] += f'\n[Context: {dates}]'
             history.insert(index, clock)
             return
 
@@ -1995,6 +2011,7 @@ def match_one_off_task(args, user_text):
     if args.get('action') != 'create':
         return
     text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    from src.reminder_text import REMINDER_TASK, reminder_task_prompt
     asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
     if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
             and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
@@ -2005,10 +2022,8 @@ def match_one_off_task(args, user_text):
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
     reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
                 and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
-    if reminder and not prompt.startswith(_REMINDER_TASK):
-        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
-                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
-                          'reminder. Look something up only when the reminder asks for information.')
+    if reminder and not prompt.startswith(REMINDER_TASK):
+        args['prompt'] = reminder_task_prompt(prompt)
         args['output_target'] = 'notification'
     if args.get('trigger_type') not in (None, '', 'schedule'):
         return
@@ -2032,8 +2047,6 @@ def match_one_off_task(args, user_text):
 
 _ASKS_FOR_INFORMATION = re.compile(
     r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
-# Read on its own when the task runs, "Check the oven" looks like an order to do it.
-_REMINDER_TASK = 'It is time to remind the user of this:'
 
 
 def _single_moment(args, text):
@@ -2684,6 +2697,16 @@ def prior_collection_repeat_answer(user_text, history):
     return renderer(payload, user_text=text) if renderer else str(payload).strip()
 
 
+# "What is left on it?" is about the note, "did that work?" about the operation.
+_ASKS_HOW_IT_WENT = re.compile(
+    r"\bdid(?:n['’]?t)?\b[^?!.]{0,40}\b(?:work|succeed|fail|launch|run|start|happen|finish|save|send|go\s+through)\b"
+    r"|\b(?:is|was|has)\b[^?!.]{0,30}\b(?:done|running|working|successful|saved|sent|finished|launched|started|failed)\b"
+    r"|\bwhat\b[^?!.]{0,12}\b(?:happened|wrong|error)\b"
+    r"|\bwhy\b[^?!.]{0,40}\b(?:not|fail(?:ed)?|error)\b|\bwhy\b[^?!.]{0,20}n['’]t\b|\bstatus\b", re.I)
+# The call was not run because its result was already there. Nothing went wrong.
+_REPEATED_CALL = ('This exact successful call already returned evidence.', 'An equivalent search already returned evidence.')
+
+
 def prior_failed_operation_answer(user_text, history):
     """Ground a referential status follow-up in the latest failed operation."""
     text = str(user_text or '')
@@ -2691,11 +2714,7 @@ def prior_failed_operation_answer(user_text, history):
         # "It is 5591" gives the detail that was missing. It does not ask what went wrong.
         (text.rstrip().endswith('?') or re.match(r"\W*(?:did|does|is|was|what|why|status)\b", text, re.I))
         and re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
-        and re.search(
-            r"\b(?:did|does|is|was|what(?:['’]?s|\s+is|\s+would)|why|status|happen(?:ed)?)\b",
-            text,
-            re.I,
-        )
+        and _ASKS_HOW_IT_WENT.search(text)
         and not re.search(r'\b(?:retry|try|run|launch|do)\b[^?!.]{0,40}\bagain\b', text, re.I)
     ):
         return ''
@@ -2721,6 +2740,8 @@ def prior_failed_operation_answer(user_text, history):
         failed = isinstance(decoded, dict) and (
             decoded.get('error') or decoded.get('exit_code') not in (None, 0)
         )
+        if failed and str(decoded.get('error') or '').startswith(_REPEATED_CALL):
+            continue
         if failed:
             error = re.sub(r'\s+', ' ', str(decoded.get('error') or raw)).strip()
             latest_failure = (name, error[:500])
@@ -6811,7 +6832,7 @@ async def preview_model_response(
     """
     from src.generation_budget import (
         context_safety_margin, estimate_multimodal_image_tokens,
-        estimate_tool_schema_tokens, plan_context_recovery,
+        estimate_tool_schema_tokens, fit_output_token_budget, plan_context_recovery,
     )
     transport_attempts = 0
     while True:
@@ -6819,17 +6840,25 @@ async def preview_model_response(
         # resolved at turn preparation.
         limit = recovery.get('context_limit') or recovery.get('budget_limit')
         if limit:
+            margin = context_safety_margin(limit)
             message_context = max(1, limit
                 - estimate_tool_schema_tokens(request.get('tools'))
                 - estimate_multimodal_image_tokens(request['messages']))
+            # A long tool list can leave less than the full answer allowance. The
+            # conversation keeps most of that room, or the model never sees its tool results.
+            answer = min(request['max_tokens'], max(1024, (message_context - margin) // 3))
             request['messages'] = trim_for_context(
                 request['messages'], max(1, int(message_context * recovery.get('scale', 1))),
-                reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+                reserve_tokens=answer + margin)
         # Server-only provenance guides trimming, not the model's wire schema.
         provider_request = {
             **request,
             'messages': provider_wire_messages(request['messages']),
         }
+        if limit and answer < request['max_tokens']:
+            provider_request['max_tokens'] = max(answer, fit_output_token_budget(
+                request['max_tokens'], limit, request['messages'], request.get('tools')))
+        sent_max_tokens = provider_request['max_tokens']
         apply_sampling(provider_request, endpoint_url, request.get('model'))
         if omit_max_tokens:
             provider_request.pop('max_tokens', None)
@@ -6847,7 +6876,8 @@ async def preview_model_response(
                         response.text[:1000].replace('\n', ' '),
                     )
                     plan = plan_context_recovery(
-                        response.text, request['max_tokens'], request['messages'], request.get('tools'))
+                        response.text, sent_max_tokens, request['messages'], request.get('tools'),
+                        requested_max_tokens=request['max_tokens'])
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
@@ -7122,8 +7152,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
     )
+    recalled_value = None
     if is_ajax_model(model):
         add_uploaded_file_paths(history, uploaded_files)
+        if (tool_policy and tool_policy.block_all_tool_calls and history[-1].get('role') == 'user'
+                and history[-1].get('content') == direct_user_text):
+            from src.turn_contract import clarify_arithmetic_signs, recalled_fact_value
+
+            history[-1]['content'] = clarify_arithmetic_signs(direct_user_text)
+            recalled_value = recalled_fact_value(direct_user_text, getattr(history_session, 'history', []) or [])
     from src.turn_contract import corrected_browser_target
     browser_correction = corrected_browser_target(direct_user_text, history)
     if browser_correction:
@@ -7479,6 +7516,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         })
         yield event({'type': 'metrics', 'data': {
             'model': model, 'rounds': 0, 'round_texts': [_editor_guidance],
+            'tool_events': [], 'tool_calls': 0, 'agent_rounds': 0,
+        }})
+        yield 'data: [DONE]\n\n'
+        return
+    if recalled_value is not None:
+        # A literal identifier must survive recall byte for byte, including case.
+        yield event({'delta': recalled_value})
+        yield event({'type': 'metrics', 'data': {
+            'model': model, 'rounds': 0, 'round_texts': [recalled_value],
             'tool_events': [], 'tool_calls': 0, 'agent_rounds': 0,
         }})
         yield 'data: [DONE]\n\n'
@@ -10712,12 +10758,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and canonical(block.tool_type) == 'bash'
                         and not failed
                     ):
-                        shell_terminal_response = shell_listing_terminal_response(
-                            output, user_text=latest_user,
-                            command=args.get('command') or args.get('cmd') or '',
-                        )
-                        if not shell_terminal_response and direct_shell_output_request(latest_user):
-                            shell_terminal_response = shell_output_terminal_response(output)
+                        shell_terminal_response = ''
+                        if not asks_beyond_output(latest_user):
+                            shell_terminal_response = shell_listing_terminal_response(
+                                output, user_text=latest_user,
+                                command=args.get('command') or args.get('cmd') or '',
+                            )
+                            if not shell_terminal_response and direct_shell_output_request(latest_user):
+                                shell_terminal_response = shell_output_terminal_response(output)
                         artifact_pending = bool(
                             required_artifacts and not successful_artifact_write
                         )
