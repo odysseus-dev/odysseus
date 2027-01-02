@@ -124,6 +124,35 @@ def extract_youtube_id(url: str) -> Optional[str]:
     return None
 
 
+def _pick_transcript(transcripts: Sequence[Any]) -> Any:
+    """Pick the captions to read when a video has none under plain ``en``.
+
+    Regional English (``en-GB``) comes first. After that the captions in the
+    spoken language, which is the language YouTube transcribes automatically;
+    captions a person wrote are listed before the automatic ones.
+    """
+    spoken = next((t.language_code for t in transcripts if t.is_generated), None)
+    for matches in (
+        lambda code: code.startswith("en-"),
+        lambda code: code == spoken,
+    ):
+        for transcript in transcripts:
+            if matches(transcript.language_code):
+                return transcript
+    return transcripts[0]
+
+
+def _fetch_transcript(video_id: str) -> Any:
+    """Fetch the English captions, or those in the video's own language."""
+    from youtube_transcript_api import NoTranscriptFound
+
+    api = YouTubeTranscriptApi()
+    try:
+        return api.fetch(video_id)
+    except NoTranscriptFound:
+        return _pick_transcript(list(api.list(video_id))).fetch()
+
+
 async def extract_transcript_async(
     url: str, video_id: str, max_retries: int = 3, max_len: Optional[int] = None
 ) -> Dict[str, Any]:
@@ -146,8 +175,7 @@ async def extract_transcript_async(
 
     for attempt in range(max_retries):
         try:
-            api = YouTubeTranscriptApi()
-            transcript = api.fetch(video_id)
+            transcript = _fetch_transcript(video_id)
             transcript_list = list(transcript)
 
             formatted = []
@@ -171,8 +199,8 @@ async def extract_transcript_async(
                 "success": True,
                 "transcript": full_text,
                 "video_id": video_id,
-                "language": "en",
-                "is_generated": False,
+                "language": getattr(transcript, "language_code", "en"),
+                "is_generated": getattr(transcript, "is_generated", False),
                 "segments": formatted,
             }
         except Exception as e:
