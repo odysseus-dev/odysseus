@@ -85,6 +85,7 @@ _SERVER_OWNED_METADATA_KEYS = (
     "gate_provenance",
     "background_tool_result",
     "stopped_draft",
+    "stopped_before_answer",
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
 )
 

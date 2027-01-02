@@ -13,6 +13,9 @@ const buildFollowups = renderer.slice(renderer.indexOf('export function buildFol
 const addMessage = renderer.slice(renderer.indexOf('export function addMessage('), renderer.indexOf('\nconst chatRenderer =')).replace('export ', '');
 const linkifyEmail = renderer.slice(renderer.indexOf('function _linkifyEmailReferencesInHtml('), renderer.indexOf('export function linkifyEmailReferences'));
 const toolHasEmail = renderer.slice(renderer.indexOf('function _toolHasEmailResults('), renderer.indexOf('export function toolDisplayInfo('));
+const detach = chat.slice(chat.indexOf('function _cancelResumedStream('), chat.indexOf('/** Check if an SSE reader'))
+  + chat.slice(chat.indexOf('export function detachCurrentStream('),
+  chat.indexOf('// _notifyStreamComplete and _insertStreamDoneToast')).replace('export ', '');
 const resume = chat.slice(chat.indexOf('export async function resumeStream('), chat.indexOf('\n  /**\n   * Check for background streams')).replace('export ', '');
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -49,7 +52,7 @@ async function setup() {
       buildFindingsBox: () => '<div class="sources-section">Findings</div>',
       buildRagSourcesBox: () => '<details class="rag-sources"><summary>Documents</summary></details>',
       API_BASE: '', hasActiveStream: () => false,
-      _streamRunIds: new Map(), _resumingStreams: new Set(), _backgroundStreams: new Map(),
+      _streamRunIds: new Map(), _resumingStreams: new Map(), _backgroundStreams: new Map(),
       updateSubmitButton: noop, _shortModel: x => x, _applyModelColor: noop,
       _streamDisplayText: x => x, createTerminalStreamError: x => Error(x.message || 'Stream error'),
       _finishDocumentWritingStatus: noop,
@@ -73,7 +76,7 @@ async function setup() {
     window.buildFollowups = (0, eval)('(' + buildFollowups + ')');
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
-    window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
+    window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, buildFollowups: window.buildFollowups, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
     let controller;
     const stream = new ReadableStream({ start(value) { controller = value; } });
     window.send = event => controller.enqueue(new TextEncoder().encode('data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n'));
@@ -482,6 +485,162 @@ test('resume keeps the same initial bubble through preparation and round-one sta
   } finally { await page.close(); }
 });
 
+test('resume reuses an already saved answer and attaches followups once', async () => {
+  const page = await setup();
+  try {
+    await page.evaluate(() => {
+      addMessage('assistant', 'Ajax answer', 'test', { _fromHistory: true, _db_id: 'saved-ajax' });
+      window.originalAnswer = document.querySelector('.msg-ai');
+      window.states = [];
+      window.updateSubmitButton = state => states.push(state);
+    });
+    await page.evaluate(() => { window.running = resumeStream('s'); });
+    await page.waitForFunction(() => document.querySelectorAll('.msg-ai').length > 1);
+    const result = await page.evaluate(async () => {
+      send({ delta: 'Ajax answer', render_owner: 'streamed' });
+      send({ type: 'message_saved', id: 'saved-ajax' });
+      send({ type: 'followups', data: ['More about <Ajax>', { text: 'Verify', action: 'browser' }] });
+      send('[DONE]');
+      await running;
+      const root = document.querySelector('#chat-history');
+      return {
+        saved: root.querySelectorAll('.msg-ai[data-db-id="saved-ajax"]').length,
+        answers: [...root.querySelectorAll('.msg-ai .body')].filter(body => body.innerText.includes('Ajax answer')).length,
+        same: originalAnswer.isConnected,
+        containers: root.querySelectorAll('.followup-suggestions').length,
+        followups: [...root.querySelectorAll('.followup-chip')].map(c => c.textContent),
+        state: states.at(-1),
+      };
+    });
+    assert.deepEqual(result, {
+      saved: 1, answers: 1, same: true, containers: 1,
+      followups: ['More about <Ajax>', 'Verify'], state: 'idle',
+    });
+  } finally { await page.close(); }
+});
+
+test('resume does not duplicate followups already rendered on a saved answer', async () => {
+  const page = await setup();
+  try {
+    await page.evaluate(() => {
+      addMessage('assistant', 'Ajax answer', 'test', {
+        _fromHistory: true, _db_id: 'saved-ajax', followups: ['Saved chip'],
+      });
+      window.running = resumeStream('s');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('.msg-ai').length > 1);
+    const result = await page.evaluate(async () => {
+      send({ delta: 'Ajax answer', render_owner: 'streamed' });
+      send({ type: 'message_saved', id: 'saved-ajax' });
+      send({ type: 'followups', data: ['Duplicate followup'] });
+      send('[DONE]');
+      await running;
+      const root = document.querySelector('#chat-history');
+      return {
+        containers: root.querySelectorAll('.followup-suggestions').length,
+        followups: [...root.querySelectorAll('.followup-chip')].map(c => c.textContent),
+      };
+    });
+    assert.deepEqual(result, { containers: 1, followups: ['Saved chip'] });
+  } finally { await page.close(); }
+});
+
+test('concurrent resumes reserve the session before the first fetch resolves', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(async () => {
+      const pending = [];
+      window.fetch = () => new Promise(resolve => pending.push(resolve));
+      const first = resumeStream('s');
+      const second = resumeStream('s');
+      await Promise.resolve();
+      const requestsBeforeResolve = pending.length;
+      for (const resolveFetch of pending) resolveFetch(new Response(null, { status: 404 }));
+      const values = await Promise.all([first, second]);
+      return { requestsBeforeResolve, values };
+    });
+    assert.deepEqual(result, { requestsBeforeResolve: 1, values: [false, false] });
+  } finally { await page.close(); }
+});
+
+test('a delayed resume response cannot alter a newly selected session', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(async () => {
+      let resolveFetch;
+      let cancelled = false;
+      const stream = new ReadableStream({ cancel() { cancelled = true; } });
+      window.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
+      window.states = [];
+      window.updateSubmitButton = state => states.push(state);
+      window.clearCalls = [];
+      sessionModule.clearStreaming = id => clearCalls.push(id);
+      const running = resumeStream('s');
+      currentSession = 'other';
+      document.querySelector('#chat-history').innerHTML = '<div class="msg-user">Other session</div>';
+      resolveFetch(new Response(stream));
+      const resumed = await running;
+      return { resumed, cancelled, text: document.querySelector('#chat-history').innerText, bubbles: document.querySelectorAll('.msg-ai').length, states, clearCalls };
+    });
+    assert.deepEqual(result, { resumed: false, cancelled: true, text: 'Other session', bubbles: 0, states: [], clearCalls: [] });
+  } finally { await page.close(); }
+});
+
+test('leaving a replay resets Send and an old reader cannot clear its replacement', async () => {
+  const page = await setup();
+  try {
+    await page.evaluate(source => {
+      (0, eval)(source);
+      window.states = [];
+      window.updateSubmitButton = state => states.push(state);
+      window._syncForegroundStreamGlobals = () => null;
+      window._sendInFlight = false;
+    }, detach);
+    await startReplay(page);
+    const result = await page.evaluate(async () => {
+      detachCurrentStream('s');
+      let resolveFetch;
+      window.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
+      const replacement = resumeStream('s');
+      await running;
+      const reserved = _resumingStreams.has('s');
+      resolveFetch(new Response(null, { status: 404 }));
+      await replacement;
+      return { states, reserved, released: !_resumingStreams.has('s') };
+    });
+    assert.deepEqual(result, { states: ['streaming', 'idle'], reserved: true, released: true });
+  } finally { await page.close(); }
+});
+
+test('a saved student answer does not swallow the following teacher response', async () => {
+  const page = await setup();
+  try {
+    await page.evaluate(() => {
+      chatRenderer.takeoverNote = () => document.createElement('aside');
+      addMessage('assistant', 'Student answer', 'test', { _fromHistory: true, _db_id: 'student' });
+      window.running = resumeStream('s');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('.msg-ai').length > 1);
+    const result = await page.evaluate(async () => {
+      window.seenMetrics = [];
+      window.displayMetrics = (node, data) => window.seenMetrics.push({ dbId: node.dataset.dbId, model: data?.model });
+      send({ delta: 'Student answer' });
+      send({ type: 'metrics', data: { model: 'student-model' } });
+      send({ type: 'message_saved', id: 'student' });
+      send({ type: 'teacher_takeover' });
+      send({ delta: 'Teacher answer' });
+      send({ type: 'message_saved', id: 'teacher' });
+      send('[DONE]');
+      await running;
+      return {
+        msgs: [...document.querySelectorAll('.msg-ai')].map(node => [node.dataset.dbId, node.querySelector('.body').innerText.trim()]),
+        leakedStudentMetrics: window.seenMetrics.some(m => m.model === 'student-model'),
+      };
+    });
+    assert.deepEqual(result, { msgs: [['student', 'Student answer'], ['teacher', 'Teacher answer']], leakedStudentMetrics: false });
+  } finally { await page.close(); }
+});
+
 test('canonical history places a sealed decision between proposal and execution', async () => {
   const page = await setup();
   try {
@@ -553,6 +712,64 @@ test('saved followups appear once on the final answer for ordinary and tool-back
       suppressed: 0,
       searchText: 'Check latest',
       searchPrompt: 'Search the web for more information about this.',
+    });
+  } finally { await page.close(); }
+});
+
+
+test('detached error after a tool call unhides the replay bubble so the error is visible', async () => {
+  const page = await setup();
+  try {
+    await startReplay(page);
+    const result = await page.evaluate(async () => {
+      send({ type: 'tool_start', tool: 'web_search', args: { query: 'test' } });
+      send({ type: 'tool_output', tool: 'web_search', output: 'ok', exit_code: 0 });
+      send({ type: 'message_saved', id: 'failed-after-tool' });
+      sendError({ status: 504, error: 'The selected model provider timed out.' });
+      send('[DONE]');
+      await running;
+      const bubbles = [...document.querySelectorAll('.msg-ai')];
+      const errBubble = bubbles.find(node => node.innerText.includes('timed out'));
+      return {
+        visible: !!errBubble && errBubble.style.display !== 'none',
+        dbId: errBubble?.dataset.dbId || '',
+      };
+    });
+    assert.deepEqual(result, { visible: true, dbId: 'failed-after-tool' });
+  } finally { await page.close(); }
+});
+
+
+test('teacher takeover after a structured student final_response renders streamed teacher deltas', async () => {
+  const page = await setup();
+  try {
+    await page.evaluate(() => {
+      chatRenderer.takeoverNote = () => document.createElement('aside');
+    });
+    await startReplay(page);
+    const result = await page.evaluate(async () => {
+      send({ type: 'final_response', content: 'Structured student', render_owner: 'structured' });
+      send({ type: 'teacher_takeover' });
+      send({ delta: 'Streamed teacher reply', render_owner: 'streamed' });
+      send({ type: 'message_saved', id: 'teacher-after-structured' });
+      send('[DONE]');
+      await running;
+      const markers = [...document.querySelector('#chat-history').childNodes]
+        .filter(node => node.nodeType === Node.COMMENT_NODE && node.data === 'live-stream-turn').length;
+      return {
+        msgs: [...document.querySelectorAll('.msg-ai')].map(node => [
+          node.dataset.dbId || '',
+          node.querySelector('.body').innerText.trim(),
+        ]),
+        markers,
+      };
+    });
+    assert.deepEqual(result, {
+      msgs: [
+        ['', 'Structured student'],
+        ['teacher-after-structured', 'Streamed teacher reply'],
+      ],
+      markers: 0,
     });
   } finally { await page.close(); }
 });

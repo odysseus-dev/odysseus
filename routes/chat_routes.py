@@ -536,6 +536,8 @@ class _AgentRenderState:
         result = self.metadata({**metadata, "stopped": True, "unverified": True})
         if self.content.strip():
             result[DRAFT_KEY] = self.content
+        elif not self.tools and not self.takeover and not self.earlier_sources and self.reasoning:
+            result["stopped_before_answer"] = True
         if self.sources:
             result.update(trusted=False, tool_gate_untrusted=True,
                           source="; ".join(without_middle_mentions(self.sources)))
@@ -5288,27 +5290,28 @@ def setup_chat_routes(
                     )
 
                 # ── Chat mode: call stream_llm directly, NO tools, NO document access ──
+                _chat_stream = _done_after_stream_closes(stream_llm_with_fallback(
+                    _foreground_candidates,
+                    messages,
+                    temperature=temperature_override,
+                    # Respect the preset; 0/unset = let the server decide (no
+                    # cap), matching agent mode. The old hard 4096 fallback
+                    # truncated reasoning models mid-<think> — they'd burn the
+                    # whole budget thinking and never emit the answer (seen in
+                    # Compare on heavy generation prompts).
+                    max_tokens=(sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
+                    prompt_type=preset_id,
+                    tools=None,
+                    session_id=session,
+                    fallback_statuses=_foreground_policy.eligible_statuses,
+                    fallback_on_empty=_foreground_policy.fallback_on_empty,
+                    candidate_request_factory=_chat_request_factory,
+                    candidate_route_descriptors=_foreground_route_descriptors,
+                    thinking_mode=thinking_mode,
+                    reasoning_effort=reasoning_effort,
+                ))
                 try:
-                    async for chunk in _done_after_stream_closes(stream_llm_with_fallback(
-                        _foreground_candidates,
-                        messages,
-                        temperature=temperature_override,
-                        # Respect the preset; 0/unset = let the server decide (no
-                        # cap), matching agent mode. The old hard 4096 fallback
-                        # truncated reasoning models mid-<think> — they'd burn the
-                        # whole budget thinking and never emit the answer (seen in
-                        # Compare on heavy generation prompts).
-                        max_tokens=(sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
-                        prompt_type=preset_id,
-                        tools=None,
-                        session_id=session,
-                        fallback_statuses=_foreground_policy.eligible_statuses,
-                        fallback_on_empty=_foreground_policy.fallback_on_empty,
-                        candidate_request_factory=_chat_request_factory,
-                        candidate_route_descriptors=_foreground_route_descriptors,
-                        thinking_mode=thinking_mode,
-                        reasoning_effort=reasoning_effort,
-                    )):
+                    async for chunk in _chat_stream:
                         _require_stream_session()
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
@@ -5437,7 +5440,7 @@ def setup_chat_routes(
                             if (
                                 not _chat_terminal_saved
                                 and (full_response.strip() or thinking_response.strip()
-                                     or _failure.output_limit)
+                                     or _failure.output_limit or _retain_detached_failure)
                             ):
                                 _terminal_content = full_response.strip()
                                 _failure_note = f"[Response stopped: {_failure.message}]"
@@ -5678,7 +5681,10 @@ def setup_chat_routes(
                         session_manager.save_sessions()
                     raise
                 finally:
-                    _clear_stream_record()
+                    try:
+                        await _chat_stream.aclose()
+                    finally:
+                        _clear_stream_record()
             else:
                 # ── Agent mode: full agent loop with tools ──
                 _agent_rounds = 0
@@ -5694,6 +5700,7 @@ def setup_chat_routes(
                 _agent_round_endpoint_labels = {1: _agent_actual_endpoint_label}
                 _terminal_saved = False
                 _pending_failure = None
+                _recovered_after_failure = False
                 _agent_stream = None
                 try:
                     from src.settings import get_setting
@@ -5793,6 +5800,8 @@ def setup_chat_routes(
                                     # concatenating the replacement to the
                                     # draft that clients already received.
                                     full_response = _render_state.content
+                                    if _pending_failure is not None:
+                                        _recovered_after_failure = bool(full_response.strip())
                                     _stream_set(session, partial=full_response)
                                     yield chunk
                                 elif data.get("type") == "web_sources":
@@ -5949,18 +5958,19 @@ def setup_chat_routes(
                             except json.JSONDecodeError:
                                 yield chunk
                         elif chunk.startswith("event: error"):
-                            # In a chat started from a note nobody may be
-                            # watching the stream, so the turn must say why
-                            # it stopped when reopened. The loop may still
-                            # send its recovered answer or agent_terminal
-                            # after the error; the save waits for the end of
-                            # the stream so that answer is the one kept.
-                            if note_edit_scope is not None and _pending_failure is None:
-                                _pending_failure = parse_provider_failure(chunk)
+                            # A detached viewer can miss this event. Let a later
+                            # agent_terminal supply the canonical failure first.
+                            if note_edit_scope is not None or _retain_detached_failure:
+                                if _pending_failure is None:
+                                    _pending_failure = parse_provider_failure(chunk)
+                                _recovered_after_failure = False
                             yield chunk
                         elif chunk.startswith("event: "):
                             yield chunk
                         elif chunk == "data: [DONE]\n\n":
+                            if _pending_failure and not _terminal_saved and not _recovered_after_failure:
+                                # A complete frame is not evidence that a failed draft recovered.
+                                continue
                             _metrics_to_save = _render_state.metadata(last_metrics)
                             _response_to_save = _answer_to_save(_metrics_to_save, full_response)
                             _empty_answer = is_empty_visible_answer(
@@ -6044,10 +6054,6 @@ def setup_chat_routes(
                             _stream_set(session, status="done")
                             yield chunk
                     if _pending_failure and not _terminal_saved:
-                        # A failed turn of a chat started from a note: keep
-                        # what the loop answered (text before the error, or
-                        # the answer it recovered after it) and why it
-                        # stopped. Not post-processed, not completed.
                         terminal_content = with_failure_note(full_response, _pending_failure.message)
                         terminal_metadata = _render_state.metadata({
                             **(last_metrics or {}),
@@ -6060,7 +6066,7 @@ def setup_chat_routes(
                             "requested_endpoint_id": _agent_requested_route.get("endpoint_id"),
                             "requested_endpoint_label": _agent_requested_route.get("endpoint_label"),
                         })
-                        _saved_id = save_assistant_response(
+                        _saved_id = _save_stream_response(
                             sess,
                             session_manager,
                             session,
@@ -6081,8 +6087,9 @@ def setup_chat_routes(
                     # outer finally from running and left _active_streams
                     # with a stale entry).
                     try:
-                        # A tool may have acted before the first word, so its start alone is worth a record.
-                        if (not _terminal_saved and (full_response or _render_state.tools)
+                        # A stop during reasoning still needs a turn boundary. Without it the
+                        # next request can look like a continuation of the cancelled one.
+                        if (not _terminal_saved and (full_response or _render_state.tools or _render_state.reasoning)
                                 and not incognito and _stream_session_current()
                                 and _request_authority.owner_is_current()):
                             logger.info("Client disconnected mid-stream for session %s, recording interrupted draft (%d chars)", session, len(full_response))
@@ -6153,6 +6160,10 @@ def setup_chat_routes(
             finally:
                 unbind_note_edit_scope(scope_token)
                 _clear_stream_record()
+
+        _retain_detached_failure = (
+            _detach_stream and not warm_up and not incognito and not is_internal_tool_request(request)
+        )
 
         # Compare panes and explicitly unattended native clients are
         # short-lived, single-shot generations with nobody to resume them.
