@@ -23,7 +23,7 @@ register(`data:text/javascript,${encodeURIComponent(`
   }
 `)}`);
 
-const { isVideoUrl, derivePhotoFallbackName, thumbUrl, formatBatchVisionCost } = await import('../static/js/gallery/domain/library/photoMetadata.js');
+const { isVideoUrl, derivePhotoFallbackName, thumbUrl, formatBatchVisionCost, splitCaption, describeModelIds } = await import('../static/js/gallery/domain/library/photoMetadata.js');
 const { renderGallerySkeletons, renderGalleryGrid, buildPhotoCardHtml } = await import('../static/js/gallery/ui/library/photoGrid.js');
 
 function fakeButton(dataset = {}) {
@@ -75,6 +75,25 @@ test('formatBatchVisionCost omits unknown/null prices and keeps real zero distin
   assert.equal(formatBatchVisionCost(0), ' Estimated vision cost: ~$0.00.');
   assert.equal(formatBatchVisionCost(0.0025), ' Estimated vision cost: ~$0.0025.');
   assert.equal(formatBatchVisionCost(1.234), ' Estimated vision cost: ~$1.23.');
+});
+
+test('splitCaption folds only a long second part', () => {
+  const rest = 'A red bicycle leans on the wall. '.repeat(8).trim();
+  assert.deepEqual(splitCaption(`A street.\n\n${rest}`), { summary: 'A street.', rest });
+  assert.deepEqual(splitCaption('A street.\n\nOne bicycle.'), { summary: 'A street.\n\nOne bicycle.', rest: '' });
+  assert.deepEqual(splitCaption(rest), { summary: rest, rest: '' });
+  assert.deepEqual(splitCaption(null), { summary: '', rest: '' });
+});
+
+test('describeModelIds lists each usable chat model once', () => {
+  const items = [
+    { model_type: 'llm', models: ['zeta-vl', 'whisper-1', 'text-embedding-3'] },
+    { models: ['alpha-vl', 'zeta-vl'] },
+    { model_type: 'image', models: ['flux'] },
+    { offline: true, models: ['gone-vl'] },
+  ];
+  assert.deepEqual(describeModelIds(items), ['alpha-vl', 'zeta-vl']);
+  assert.deepEqual(describeModelIds(undefined), []);
 });
 
 test('skeletons clamp their count and hide Load more', () => {
