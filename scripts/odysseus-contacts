@@ -5,7 +5,7 @@ Talks to the same CardDAV server the web UI does, using credentials
 from `data/settings.json` (set via the Settings → Connections panel).
 Output is JSON on stdout, errors on stderr, non-zero exit on failure.
 
-    odysseus-contacts list | jq -r '.[] | .name + "\\t" + .email'
+    odysseus-contacts list | jq -r '.[] | .name + "\\t" + ((.emails // [.email]) | join(", "))'
     odysseus-contacts search alice
     odysseus-contacts add --name "Alice Doe" --email alice@example.com
 
@@ -76,16 +76,21 @@ def cmd_list(args) -> None:
 
 # ─── search ──────────────────────────────────────────────────────────
 
+def _matches_contact(contact, query):
+    fields = [contact.get("name"), contact.get("email")]
+    emails = contact.get("emails")
+    if isinstance(emails, list):
+        fields.extend(emails)
+    return any(isinstance(value, str) and query in value.lower() for value in fields)
+
+
 def cmd_search(args) -> None:
     cfg = _get_carddav_config()
     if not cfg["url"]:
         fail("CardDAV not configured.")
     q = args.query.lower()
     contacts = _contact_rows(_fetch_contacts())
-    matches = [
-        c for c in contacts
-        if q in (c.get("name") or "").lower() or q in (c.get("email") or "").lower()
-    ]
+    matches = [c for c in contacts if not q or _matches_contact(c, q)]
     emit(matches, args)
 
 
