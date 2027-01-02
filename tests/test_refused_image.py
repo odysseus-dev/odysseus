@@ -1,20 +1,26 @@
 """An image that the model server refuses must not break the rest of the chat."""
 import json
 
+import httpx
 import pytest
 
 from src import llm_core
+from src.agent_runtime.completion import with_failure_note
+from src.agent_runtime.provider_error import ProviderFailure
+from src.clean_agent_preview import preview_model_response
 from src.context_compactor import without_refused_images
 
 GOOD = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,GOOD"}}
 BAD = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,BAD"}}
 NOTE = "[You cannot see this image. The model server did not accept it.]"
 UNSEEN = {"role": "assistant", "content": NOTE[1:-1].replace("You cannot", "I could not")}
-STOPPED = {"role": "assistant", "content": "[Agent stopped: Model request failed (HTTP 400)]"}
+REFUSED = ProviderFailure(400).message
+CUT_OFF = ProviderFailure(None, output_limit=True).message
+URL = "http://127.0.0.1:9/v1"
 
 
-def user(text, *images):
-    return {"role": "user", "content": [{"type": "text", "text": text}, *images] if images else text}
+def user(text, *images, **marks):
+    return {"role": "user", "content": [{"type": "text", "text": text}, *images] if images else text, **marks}
 
 
 def answer(text):
@@ -39,66 +45,146 @@ def server(monkeypatch):
         yield 'data: {"delta": "ok"}\n\n'
         yield "data: [DONE]\n\n"
 
+    def http(request):
+        state["seen"].append(json.loads(request.content)["messages"])
+        if state["refuses"](images(state["seen"][-1])):
+            return httpx.Response(state["status"], json={"error": {"message": state["says"]}})
+        return httpx.Response(200)
+
     monkeypatch.setattr(llm_core, "_stream_llm_inner", inner)
+    state["http"] = httpx.MockTransport(http)
     return state
 
 
-async def ask(messages, **kwargs):
-    return (await anext(llm_core.stream_llm("http://127.0.0.1:9/v1", "m", messages, **kwargs)))[:20]
+async def chat(server, messages, **kwargs):
+    return not (await anext(llm_core.stream_llm(URL, "m", messages, **kwargs))).startswith("event: error")
+
+
+async def agent(server, messages, retries=0):
+    budget = llm_core.StrictProviderRetry()
+    budget.retries = retries
+    return await chat(server, messages, _completion=llm_core.StreamCompletion.STRICT, _strict_retry=budget)
+
+
+async def compact(server, messages, rounds=1):
+    """Ajax: each round of a turn starts from the whole chat and is sent without ``stream_llm``."""
+    turn = {}
+    async with httpx.AsyncClient(transport=server["http"]) as client:
+        for _ in range(rounds):
+            try:
+                async with preview_model_response(client, URL, {}, {"messages": messages, "max_tokens": 99}, turn):
+                    pass
+            except httpx.HTTPStatusError:
+                return False
+    return True
+
+
+every_mode = pytest.mark.parametrize("ask", [chat, agent, compact])
 
 
 @pytest.mark.parametrize("status, says", [
     (400, "Failed to load image or audio file"),                                         # Ollama
     (400, "Multimodal data provided, but model does not support multimodal requests."),  # Ollama, text only
+    (400, "json: cannot unmarshal array into Go struct field ChatRequest.messages.content of type string"),  # #4249
     (500, "image input is not supported - hint: you may need to provide the mmproj"),    # llama.cpp
     (400, "qwen is not a multimodal model"),                                             # vLLM, text only
     (404, "No endpoints found that support image input"),                                # OpenRouter
     (400, "messages[1].content must be a string"),                                       # Groq
 ])
-@pytest.mark.parametrize("kind", [{}, {"_completion": llm_core.StreamCompletion.STRICT}])  # chat and agent mode
-async def test_the_next_message_is_answered(server, status, says, kind):
+@every_mode
+async def test_the_next_message_is_answered(server, status, says, ask):
     server.update(status=status, says=says)
-    chat = [{"role": "system", "content": "Be brief."}, user("What is this?", BAD), user("hi")]
-    assert await ask(chat, **kind) == 'data: {"delta": "ok"'
-    assert server["seen"][1:] == [[chat[0], user(f"What is this?\n{NOTE}"), UNSEEN, chat[2]]]
-    assert images(chat) == ["BAD"]  # the saved chat keeps it, another model may be able to see it
+    messages = [{"role": "system", "content": "Be brief."}, user("What is this?", BAD), user("hi")]
+    assert await ask(server, messages)
+    assert server["seen"][1:] == [[messages[0], user(f"What is this?\n{NOTE}"), UNSEEN, messages[2]]]
+    assert images(messages) == ["BAD"]  # the saved chat keeps it, another model may be able to see it
 
 
-@pytest.mark.parametrize("failed", [[], [STOPPED]])  # chat and agent mode
-async def test_the_other_images_stay(server, failed):
-    chat = [user("And this?", GOOD), answer("A cat."), user("What is this?", BAD), *failed, user("Which cat was it?")]
-    assert await ask(chat) == 'data: {"delta": "ok"'
+@pytest.mark.parametrize("failed", [
+    [],
+    [answer(with_failure_note("", REFUSED))],
+    [answer(with_failure_note("Let me look.", REFUSED))],
+    [answer(f"Let me look.\n\n[Response stopped: {REFUSED}]")],
+])
+@every_mode
+async def test_the_other_images_stay(server, failed, ask):
+    cut_off = answer(f"A cat on\n\n[Response stopped: {CUT_OFF}]")  # the model did see this one
+    assert await ask(server, [user("And this?", GOOD), cut_off, user("What is this?", BAD), *failed, user("Which cat was it?")])
     assert [images(sent) for sent in server["seen"]] == [["GOOD", "BAD"], ["GOOD"]]
 
 
-async def test_a_text_only_model_can_go_on_with_the_chat(server):
+@every_mode
+async def test_a_text_only_model_can_go_on_with_the_chat(server, ask):
     server["refuses"] = bool
-    chat = [user("What is this?", GOOD), answer("A cat."), user("hi")]
-    assert await ask(chat) == 'data: {"delta": "ok"'
-    assert server["seen"][1:] == [[user(f"What is this?\n{NOTE}"), chat[1], chat[2]]]
+    messages = [user("What is this?", GOOD), answer("A cat."), user("hi")]
+    assert await ask(server, messages)
+    assert server["seen"][1:] == [[user(f"What is this?\n{NOTE}"), *messages[1:]]]
 
 
-async def test_a_server_that_takes_one_image_gets_the_newest(server):
+@every_mode
+async def test_a_server_that_takes_one_image_gets_the_newest(server, ask):
     server.update(refuses=lambda found: len(found) > 1, says="At most 1 image(s) may be provided in one prompt.")
-    assert await ask([user("What is this?", BAD), answer("A cat."), user("And this?", GOOD)]) == 'data: {"delta": "ok"'
+    assert await ask(server, [user("What is this?", BAD), answer("A cat."), user("And this?", GOOD)])
     assert images(server["seen"][-1]) == ["GOOD"]
 
 
-async def test_a_refused_new_image_is_still_an_error(server):
-    assert await ask([user("hi"), user("What is this?", BAD)]) == "event: error\ndata: {"[:20]
+@pytest.mark.parametrize("later", [
+    [],
+    [answer("Let me look."), user("Use only offered tools.", _agent_injected=True, _harness_control=True)],
+    [answer("Let me look."), user("Answer now.", _agent_injected="context")],
+    [answer("Let me look."), user("No tool call was made.", _harness_control=True)],
+])
+@every_mode
+async def test_a_refused_new_image_is_still_an_error(server, later, ask):
+    """Also in a later round, after the app itself added a message."""
+    assert not await ask(server, [user("hi"), user("What is this?", BAD), *later])
     assert len(server["seen"]) == 1
 
 
 @pytest.mark.parametrize("status, says", [
-    (400, "request (9000 tokens) exceeds the available context size (4096 tokens)"),
     (429, "Rate limit reached for images per minute"),
+    (500, "Failed to provision backend"),
+    (500, "The image worker crashed"),
+    (404, "Model meta-llama/llama-3.2-11b-vision-instruct not found"),
+    (404, "model 'vision' not found"),
+    (400, "Unsupported parameter: reasoning_effort for model qwen-vision"),
+    (400, "Unsupported parameter: 'max_tokens' is not supported with this vision model."),
 ])
-async def test_another_error_is_not_retried(server, status, says):
+@every_mode
+async def test_another_error_is_not_retried(server, status, says, ask):
     server.update(status=status, says=says)
-    assert await ask([user("What is this?", BAD), user("hi")]) == "event: error\ndata: {"[:20]
+    assert not await ask(server, [user("What is this?", BAD), user("hi")])
     assert len(server["seen"]) == 1
 
 
-def test_messages_without_earlier_images_stay_the_same():
+@pytest.mark.parametrize("says", [
+    "request (9000 tokens) exceeds the available context size (4096 tokens)",
+    "request (9000 tokens) exceeds available context size (4096); image tokens: 5000",
+])
+async def test_a_full_context_is_left_to_its_own_recovery(server, says):
+    server["says"] = says
+    assert not await chat(server, [user("What is this?", BAD), user("hi")])
+    assert len(server["seen"]) == 1
+
+
+async def test_the_retry_limit_of_a_round_counts_for_images_too(server):
+    server["refuses"] = bool
+    messages = [user("And this?", GOOD), answer("A cat."), user("What is this?", BAD), user("And now?", GOOD)]
+    for retries, requests in ((0, 3), (1, 2), (2, 1)):
+        server["seen"].clear()
+        assert not await agent(server, messages, retries)
+        assert len(server["seen"]) == requests
+
+
+async def test_the_compact_runtime_remembers_it_for_the_rest_of_the_turn(server):
+    server["refuses"] = bool
+    messages = [user("And this?", GOOD), answer("A cat."), user("What is this?", BAD), user("hi")]
+    assert await compact(server, messages, rounds=4)
+    assert [images(sent) for sent in server["seen"]] == [["GOOD", "BAD"], ["GOOD"], [], [], [], []]
+
+
+def test_only_the_images_of_the_user_are_left_out():
+    for role in ("assistant", "tool"):
+        assert without_refused_images([user("Draw it."), {**user("Done.", GOOD), "role": role}, user("hi")]) == []
     assert without_refused_images([]) == []
     assert without_refused_images([user("hi"), user("What is this?", GOOD)]) == []

@@ -1772,7 +1772,7 @@ async def stream_execution(options, profile):
                         reminded = True
                         answer_before_reminder = result.text
                         history.extend([{'role': 'assistant', 'content': result.text},
-                                        {'role': 'user', 'content': CALL_REMINDER}])
+                                        {'role': 'user', '_harness_control': True, 'content': CALL_REMINDER}])
                         state.transition(Phase.EXECUTING)
                         continue
                     if owed:

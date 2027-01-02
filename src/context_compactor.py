@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Optional
 
+from src.generation_budget import parse_context_error
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
@@ -109,6 +110,23 @@ def prune_multimodal_images(
     return pruned
 
 
+# The word on its own, not inside "provision" or in a model's name such as qwen-vision.
+_IMAGE_REFUSAL = re.compile(
+    r"(?<![\w/-])(?:image/\w|(?:images?|image_url|vision|multi-?modal)(?![\w/-]|[.:]\w))"
+    r"|content must be a string|unmarshal array into .* of type string", re.I)  # text only: Groq, Ollama behind a proxy
+_OTHER_REFUSAL = re.compile(r"unsupported parameter|reasoning_effort|not found|does not exist", re.I)
+# What a turn leaves behind when the server refused its request, alone or after a partial answer.
+_REFUSED_TURN = re.compile(r"(?:\A|\n\n)\[(?:Agent|Response) stopped: Model request failed")
+
+
+def is_refused_image(status: Optional[int], text: str) -> bool:
+    """Most servers refuse an image with 400, OpenRouter with 404, llama.cpp with 500."""
+    if status == 500:  # any crash has this status too
+        return "image input is not supported" in text.lower()
+    return (status in {400, 404, 413, 415, 422} and _IMAGE_REFUSAL.search(text) is not None
+            and _OTHER_REFUSAL.search(text) is None and parse_context_error(text) is None)
+
+
 def without_refused_images(messages: List[Dict]) -> List[List[Dict]]:
     """Versions of *messages* to try in turn when the server refuses an image.
 
@@ -116,18 +134,18 @@ def without_refused_images(messages: List[Dict]) -> List[List[Dict]]:
     answer, then all before the newest user message. That message keeps its own.
     """
     messages = list(messages or [])
-    newest = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+    newest = _current_request_index(messages) or 0
     versions = [messages]
     for every in (False, True):
         kept = []
         for message, reply in zip(messages[:newest], messages[1:newest + 1]):
             kept.append(message)
             content = message.get("content")
-            if not isinstance(content, list):
+            if message.get("role") != "user" or not isinstance(content, list):
                 continue
             parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _MULTIMODAL_IMAGE_TYPES)]
             no_answer = reply.get("role") == "user"  # agent mode leaves a note instead
-            failed = no_answer or str(reply.get("content") or "").startswith("[Agent stopped")
+            failed = no_answer or _REFUSED_TURN.search(_content_as_text(reply.get("content")))
             if len(parts) == len(content) or not (every or failed):
                 continue
             parts.append({"type": "text", "text": "[You cannot see this image. The model server did not accept it.]"})

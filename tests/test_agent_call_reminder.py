@@ -46,7 +46,7 @@ async def test_the_call_follows_after_the_reminder(monkeypatch, security_admin):
     requests = script(monkeypatch, [
         frames(answer="Let me look at it."), frames(call()), frames(answer="It says local evidence.")])
     _, events = await run(request(security_admin, "main"))
-    assert requests[1][0]["messages"][-1] == {"role": "user", "content": CALL_REMINDER}
+    assert requests[1][0]["messages"][-1] == {"role": "user", "_harness_control": True, "content": CALL_REMINDER}
     assert next(e for e in events if e.get("type") == "tool_output")["operation_succeeded"]
     assert _answer(events).endswith("It says local evidence.")
 
