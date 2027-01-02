@@ -3,13 +3,14 @@
 // ES6 module — entry point, no exports (wires all modules together)
 // ============================================
 import Storage from './js/storage.js';
+import { composerHasAttachments } from './js/composerAttachments.js';
 import uiModule from './js/ui.js?v=20261231release104';
 import workspaceModule from './js/workspace.js?v=20261231release104';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20270102browserchat1';
+import chatModule, { _pendingRegenAttachmentIds } from './js/chat.js?v=20270102browserchat1';
 import compareModule from './js/compare/index.js?v=20261231release104';
 import documentModule from './js/document.js?v=20261231release104';
 import searchChatModule from './js/search-chat.js';
@@ -3762,7 +3763,10 @@ function startOdysseusApp() {
   window._odysseusBtnIcons = { send: _sendIcon, stop: _stopIcon, newChat: _newChatIcon };
 
   function _hasAttachments() {
-    return fileHandlerModule.getPendingCount && fileHandlerModule.getPendingCount() > 0;
+    return composerHasAttachments(
+      fileHandlerModule.getPendingCount ? fileHandlerModule.getPendingCount() : 0,
+      _pendingRegenAttachmentIds(),
+    );
   }
 
   function _updateStreamingSubmitButton() {
