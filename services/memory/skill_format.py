@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -76,12 +77,15 @@ def slugify(text: str, fallback: str = "skill") -> str:
 # Frontmatter (minimal YAML — we don't pull in PyYAML for one feature)
 # ---------------------------------------------------------------------------
 
-# We accept a tiny subset of YAML: scalar `key: value`, inline lists `[a, b]`,
-# and block lists with `-`. That covers everything in our schema and avoids
-# a new dependency.
+# We accept a tiny subset of YAML: scalar `key: value` (also spread over several
+# indented lines, plain or after `>` / `|`), inline lists `[a, b]`, and block
+# lists with `-`. That covers everything in our schema and avoids a new
+# dependency.
 
 _FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_]*):", re.IGNORECASE)
 _FM_BLOCK_LIST_RE = re.compile(r"^\s*-")
+_FM_BLOCK_SCALAR_RE = re.compile(r"^([|>])[-+1-9]{0,2}(?:\s+#.*)?$")
+_FM_NESTED_KEY_RE = re.compile(r"^\s+[\w.-]+:(?:\s|$)")
 
 
 def _parse_scalar(raw: str, *, string_only: bool = False) -> Any:
@@ -159,6 +163,29 @@ def _split_top_level(s: str, sep: str) -> List[str]:
     return out
 
 
+def _indented_lines(lines: List[str]) -> List[str]:
+    """The leading lines that are blank or indented: the rest of a value."""
+    count = 0
+    while count < len(lines) and (not lines[count].strip() or lines[count][0] in " \t"):
+        count += 1
+    return lines[:count]
+
+
+def _fold_lines(text: str) -> str:
+    """Join lines the way YAML does: a line break is a space, a blank line a break."""
+    return re.sub(r"\n+", lambda m: "\n" * (len(m.group()) - 1) or " ", text)
+
+
+def _parse_multiline_value(first: str, rest: List[str]) -> Any:
+    """Read a value that continues on the indented lines after its key."""
+    block = _FM_BLOCK_SCALAR_RE.match(first)
+    if block:
+        text = textwrap.dedent("\n".join(rest)).strip("\n")
+        return text if block.group(1) == "|" else _fold_lines(text)
+    parts = [first, *(line.strip() for line in rest if not line.lstrip().startswith("#"))]
+    return _parse_scalar(_fold_lines("\n".join(parts).strip()))
+
+
 def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
     """Pull the YAML frontmatter out of a SKILL.md and return (fm, body)."""
     if not text.startswith("---"):
@@ -170,14 +197,23 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
     body = text[end + 4:].lstrip("\n")
     fm: Dict[str, Any] = {}
     pending_key: Optional[str] = None
-    for line in fm_text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
+    lines = fm_text.splitlines()
+    consumed = 0
+    for i, line in enumerate(lines):
+        if i < consumed or not line.strip() or line.lstrip().startswith("#"):
             continue
         m = _FM_KEY_RE.match(line)
         if m:
             key = m.group(1)
-            val = line[m.end():].lstrip()
-            if val.strip() == "":
+            val = line[m.end():].strip()
+            rest = _indented_lines(lines[i + 1:])
+            first = next((x for x in rest if x.strip() and not x.lstrip().startswith("#")), "")
+            starts_collection = _FM_BLOCK_LIST_RE.match(first) or _FM_NESTED_KEY_RE.match(first)
+            if _FM_BLOCK_SCALAR_RE.match(val) or (first and (val or not starts_collection)):
+                fm[key] = _parse_multiline_value(val, rest)
+                pending_key = None
+                consumed = i + 1 + len(rest)
+            elif val == "":
                 pending_key = key
                 fm[key] = []
             else:
