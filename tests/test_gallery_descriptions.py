@@ -357,3 +357,14 @@ def test_app_timeout_exemption_matches_only_single_segment_describe_path():
     assert app_mod._GALLERY_DESCRIBE_PATH_RE.match("/api/gallery/abc123/describe")
     assert not app_mod._GALLERY_DESCRIBE_PATH_RE.match("/api/gallery/a/b/describe")
     assert not app_mod._GALLERY_DESCRIBE_PATH_RE.match("/api/gallery/describe")
+
+
+def test_a_phone_jpeg_with_a_second_picture_is_described(models, answers, tmp_path):
+    """Some phones save a .jpg with an extra picture inside, which Pillow calls MPO."""
+    path = tmp_path / "phone.jpg"
+    picture = Image.new("RGB", (8, 8), "red")
+    picture.save(path, format="MPO", save_all=True, append_images=[Image.new("RGB", (8, 8), "blue")])
+    with Image.open(path) as saved:
+        assert saved.format == "MPO"
+    answers[0]["main-vl"] = "A red square."
+    assert asyncio.run(describe.describe_image(path, "alice")) == ("A red square.", "main-vl")

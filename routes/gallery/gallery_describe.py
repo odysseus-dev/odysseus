@@ -126,7 +126,8 @@ def estimate_cost(photos: int, model: str, owner: Optional[str]) -> Optional[flo
     return estimate_cost_usd(name, photos * 1500, photos * 400, url)
 
 
-_ALLOWED_PIL_FORMATS = frozenset({"JPEG", "PNG", "GIF", "WEBP"})
+# MPO is a JPEG with extra pictures after the first. Some phones save .jpg files this way.
+_ALLOWED_PIL_FORMATS = frozenset({"JPEG", "MPO", "PNG", "GIF", "WEBP"})
 
 
 def _encode_gallery_image(path: Path) -> str:
