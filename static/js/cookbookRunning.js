@@ -76,20 +76,15 @@ function _venvRootFromPath(path) {
   return p;
 }
 
-// A pip dependency/driver install (payload._dep) reports success with the
-// runner's "=== Process exited with code 0 ===" sentinel and pip's
-// "Successfully installed" line — never the HuggingFace download markers
-// (DONE / 100% / /snapshots/ / DOWNLOAD_OK) that the download heuristics look
-// for. Without this, a clean install whose tmux pane has already gone away is
-// misread as crashed/stopped even though pip exited 0. Prefer the authoritative
-// exit-code sentinel; fall back to pip's success line when no sentinel was
-// captured (and there's no install error in the same output).
+// Only recover a lost install session from final output. Pip can print
+// "Requirement already satisfied" for a prerequisite before downloading vLLM.
 function _depInstallSucceeded(output) {
   const text = String(output || '');
   if (!text) return false;
   const exitMatch = text.match(/=== Process exited with code (-?\d+) ===/);
   if (exitMatch) return Number(exitMatch[1]) === 0;
-  return /\b(?:Successfully installed|Requirement already satisfied)\b/.test(text)
+  if (/\bDOWNLOAD_OK\b/.test(text)) return true;
+  return /\bSuccessfully installed\b/.test(text)
     && !/\bERROR\b|No matching distribution|Could not find a version|Traceback \(most recent call last\)/.test(text);
 }
 
@@ -652,6 +647,9 @@ function _serveOutputLooksReady(task) {
 
 function _normalizeTaskForDisplay(task) {
   if (!task || typeof task !== 'object') return task;
+  // Dependency downloads have their own completion check. The older pip
+  // display heuristic below must not turn a failed install into a success.
+  if (task.payload?._dep) return task;
   // Pip tasks (Reinstall vLLM / Upgrade torch / etc.) ride on the serve task
   // type so they get tmux + the Running tab. They are NOT serves — their
   // "ready" markers are pip's `Successfully installed` / `Requirement already
@@ -3013,6 +3011,11 @@ async function _reconnectTask(el, task) {
   el._abort = controller;
   let failCount = 0;
 
+  // A status poll can finish an install while we check or capture its pane.
+  // Never replace that result or refresh Dependencies a second time.
+  const installEnded = () => task.payload?._dep
+    && !_isLiveTask(_loadTasks().find(t => t.sessionId === task.sessionId));
+
   while (!controller.signal.aborted) {
     const liveWrap = el.querySelector('.cookbook-output-wrap');
     if (!el.isConnected || !_isRunningTabVisible() || !liveWrap || liveWrap.classList.contains('cookbook-task-collapsed')) {
@@ -3050,6 +3053,7 @@ async function _reconnectTask(el, task) {
           continue;
         }
 
+        if (installEnded()) break;
         const lastOutput = output.textContent || '';
         // Pip tasks (Reinstall vLLM / Upgrade torch / etc.) must skip the
         // generic serve `_diagnose` step. Their output is pip's own and the
@@ -3074,7 +3078,7 @@ async function _reconnectTask(el, task) {
           if (badge) { badge.textContent = _statusLabel('error', task.type); badge.className = 'cookbook-task-status cookbook-task-error'; }
           _showCookbookNotif(true);
         } else {
-          const downloadLooksSuccessful = !lastOutput.includes('DOWNLOAD_FAILED')
+          const downloadLooksSuccessful = !task.payload?._dep && !lastOutput.includes('DOWNLOAD_FAILED')
             && (lastOutput.includes('DONE') || lastOutput.includes('100%') || lastOutput.includes('/snapshots/') || lastOutput.includes('Download complete') || lastOutput.includes('DOWNLOAD_OK'));
           // Pip install / reinstall tasks are launched via _launchServeTask (so
           // they show up in the Running tab + use tmux) but they aren't real
@@ -3234,6 +3238,7 @@ async function _reconnectTask(el, task) {
                     const pData = await probe.json();
                     stillAlive = pData.exit_code === 0;
                   } catch { /* network blip — treat as inconclusive, prefer running */ stillAlive = true; }
+                  if (installEnded()) return;
                   if (stillAlive) {
                     _updateTask(task.sessionId, { status: 'running', _doneConfirmAt: null, _lastStatusFlipAt: Date.now() });
                     const _el = document.querySelector(`.cookbook-task[data-task-id="${task.sessionId}"]`);
@@ -3487,18 +3492,26 @@ async function _reconnectTask(el, task) {
               _showCookbookNotif(true);
               break;
             }
-            if (snapshot.includes('DOWNLOAD_OK') || (snapshot.includes('/snapshots/') && completed >= totalFiles && totalFiles > 0)) {
-              _clearDiagnosis(el);
-              _dlRetryCount.delete(task.payload?.repo_id || task.name);
-              badge.textContent = _statusLabel('done', task.type);
-              badge.className = 'cookbook-task-status cookbook-task-done';
-              // Flip the type chip from "download" to the green "finished"
-              // badge so the header reads as completed without a stale label.
-              const _typeChip = el.querySelector('.cookbook-task-type');
-              if (_typeChip) { _typeChip.textContent = 'finished'; _typeChip.classList.add('cookbook-task-type-done'); }
-              _updateTask(task.sessionId, { status: 'done' });
-              _showCookbookNotif();
-              _refreshDepsAfterInstall(task);
+            const downloadComplete = isPipDep
+              ? snapshot.includes('DOWNLOAD_OK') && _depInstallSucceeded(snapshot)
+              : snapshot.includes('DOWNLOAD_OK') || (snapshot.includes('/snapshots/') && completed >= totalFiles && totalFiles > 0);
+            if (downloadComplete) {
+              // Still close the idle shell when a poll already handled success.
+              if (!installEnded()) {
+                _clearDiagnosis(el);
+                _dlRetryCount.delete(task.payload?.repo_id || task.name);
+                badge.textContent = _statusLabel('done', task.type);
+                badge.className = 'cookbook-task-status cookbook-task-done';
+                // Flip the type chip from "download" to the green "finished"
+                // badge so the header reads as completed without a stale label.
+                const _typeChip = el.querySelector('.cookbook-task-type');
+                if (_typeChip) { _typeChip.textContent = 'finished'; _typeChip.classList.add('cookbook-task-type-done'); }
+                const updates = { status: 'done' };
+                if (isPipDep) updates.output = snapshot.slice(-5000);
+                _updateTask(task.sessionId, updates);
+                _showCookbookNotif();
+                _refreshDepsAfterInstall(task);
+              }
               _fetchWithTimeout('/api/shell/exec', {
                 method: 'POST', credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
@@ -3651,7 +3664,9 @@ async function _reconnectTask(el, task) {
         // Detect process exit
         const exited = snapshot.match(/=== Process exited with code\s+(-?\d+)/);
         const hasExited = !!exited && _parseServePhase(snapshot).status !== 'ready';
-        if (hasExited) {
+        // Check before this snapshot can itself mark the install as finished.
+        const installAlreadyEnded = installEnded();
+        if (hasExited && !installAlreadyEnded) {
           // A server is meant to keep running, so any exit is a failure, also
           // after it was ready.
           const status = task.type !== 'serve' && exited[1] === '0' ? 'done' : 'error';
@@ -3661,7 +3676,7 @@ async function _reconnectTask(el, task) {
           if (badge) { badge.textContent = status; badge.className = `cookbook-task-status cookbook-task-${status}`; }
           _renderRunningTab();
         }
-        _updateTask(task.sessionId, { output: snapshot.slice(-5000) });
+        if (!installAlreadyEnded) _updateTask(task.sessionId, { output: snapshot.slice(-5000) });
         if (hasExited) {
           controller.abort();  // only an idle shell is left, so stop asking for its output
           break;
@@ -4122,10 +4137,21 @@ async function _pollBackgroundStatus(now = false) {
     if (!res.ok) return;
     const data = await res.json();
     const tasks = data.tasks || [];
-    // The server could not reach the host, which says nothing about the task.
-    const knownStatus = new Map(_loadTasks().map(t => [t.sessionId, t.status]));
+    const knownTasks = new Map(_loadTasks().map(t => [t.sessionId, t]));
     for (const t of tasks) {
-      if (t.status === 'unknown') t.status = knownStatus.get(t.session_id) || 'running';
+      const local = knownTasks.get(t.session_id);
+      // The server could not reach the host, which says nothing about the task.
+      if (t.status === 'unknown') t.status = local?.status || 'running';
+      // An in-flight or cached poll can predate the pane's exit marker.
+      // Older premature 'done' entries lack that marker and must still reopen.
+      if (t.status !== 'running' || !local?.payload?._dep) continue;
+      const output = local.output || '';
+      const finished = local.status === 'done' && /\bDOWNLOAD_OK\b|=== Process exited with code 0 ===/.test(output);
+      const failed = local.status === 'error' && /\bDOWNLOAD_FAILED\b|=== Process exited with code -?[1-9]\d* ===/.test(output);
+      if (finished || failed) {
+        t.status = finished ? 'completed' : 'error';
+        t.output_tail = '';
+      }
     }
 
     // Reconcile the authoritative tmux/process status back into the persisted
@@ -4179,7 +4205,8 @@ async function _pollBackgroundStatus(now = false) {
         // dead-session check inspects). Recover "done" from the retained output's
         // exit-0 sentinel so a clean install isn't downgraded to crashed.
         const combinedOutput = `${task.output || ''}\n${live.output_tail || ''}`;
-        const depDone = !!task.payload?._dep && _depInstallSucceeded(combinedOutput);
+        const depDone = !!task.payload?._dep && live.status === 'stopped'
+          && _depInstallSucceeded(combinedOutput);
         // A finished model download whose tmux pane is gone is also reported
         // "stopped" (the dead-session check can miss the landed snapshot).
         // Recover "done" from the terminal `DOWNLOAD_OK` sentinel — emitted
@@ -4188,7 +4215,7 @@ async function _pollBackgroundStatus(now = false) {
         // stream to debounce against), so unlike the reconnect loop it keys
         // off the conclusive exit sentinel only, never the `/snapshots/` path,
         // which can be printed mid-stream for multi-file downloads.
-        const downloadDone = task.type === 'download'
+        const downloadDone = task.type === 'download' && !task.payload?._dep
           && String(combinedOutput || '').includes('DOWNLOAD_OK');
         const serveReady = task.type === 'serve' && live.status === 'ready';
         const completedByOutput = depDone || downloadDone;
@@ -4205,6 +4232,7 @@ async function _pollBackgroundStatus(now = false) {
                 : null))));
         if (nextStatus && task.status !== nextStatus) {
           updates.status = nextStatus;
+          if (task.payload?._dep && task._doneConfirmAt) updates._doneConfirmAt = null;
           if (nextStatus === 'done' && task.payload?._dep) completedDeps.push(task);
         }
         if (serveReady && !task._serveReady) {

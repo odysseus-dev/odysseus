@@ -429,7 +429,7 @@ def _calendar_list_summary_from_tool_output(
             return raw_when
 
         def time_label(dt: datetime) -> str:
-            return dt.strftime("%-I:%M %p")
+            return f"{dt.hour % 12 or 12}:{dt.strftime('%M %p')}"
 
         start_date = f"{start.strftime('%b')} {start.day}"
         if start.date() == end.date():

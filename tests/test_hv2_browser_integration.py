@@ -99,6 +99,7 @@ def fixture_server(tmp_path):
     base = f"http://127.0.0.1:{port}"
     environment = os.environ.copy()
     environment.update({
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(tmp_path),
         "DATABASE_URL": "sqlite:///" + str(tmp_path / "app.db"),
         "AUTH_ENABLED": "true",

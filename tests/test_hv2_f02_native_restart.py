@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def run_case(path, mode):
     env = {
         **os.environ,
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(path),
         "DATABASE_URL": f"sqlite:///{path / 'app.db'}",
         "ODYSSEUS_CANONICAL_ENGINE_CANDIDATE": "true",
