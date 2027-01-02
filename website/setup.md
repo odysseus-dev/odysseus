@@ -141,6 +141,16 @@ Downloads live in `./cookbook-data/huggingface`
 serve engines live in `./cookbook-data/local` (`~/.local` in the container), so they
 survive container recreation.
 
+**Model download folder.** Cookbook saves Hugging Face models in
+`~/.cache/huggingface/hub` (on Windows, in your user folder on `C:`). To use another
+folder or drive, click **Change** under the download box, or open **Cookbook ->
+Settings -> Servers**. Under **Model Directory**, click **+ Add**, enter a full path
+such as `D:\models`, then click the new folder so it is checked. New downloads go to
+its `hub` subfolder; models you already have stay where they are and are still listed.
+Each server has its own setting. Ollama keeps its own folder (set `OLLAMA_MODELS`). In Docker, the
+path is inside the container, so mount the folder first, or move `./cookbook-data`
+and point `APP_COOKBOOK_DIR` in `.env` at its new place.
+
 **Remote servers.** In **Cookbook -> Settings -> Servers**, generate the
 Odysseus SSH key and add the public key to the remote server's
 `~/.ssh/authorized_keys`. From the host you can also run:

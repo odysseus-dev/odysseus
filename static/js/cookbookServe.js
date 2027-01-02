@@ -1890,7 +1890,7 @@ function _rerenderCachedModels() {
         }
         let cmd = _buildServeCmd(f, serveModel, backend);
         // The repo name alone would be looked up, and downloaded again, in the default cache.
-        if (m.hub_dir && serveModel === repo && !['llamacpp', 'ollama'].includes(backend) && f.platform !== 'windows') cmd = `HF_HUB_CACHE=${_shellQuote(m.hub_dir)} ${cmd}`;
+        if (m.hub_dir && serveModel === repo && !['llamacpp', 'ollama'].includes(backend) && !(f.host && f.platform === 'windows')) cmd = `HF_HUB_CACHE=${_shellQuote(m.hub_dir)} ${cmd}`;
         if (f.extra && f.extra.trim()) cmd += ' ' + f.extra.trim();
         const missingVisionProjector = backend === 'llamacpp' && !!f.vision && !f._mmproj_path;
         panel._visionMissingProjector = missingVisionProjector;

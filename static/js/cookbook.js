@@ -10,7 +10,7 @@ import { makeWindowDraggable } from './windowDrag.js';
 import { RECIPE_BACKENDS, recipesForBackend, pickRecipe, recipeCommands, RECIPE_DEFAULT_VARIANT } from './cookbook-deps-recipes.js';
 import {
   _hwfitCache, _hwfitFetch, _hwfitInit, _cachedModelIds, _gpuToggleTotal, _resetGpuToggleState,
-  _cancelHwfitRequests,
+  _cancelHwfitRequests, openServerSettings,
 } from './cookbook-hwfit.js';
 import { saveHfToken } from './cookbook-hf-token.js';
 
@@ -1056,6 +1056,13 @@ export function _persistEnvState() {
   try { localStorage.setItem(LAST_STATE_KEY, JSON.stringify(_envStateForStorage())); }
   catch (_) {}
   _saveTasks(_loadTasks());
+  _renderDownloadDir();
+}
+
+/** Show where Hugging Face downloads for the selected server are saved. */
+function _renderDownloadDir() {
+  const pill = document.getElementById('cookbook-dl-dir');
+  if (pill) pill.textContent = (_selectedServer() || _localServer())?.downloadDir || '~/.cache/huggingface/hub';
 }
 
 // ── Dependencies ──
@@ -2068,7 +2075,7 @@ function _wireTabEvents(body) {
       });
       // Directory flagged as the download target ('' = default HF cache).
       const dlEl = entry.querySelector('.cookbook-modeldir-dl.active');
-      const downloadDir = dlEl ? (dlEl.dataset.dlDir || '') : '';
+      const downloadDir = normalizeCookbookModelDir(dlEl?.dataset.dlDir);
       servers.push({ name, host, port, env, envPath, color, modelDirs: dirs, downloadDir, platform });
     });
     _envState.servers = servers;
@@ -2234,7 +2241,12 @@ function _wireTabEvents(body) {
     }
   }
 
-  const editDirsLink = document.querySelector('.cookbook-serve-dir-edit');
+  _renderDownloadDir();
+  document.getElementById('cookbook-dl-dir-change')?.addEventListener('click', () => {
+    openServerSettings((_selectedServer() || _localServer())?.host || '');
+  });
+
+  const editDirsLink = document.querySelector('.cookbook-serve-dirs .cookbook-serve-dir-edit');
   if (editDirsLink) {
     editDirsLink.addEventListener('click', () => {
       const settingsTab = body.querySelector('.cookbook-tab[data-backend="Settings"]');
@@ -3301,6 +3313,10 @@ function _renderRecipes() {
   }
   html += `<input type="text" class="cookbook-dl-repo" id="cookbook-dl-repo" placeholder="org/model-name, qwen2.5:14b, or HF URL" style="flex:1;min-width:0;" />`;
   html += `<button class="cookbook-btn cookbook-dl-btn" id="cookbook-dl-btn">Download</button>`;
+  html += `</div>`;
+  html += `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:10px;">`;
+  html += `<span>Hugging Face downloads go to</span><span class="cookbook-serve-dir-pill" id="cookbook-dl-dir"></span>`;
+  html += `<button type="button" class="cookbook-modeldir-add" id="cookbook-dl-dir-change" style="top:0;">Change</button>`;
   html += `</div>`;
   html += `<div id="cookbook-dl-gguf-row" class="cookbook-dl-gguf-row" style="display:none;">`;
   html += `<span class="cookbook-dl-gguf-label">GGUF</span>`;

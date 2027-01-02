@@ -2321,7 +2321,7 @@ export function _hwfitInit() {
       if (!modelDirs.length) modelDirs.push('~/.cache/huggingface/hub');
       // Which dir (if any) is flagged as the download target. '' = HF cache.
       const dlEl = entry.querySelector('.cookbook-modeldir-dl.active');
-      const downloadDir = dlEl ? (dlEl.dataset.dlDir || '') : '';
+      const downloadDir = normalizeCookbookModelDir(dlEl?.dataset.dlDir);
       const platform = entry.dataset.platform || '';
       _envState.servers.push({ name, host: host || '', port, env, envPath, color, modelDirs, modelDir: modelDirs.filter(d => d !== '~/.cache/huggingface/hub')[0] || modelDirs[0], downloadDir, platform });
     });
@@ -2718,9 +2718,8 @@ export function _hwfitInit() {
     // Model dir add/remove
     const addDirBtn = entry.querySelector('.cookbook-modeldir-add');
     if (addDirBtn) addDirBtn.addEventListener('click', () => {
-      const raw = prompt('Model directory path:', '/data/models');
-      if (!raw) return;
-      const dir = raw.replaceAll('\u2715', '').replaceAll('\u2716', '').trim();
+      const raw = prompt('Model directory path:', entry.dataset.platform === 'windows' ? 'D:\\models' : '/data/models');
+      const dir = normalizeCookbookModelDir(raw);
       if (!dir) return;
       // Don't add duplicates
       const existing = [...entry.querySelectorAll('.cookbook-modeldir-tag')].some(t => (t.dataset.dir || t.textContent.trim()) === dir);

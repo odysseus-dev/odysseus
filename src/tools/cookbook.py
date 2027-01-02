@@ -224,7 +224,8 @@ async def _cookbook_env_for_host(host: str) -> Dict[str, Any]:
     inside a venv that has to be sourced first.
 
     Returns a dict with keys ready to drop into the /api/model/serve
-    payload: env_prefix, gpus, platform, hf_token, ssh_port.
+    payload: env_prefix, gpus, platform, hf_token, ssh_port, and
+    download_dir, the folder chosen for downloads ("" = default HF cache).
     Falls back to the top-level env settings if no per-host entry exists.
     """
     from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
@@ -282,6 +283,7 @@ async def _cookbook_env_for_host(host: str) -> Dict[str, Any]:
         "platform": platform,
         "hf_token": load_stored_hf_token(),
         "ssh_port": ssh_port,
+        "download_dir": per_host.get("downloadDir") or "",
     }
 
 
@@ -524,6 +526,8 @@ async def do_download_model(content: str, owner: Optional[str] = None) -> Dict:
     if env_cfg.get("hf_token"):   payload["hf_token"]   = env_cfg["hf_token"]
     if env_cfg.get("platform"):   payload["platform"]   = env_cfg["platform"]
     if env_cfg.get("ssh_port"):   payload["ssh_port"]   = env_cfg["ssh_port"]
+    if env_cfg.get("download_dir") and backend != "ollama":
+        payload["local_dir"] = env_cfg["download_dir"]
     try:
         from src.agent_runtime.local_model_control import model_control_headers
         with model_control_headers("download_model", content, owner, payload) as launch_headers:
@@ -613,6 +617,7 @@ async def do_serve_model(content: str, owner: Optional[str] = None) -> Dict:
     if env_cfg.get("hf_token"):   payload["hf_token"]   = env_cfg["hf_token"]
     if env_cfg.get("platform"):   payload["platform"]   = env_cfg["platform"]
     if env_cfg.get("ssh_port"):   payload["ssh_port"]   = env_cfg["ssh_port"]
+    if env_cfg.get("download_dir"): payload["local_dir"] = env_cfg["download_dir"]
     try:
         from src.agent_runtime.local_model_control import model_control_headers
         with model_control_headers("serve_model", content, owner, payload) as launch_headers:
