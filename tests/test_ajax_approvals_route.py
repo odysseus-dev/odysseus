@@ -120,6 +120,8 @@ def read(response, name):
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
             'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
+            'script_ran': any(e.get('type') == 'tool_output' and e.get('tool') == 'python'
+                              and '42' in str(e.get('output')) for e in events),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
             'task_left': task_left, 'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
@@ -165,6 +167,7 @@ async def case(label, client, owner, turns, *, decision=None, policy=None, works
             history = (await client.get(f'/api/history/{sid}')).json()
             saved = [event['ask_user'] for message in history['history']
                      for event in (message.get('metadata') or {}).get('tool_events') or () if event.get('ask_user')]
+            result['note'], result['saved_note'] = card.get('note'), saved[-1].get('note')
             result['reloaded'] = [c['approval_id'] == card['approval_id'] and not c.get('resolved') for c in saved]
             if label.startswith('email '):
                 result['email'] = card['action']['email']
@@ -262,6 +265,8 @@ async def with_login(client):
 
     class Mailbox:
         async def call_tool(self, name, arguments):
+            if name in ('send_email', 'draft_email'):
+                return SimpleNamespace(content=await email_server.call_tool(name, arguments), isError=False)
             assert name == 'list_emails'
             text = ('Found 2 email(s):\n\n'
                     '1. **Other**\n   From: Shop (shop@example.invalid)\n   Date: Today\n'
@@ -312,6 +317,27 @@ async def with_login(client):
         ]),
         (None, [delete]),
     ], decision='deny')
+    # An email that waits for the user, then a script in the same or the next message.
+    from core.database import EmailAccount
+    with SessionLocal() as db:
+        db.add(EmailAccount(id='home', owner='alice', name='Home', is_default=True, imap_host='127.0.0.1', imap_port=1,
+                            imap_user='alice@example.invalid', smtp_host='127.0.0.1', smtp_port=1,
+                            smtp_user='alice@example.invalid', from_address='alice@example.invalid'))
+        db.commit()
+    mail_args = {'to': 'anna@example.invalid', 'subject': 'Lunch', 'body': 'Noon works.'}
+    script = [('python', {'code': 'print(6 * 7)'})]
+    write_and_run = 'Send an email to anna@example.invalid saying noon works, then run my Python script'
+    for tool in ('send_email', 'draft_email'):
+        first = [('mcp__email__' + tool, mail_args)]
+        settings(full_access=True, guard=False)
+        for decision in ('approve', 'deny'):
+            await case(f'unsent {tool} {decision}', alice, 'alice', [(write_and_run, [first, script])], decision=decision)
+        await case(f'unsent {tool} next turn', alice, 'alice', [
+            (write_and_run, [first, 'It is waiting for you.']), ('Run my Python script', [script])], decision='deny')
+    await case('unsent email and a note', alice, 'alice', [
+        (write_and_run, [[('mcp__email__send_email', mail_args)], 'It is waiting for you.']),
+        ('Add a note called NAME', [NOTE])])
+    await case('no unsent email', alice, 'alice', [('Run my Python script', [script])])
     assert not LEAKS, LEAKS
 
 
@@ -407,6 +433,26 @@ def test_a_refused_action_never_runs(signed_in, label, model):
     assert result["steps"][-1]["cards"] == ["tool_approval"]
     assert result["reloaded"] == [True] and result["resolved"] == ["deny"]
     assert result["answered"]["effects"] == result["again"]["effects"] == NOTHING
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("tool", ["send_email", "draft_email"])
+def test_a_script_asks_first_while_an_email_is_unsent(signed_in, tool, model):
+    for label in (f"unsent {tool} approve", f"unsent {tool} deny", f"unsent {tool} next turn"):
+        asked = signed_in[label][model]["steps"][-1]
+        assert asked["cards"] == ["tool_approval"] and not asked["script_ran"], label
+        note = signed_in[label][model]["note"]
+        assert note.startswith("An email in this chat has not been sent yet") and signed_in[label][model]["saved_note"] == note
+    assert signed_in[f"unsent {tool} approve"][model]["answered"]["script_ran"]
+    assert not signed_in[f"unsent {tool} deny"][model]["answered"]["script_ran"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_only_scripts_ask_because_of_an_unsent_email(signed_in, model):
+    step = signed_in["unsent email and a note"][model]["steps"][-1]
+    assert step["cards"] == [] and step["effects"]["notes"] == 1
+    step = signed_in["no unsent email"][model]["steps"][-1]
+    assert step["cards"] == [] and step["script_ran"]
 
 
 def test_the_rest_of_a_batch_waits_for_the_answer(signed_in):

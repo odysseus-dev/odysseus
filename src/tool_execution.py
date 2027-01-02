@@ -2298,6 +2298,7 @@ async def execute_tool_block(
             if (card_supported and hook is None and not authority.inherited
                     and not security_context.delegated_credential):
                 from backend.agent.approval_flow import propose_exact_operation
+                from src.unsent_emails import UNSENT_EMAIL_REASON
 
                 try:
                     proposed_operation = operation
@@ -2310,6 +2311,7 @@ async def execute_tool_block(
                         workspace=workspace, context=client_runtime_context,
                         document_id=active_document_id, editor_revision=editor_revision,
                         mailbox_message=mailbox_message,
+                        reason=decision.reason if decision.reason == UNSENT_EMAIL_REASON else None,
                     )
                 except Exception as error:
                     if bound_target and isinstance(error, (ValueError, TypeError, OSError, RuntimeError)):

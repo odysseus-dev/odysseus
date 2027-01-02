@@ -3411,6 +3411,12 @@ export function renderAskUserCard(payload, options) {
   card.setAttribute('aria-labelledby', question.id);
 
   if (isToolApproval && aq.action) {
+    if (aq.note) {
+      const note = document.createElement('div');
+      note.className = 'ask-user-option-desc';
+      note.textContent = aq.note;
+      card.appendChild(note);
+    }
     if (aq.action.email) card.appendChild(renderEmailApproval(aq.action));
     const action = document.createElement('div');
     action.className = 'ask-user-option-desc';
