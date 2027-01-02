@@ -17,7 +17,7 @@ from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
 from src.ajax_model import hide_bare_model
-from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
+from src.model_context import get_context_length, get_context_length_known, DEFAULT_CONTEXT, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src.prompt_security import untrusted_context_message
 from src.text_helpers import THINKING_END
@@ -2057,6 +2057,26 @@ def _local_thinking_effort_conflict(raw, payload, model, target):
     return True
 
 
+def _default_output_budget(url: str, model: str, max_tokens: Optional[int]) -> Optional[int]:
+    """Give a local tool-router request that names no output budget one that fits its window.
+
+    Chats set to "No limit" and skill tests send no budget. The default must fit a
+    whole file and still end a looping reply. Some servers reject a request whose
+    prompt and budget exceed the window, so a small window gets an eighth of it.
+
+    This waits for the network, so async code calls it through ``asyncio.to_thread``.
+    """
+    if (max_tokens and max_tokens > 0) or not (
+            _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url)
+            and _detect_provider(url) != "ollama"):
+        return max_tokens
+    try:
+        window, known = get_context_length_known(url, model)
+    except Exception:
+        window, known = 0, False
+    return min(8192, max(1024, window // 8)) if known and window else 8192
+
+
 def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> None:
     if _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url):
         payload["temperature"] = 0.0
@@ -3213,6 +3233,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     else:
         messages_copy = non_sys
 
+    max_tokens = _default_output_budget(url, model, max_tokens)
     provider = _detect_provider(url)
     if _must_identify_ollama(url, model, thinking_mode):
         _identify_ollama(url)
@@ -3610,6 +3631,7 @@ async def llm_call_async(
     # default even when the selected local endpoint exposed a smaller context
     # window.  Streaming requests already apply this bound; enforce the same
     # invariant here before cache-key construction and payload creation.
+    max_tokens = await asyncio.to_thread(_default_output_budget, url, model, max_tokens)
     if max_tokens and max_tokens > 0:
         try:
             from src.generation_budget import fit_output_token_budget
@@ -4506,6 +4528,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      _d13_submission=None, _completion=StreamCompletion.TEXT_COMPATIBILITY,
                      _strict_retry=None, _retry_silent_local: bool = True,
                      _report_unreadable_calls: bool = False):
+    max_tokens = await asyncio.to_thread(_default_output_budget, url, model, max_tokens)
     target_url = _stream_target_url(url)
     try:
         async with _local_model_slot(target_url, model, workload), AsyncExitStack() as stack:
@@ -6265,6 +6288,10 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
             )
         except (TypeError, ValueError):
             requested_max_tokens = 0
+        default_budget = await asyncio.to_thread(_default_output_budget, url, model, requested_max_tokens)
+        if default_budget != requested_max_tokens:
+            requested_max_tokens = default_budget
+            candidate_kwargs = {**candidate_kwargs, "max_tokens": default_budget}
         if requested_max_tokens > 0:
             try:
                 from src.generation_budget import fit_output_token_budget

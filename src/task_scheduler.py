@@ -60,6 +60,17 @@ def _background_owner_filter(column):
     return or_(column.is_(None), ~column.like("sft\\_%", escape="\\"))
 
 
+_CHECKIN_DATA_TAG_RE = re.compile(r"<\s*(?P<slash>/\s*)?untrusted_checkin_data\b", re.IGNORECASE)
+
+
+def _escape_checkin_data_tags(text: str) -> str:
+    """Neutralize embedded <untrusted_checkin_data> tags so hostile sources cannot close the block early."""
+    return _CHECKIN_DATA_TAG_RE.sub(
+        lambda m: f"&lt;{'/' if m.group('slash') else ''}untrusted_checkin_data",
+        text,
+    )
+
+
 def _utcnow() -> datetime:
     """Return naive UTC for task DB fields without using deprecated APIs."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1924,23 +1935,20 @@ class TaskScheduler:
         # source snapshots; the synthesis turn runs data-only (no tool calls)
         # with untrusted provenance metadata so hostile RSS/calendar/MCP text
         # cannot invoke tools, broaden capabilities, or satisfy approvals.
+        from src.prompt_security import untrusted_context_message
+
         data_dump = f"Current time: {time_str}\n\n"
         for key, val in raw.items():
             data_dump += f"--- {key} ---\n{val}\n\n"
 
-        untrusted_data_message = {
-            "role": "user",
-            "content": (
+        untrusted_data_message = untrusted_context_message(
+            "scheduled_checkin_data",
+            (
                 "<untrusted_checkin_data>\n"
-                f"{data_dump.strip()}\n"
+                f"{_escape_checkin_data_tags(data_dump.strip())}\n"
                 "</untrusted_checkin_data>"
             ),
-            "metadata": {
-                "trusted": False,
-                "tool_gate_untrusted": True,
-                "source": "scheduled_checkin_data",
-            },
-        }
+        )
 
         trusted_instructions = (
             f"{task.prompt}\n\n"
@@ -2143,13 +2151,11 @@ class TaskScheduler:
         from src.agent_runtime.outcome import RunText
         outcome = result.outcome if isinstance(result, RunText) else None
 
-        # Strip the model's chain-of-thought before saving/delivering. Task
-        # output is LLM-only, so prose=True (which also removes untagged
-        # "The user wants me to…" reasoning) is safe here — without this the
-        # thinking leaked into the saved result.
+        # Only tagged reasoning is removed. Guessing it from the wording deleted
+        # the start of real results, such as "Based on the forecast, ...".
         try:
             from src.text_helpers import strip_think
-            result = strip_think(result or "", prose=True, prompt_echo=True).strip() or result
+            result = strip_think(result or "", prompt_echo=False).strip() or result
         except Exception:
             pass
 

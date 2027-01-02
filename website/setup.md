@@ -985,7 +985,7 @@ To back up or restore everything in `data/`, see the
 For upgrading from 1.0.3 to 1.0.4 and rolling back, see the
 [1.0.4 Upgrade Guide](upgrade-1.0.4.md).
 
-From 1.0.4 or later to 1.0.8 there are no extra steps: make a backup, update the checkout or
+From 1.0.4 or later to 1.0.9 there are no extra steps: make a backup, update the checkout or
 the image, and start Odysseus again.
 
 For using Notes (checklists, images, sharing, reminders and agent actions), see

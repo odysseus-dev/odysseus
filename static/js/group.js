@@ -3,7 +3,7 @@
 
 import uiModule from './ui.js?v=20261231release104';
 import markdownModule from './markdown.js?v=20261231release104a';
-import chatRenderer from './chatRenderer.js?v=20270102hftoken1';
+import chatRenderer from './chatRenderer.js?v=20270102userprose1';
 import spinnerModule from './spinner.js';
 import { PROMPT_TEMPLATES, getUserTemplates } from './presets.js?v=20260908personaname1';
 import { sortModelObjects } from './modelSort.js';
