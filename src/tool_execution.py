@@ -56,7 +56,9 @@ from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
     requires_filesystem_binding, resolve_filesystem_operation,
 )
-from src.agent_runtime.resources import ExternalResource, NativeBackendResource, ResourceIdentityError
+from src.agent_runtime.resources import (
+    ExternalResource, NativeBackendResource, RecordNotFoundError, ResourceIdentityError,
+)
 from src.agent_runtime.remote_resources import (
     active_backend_operation, bind_backend_operation, bind_backend_for_operation,
 )
@@ -2109,6 +2111,8 @@ async def execute_tool_block(
         return f"{transport}: BLOCKED", {
             "error": str(error), "exit_code": 1, "blocked": True,
             "failure_kind": "resource_identity_denied",
+            **({"record_not_found": True}
+               if isinstance(error, RecordNotFoundError) and operation.action in {"view", "get"} else {}),
             **({"policy": "exact_tool_approval"} if exact_approval is not None else {}),
         }
     resource_operation = None

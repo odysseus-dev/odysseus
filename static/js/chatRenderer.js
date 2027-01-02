@@ -2206,12 +2206,12 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'task') {
-    import('./tasks.js?v=20261231release104').then(mod => {
+    import('./tasks.js?v=20270102taskzone1').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'skill') {
-    import('./skills.js?v=20270101simplemenu2').then(mod => {
+    import('./skills.js?v=20270102hftoken1').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
       if (open) open(id);
     }).catch(() => {});
