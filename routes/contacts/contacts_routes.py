@@ -15,6 +15,7 @@ import csv
 import io
 import os
 import inspect
+import quopri
 import httpx
 from pathlib import Path
 from datetime import datetime
@@ -189,6 +190,36 @@ def _split_vcard_unescaped(raw: str, sep: str = ";") -> List[str]:
     return parts
 
 
+# A vCard 2.1 property marked as quoted-printable, with the lines its value
+# continues on: there a trailing "=" joins lines instead of a leading space.
+_QP_PROPERTY_RE = re.compile(
+    r"^([^:\n]*;(?:ENCODING=)?QUOTED-PRINTABLE(?:;[^:\n]*)?:)((?:.*=\r?\n)*.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _decode_quoted_printable(text: str) -> str:
+    """Turn quoted-printable values into plain vCard text on one line.
+
+    Android and other phones export names and addresses this way in vCard 2.1.
+    Each ";" component is decoded on its own and escaped again, so an encoded
+    separator or line break stays part of the value."""
+    def decode(match: re.Match) -> str:
+        params, value = match.groups()
+        charset = re.search(r";CHARSET=\"?([\w.-]+)", params, re.IGNORECASE)
+        parts = []
+        for part in _split_vcard_unescaped(value):
+            try:
+                codec = charset.group(1) if charset else "utf-8"
+                decoded = quopri.decodestring(part.encode(codec)).decode(codec)
+            except (LookupError, UnicodeError):
+                decoded = quopri.decodestring(part.encode("utf-8")).decode("utf-8", "replace")
+            parts.append(_vesc(_vunesc(decoded)))
+        return params + ";".join(parts)
+
+    return _QP_PROPERTY_RE.sub(decode, text)
+
+
 def _parse_vcards(text: str) -> List[Dict]:
     """Parse a stream of vCards into dicts with name, email, phone."""
     # Unfold RFC 6350 3.2 line folding first: a CRLF/LF followed by a single
@@ -197,7 +228,8 @@ def _parse_vcards(text: str) -> List[Dict]:
     # PHOTO lines, and splitting on raw newlines without unfolding dropped the
     # continuation (e.g. "...@example\n .com" lost the ".com"), truncating the
     # email/name.
-    text = re.sub(r"\r\n[ \t]", "", text or "")
+    text = _decode_quoted_printable(text or "")
+    text = re.sub(r"\r\n[ \t]", "", text)
     text = re.sub(r"\n[ \t]", "", text)
     contacts = []
     for block in re.split(r"BEGIN:VCARD", text):
