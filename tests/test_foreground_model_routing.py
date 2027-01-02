@@ -190,7 +190,7 @@ def _chat_stream_endpoint(
         uprefs={},
         was_compacted=False,
         context_trimmed=False,
-        context_length=4096,
+        context_length=128_000,
         context_messages_before_trim=1,
         context_messages_after_trim=1,
         context_tokens_before_trim=10,

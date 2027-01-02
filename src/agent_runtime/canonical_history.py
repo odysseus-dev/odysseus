@@ -276,13 +276,17 @@ def nondestructive_context_projection(
     Applies whole-exchange context trimming when context_budget is exceeded.
     """
     from src.context_compactor import trim_for_context
+    from src.generation_budget import answer_reserve
 
     # Deepcopy to ensure full detachment from raw durable structures
     projected = copy.deepcopy(list(messages))
 
     if context_budget and context_budget > 0:
-        effective_budget = max(1, int(context_budget) - max(0, int(max_tokens or 0)))
-        projected = trim_for_context(projected, effective_budget)
+        projected = trim_for_context(
+            projected,
+            int(context_budget),
+            reserve_tokens=answer_reserve(context_budget, max_tokens),
+        )
 
     return projected
 
