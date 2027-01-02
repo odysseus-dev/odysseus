@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Optional
 
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_own_account_tool, is_public_blocked_tool
 
