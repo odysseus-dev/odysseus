@@ -2,6 +2,7 @@
 """Document processing: PDF/OCR extraction, text file handling, image VL analysis, user content building."""
 
 import os
+import json
 import io
 import logging
 import mimetypes
@@ -11,6 +12,7 @@ import subprocess
 import tempfile
 from typing import List, Dict, Any
 
+from src.attachment_refs import attachment_ref
 from src.llm_core import llm_call
 
 logger = logging.getLogger(__name__)
@@ -747,10 +749,26 @@ def build_user_content(
             else:
                 content.insert(0, {"type": "text", "text": extracted_text.lstrip()})
         else:
+            if not os.path.isfile(path):
+                continue
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            reference = attachment_ref({
+                "id": fid,
+                "name": os.path.basename(
+                    str(upload_info.get("name") or upload_info.get("original_name") or fid)
+                    .replace("\\", "/")
+                ),
+                "mime": mime,
+                "size": size,
+            })
+            descriptor = "[Attached non-text file metadata: " + json.dumps(reference, ensure_ascii=True) + "]"
             if content and content[0]["type"] == "text":
-                content[0]["text"] += "\n\n[Attached non-text file]"
+                content[0]["text"] += "\n\n" + descriptor
             else:
-                content.insert(0, {"type": "text", "text": "[Attached non-text file]"})
+                content.insert(0, {"type": "text", "text": descriptor})
 
     has_media = any(item.get("type") in ["image_url", "audio"] for item in content if isinstance(item, dict))
     if not has_media and content:
