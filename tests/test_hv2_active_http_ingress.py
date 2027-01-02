@@ -239,6 +239,7 @@ def test_authenticated_canonical_http_turn(tmp_path, activated, native):
     data = tmp_path / 'data'
     (data / 'effects').mkdir(parents=True)
     env = {**os.environ,
+           "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
            'ODYSSEUS_DATA_DIR': str(data), 'DATABASE_URL': f"sqlite:///{data / 'app.db'}",
            'ODYSSEUS_HV2_ACTIVATE': str(int(activated)),
            'ODYSSEUS_CANONICAL_ENGINE_CANDIDATE': str(int(activated)),

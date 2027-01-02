@@ -65,13 +65,14 @@ logger = logging.getLogger(__name__)
 
 from routes.cookbook_helpers import (
     _SESSION_ID_RE, _validate_repo_id, _validate_serve_model_id, _validate_include, _validate_token,
-    _validate_local_dir, _validate_gpus, _shell_path,
+    _validate_local_dir, _validate_gpus, _shell_path, _hub_cache_dir,
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
     _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
     _append_llama_cpp_python_check_lines, _llama_cpp_python_check_ps_lines, runs_llama_cpp_python,
-    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
+    WINDOWS_FIND_PYTHON, windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
+    save_stored_hf_token,
     _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
     run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
     _ollama_bind_from_cmd, _pip_install_fallback_chain, _pip_install_no_cache,
@@ -1143,7 +1144,8 @@ def setup_cookbook_routes() -> APIRouter:
         # also breaks robust resume on flaky transfers — the blob-based hub
         # cache survives SSL ReadError mid-stream by reusing <sha>.incomplete,
         # local_dir does not. See issue #2722.
-        _dl_hf_home_shell = _shell_path(req.local_dir.rstrip("/")) if req.local_dir else None
+        _dl_hf_home_shell = _shell_path(req.local_dir) if req.local_dir else None
+        _dl_hub_shell = _shell_path(_hub_cache_dir(req.local_dir)) if req.local_dir else None
 
         # Build the hf download command. Redirection to suppress the interactive
         # "update available? [Y/n]" prompt is added per-platform further down
@@ -1192,8 +1194,8 @@ def setup_cookbook_routes() -> APIRouter:
             # standard HF cache (gives us the models--org--name/blobs/... layout
             # with resumable .incomplete blobs).
             lines.append(f"export HF_HOME={_dl_hf_home_shell}")
-            lines.append(f"export HUGGINGFACE_HUB_CACHE={_dl_hf_home_shell}/hub")
-            lines.append(f"export HF_HUB_CACHE={_dl_hf_home_shell}/hub")
+            lines.append(f"export HUGGINGFACE_HUB_CACHE={_dl_hub_shell}")
+            lines.append(f"export HF_HUB_CACHE={_dl_hub_shell}")
         # Ensure pip-user scripts (e.g. hf CLI installed via --user) are on PATH
         lines.append('export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
         # When Odysseus runs from a venv (e.g. native macOS install), put its bin
@@ -1246,10 +1248,10 @@ def setup_cookbook_routes() -> APIRouter:
                 # Mirror the bash branch — point the HF cache at the user's dir
                 # via env vars instead of --local-dir, so resume works on flaky
                 # transfers (issue #2722).
-                _dl_ps = _ps_squote(req.local_dir.rstrip("/"))
-                ps_lines.append(f"$env:HF_HOME = '{_dl_ps}'")
-                ps_lines.append(f"$env:HUGGINGFACE_HUB_CACHE = '{_dl_ps}/hub'")
-                ps_lines.append(f"$env:HF_HUB_CACHE = '{_dl_ps}/hub'")
+                _dl_hub_ps = _ps_squote(_hub_cache_dir(req.local_dir))
+                ps_lines.append(f"$env:HF_HOME = '{_ps_squote(req.local_dir)}'")
+                ps_lines.append(f"$env:HUGGINGFACE_HUB_CACHE = '{_dl_hub_ps}'")
+                ps_lines.append(f"$env:HF_HUB_CACHE = '{_dl_hub_ps}'")
             if req.env_prefix:
                 ps_lines.append(_safe_env_prefix(req.env_prefix))
             if is_ollama_download:
@@ -1258,17 +1260,18 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" } else { Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }')
             else:
                 # Try hf CLI, fall back to Python huggingface_hub, then auto-install
+                ps_lines.append(WINDOWS_FIND_PYTHON)
                 ps_lines.append('try {')
                 ps_lines.append('  if (Get-Command hf -ErrorAction SilentlyContinue) {')
                 # Pipe $null to stdin to suppress interactive "update available? [Y/n]" prompt
                 ps_lines.append(f'    $null | {hf_cmd}')
-                ps_lines.append('  } elseif (Get-Command python -ErrorAction SilentlyContinue) {')
-                ps_lines.append('    python -c "import huggingface_hub" 2>$null')
+                ps_lines.append('  } elseif ($python) {')
+                ps_lines.append('    & $python -c "import huggingface_hub" 2>$null')
                 ps_lines.append('    if ($LASTEXITCODE -ne 0) {')
                 ps_lines.append('      Write-Host "Installing huggingface-hub..."')
-                ps_lines.append('      python -m pip install -q huggingface-hub')
+                ps_lines.append('      & $python -m pip install -q huggingface-hub')
                 ps_lines.append('    }')
-                ps_lines.append(f"    python -c \"from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
+                ps_lines.append(f"    & $python -c \"from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
                 ps_lines.append('  } else {')
                 ps_lines.append('    throw "Python is missing on this PC. Install it from https://www.python.org/downloads/ with Add python.exe to PATH ticked, then try again"')
                 ps_lines.append('  }')
@@ -1301,8 +1304,8 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f"export HF_TOKEN='{_bash_squote(req.hf_token)}'")
             if _dl_hf_home_shell and not is_ollama_download:
                 runner_lines.append(f"export HF_HOME={_dl_hf_home_shell}")
-                runner_lines.append(f"export HUGGINGFACE_HUB_CACHE={_dl_hf_home_shell}/hub")
-                runner_lines.append(f"export HF_HUB_CACHE={_dl_hf_home_shell}/hub")
+                runner_lines.append(f"export HUGGINGFACE_HUB_CACHE={_dl_hub_shell}")
+                runner_lines.append(f"export HF_HUB_CACHE={_dl_hub_shell}")
             if req.env_prefix:
                 runner_lines.append(_safe_env_prefix(req.env_prefix))
             else:
@@ -1798,6 +1801,7 @@ def setup_cookbook_routes() -> APIRouter:
         validate_remote_host(req.remote_host)
         req.ssh_port = validate_ssh_port(req.ssh_port)
         req.gpus = _validate_gpus(req.gpus)
+        req.local_dir = _validate_local_dir(req.local_dir)
         req.runtime_adapter = _normalize_runtime_adapter(req.runtime_adapter)
         req.hf_token = req.hf_token or _load_stored_hf_token()
         _validate_token(req.hf_token)
@@ -2045,6 +2049,11 @@ def setup_cookbook_routes() -> APIRouter:
             # Count GPUs by slot, like nvidia-smi and the numbers on the page.
             # CUDA's own default is fastest first, which can pick another card.
             runner_lines.append("export CUDA_DEVICE_ORDER=PCI_BUS_ID")
+            if req.local_dir and "/" in req.repo_id and not is_pip_install:
+                # Without this, a repo name is downloaded again into the default cache.
+                hub = _hub_cache_dir(req.local_dir)
+                model_folder = _shell_path(f"{hub}/models--{req.repo_id.replace('/', '--')}")
+                runner_lines.append(f"if [ -d {model_folder} ]; then export HF_HUB_CACHE={_shell_path(hub)}; fi")
             if req.env_prefix:
                 runner_lines.append(FORGET_ACTIVE_ENVIRONMENT)
                 activate = _safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix)
@@ -3223,6 +3232,47 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             pass
         return {"ok": True, "preserved": len(preserved)}
+
+    @store_transaction(lambda: _cookbook_state_path)
+    def _store_hf_token(token):
+        save_stored_hf_token(token, state_path=_cookbook_state_path)
+
+    class CookbookHfTokenRequest(BaseModel):
+        token: str = ""
+
+    @router.post("/api/cookbook/hf-token")
+    async def set_cookbook_hf_token(request: Request, req: CookbookHfTokenRequest):
+        """Store the Hugging Face token typed into Cookbook -> Settings.
+
+        Admin-gated like the other state writers: the value lands in the same
+        cookbook_state.json that the serve and download builders read back
+        through `load_stored_hf_token()`.
+
+        Why a route of its own: the debounced state sync runs its body through
+        `_stripStateSecrets()` (static/js/cookbookRunning.js), which deletes
+        `env.hfToken` from every POST, so `/api/cookbook/state` never receives
+        the token and the Settings field could not persist (#6361). That
+        redaction stays exactly as it is; this explicit call is the only writer,
+        and the reply reports what is now stored rather than what was typed.
+        """
+        require_admin(request)
+        await asyncio.to_thread(_store_hf_token, req.token)
+        # Answer from what is on disk now, not by echoing the request: the reply
+        # is the same projection GET /state serves, so the field renders the
+        # server's own configured flag and mask. Refreshing the GET /state cache
+        # with that projection is what the state POST does for the same reason.
+        saved = _state_for_client(json.loads(_cookbook_state_path.read_text(encoding="utf-8")))
+        _state_get_cache.update({
+            "ts": time.monotonic(),
+            "mtime": _cookbook_state_path.stat().st_mtime,
+            "value": saved,
+        })
+        env = saved.get("env") or {}
+        return {
+            "ok": True,
+            "hfTokenConfigured": bool(env.get("hfTokenConfigured")),
+            "hfTokenMasked": env.get("hfTokenMasked") or "",
+        }
 
     @router.get("/api/cookbook/hf-latest")
     async def hf_latest(

@@ -1321,8 +1321,9 @@ class ManageDocumentTool:
             if not ts:
                 return 'never'
             try:
-                now = datetime.now(timezone.utc) if ts.tzinfo is not None else datetime.utcnow()
-                diff = (now - ts).total_seconds()
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                diff = (datetime.now(timezone.utc) - ts).total_seconds()
             except Exception:
                 return 'unknown'
             if diff < 60: return 'just now'

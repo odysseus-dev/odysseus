@@ -50,7 +50,7 @@ from pydantic import BaseModel
 
 from routes.cookbook.latest_versions import newer_versions
 from routes.cookbook.package_probe import command_version
-from routes.cookbook_helpers import windows_llama_server
+from routes.cookbook_helpers import _ps_squote, powershell_command, windows_llama_server
 from core.platform_compat import (
     IS_WINDOWS,
     detached_popen_kwargs,
@@ -145,6 +145,103 @@ def _venv_activate_prefix(venv: str | None) -> str:
         raise ValueError("invalid venv path")
     act = venv if venv.endswith("/bin/activate") else venv.rstrip("/") + "/bin/activate"
     return f". {act} && "
+
+
+# ssh lands in cmd.exe or PowerShell, depends on DefaultShell. -EncodedCommand works in both
+_WINDOWS_PROBE_PREFIX = "$ProgressPreference = 'SilentlyContinue'; "
+_PROBE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
+
+
+def _is_windows_target(platform: str | None) -> bool:
+    """True when the selected Cookbook server runs Windows."""
+    return (platform or "").strip().lower() == "windows"
+
+
+def _ssh_powershell_argv(host: str, ssh_port: str | None, script: str) -> list[str]:
+    """Run one PowerShell script over SSH, whatever the target's login shell is."""
+    if not script:
+        raise ValueError("invalid PowerShell command")
+    return [*_ssh_base_argv(host, ssh_port), powershell_command(script)]
+
+
+def _windows_probe_path_expression(path: str) -> str:
+    """PowerShell expression for a path, letting a leading ~ expand to $HOME."""
+    if path.startswith(("~\\", "~/")):
+        rest = path[2:]
+        return f"(Join-Path $HOME '{_ps_squote(rest)}')"
+    return f"'{_ps_squote(path)}'"
+
+
+def _windows_venv_python_candidates(venv: str) -> list[str]:
+    """Interpreter paths to try inside a configured Windows Python environment."""
+    path = venv.strip().replace("/", "\\")
+    if not path or any(ord(char) < 32 for char in path):
+        raise ValueError("invalid venv path")
+    if path.lower().endswith(".exe"):
+        # already a python.exe
+        return [path]
+    lower = path.lower()
+    for suffix in ("\\scripts\\activate.ps1", "\\scripts\\activate"):
+        if lower.endswith(suffix):
+            path = path[:-len(suffix)]
+            break
+    path = path.rstrip("\\") or path
+    # venv, then conda
+    return [path + "\\Scripts\\python.exe", path + "\\python.exe"]
+
+
+def _windows_package_probe_script(venv: str | None, names: list[str]) -> str:
+    """PowerShell script that runs the package probe from stdin.
+
+    Calls the environment's python.exe directly, execution policy can block Activate.ps1.
+
+    Example: no venv, names llama_cpp and sglang, ends with
+    `& $python -X utf8 - 'llama_cpp' 'sglang'` on the Python from PATH.
+    """
+    for name in names:
+        if not _PROBE_TOKEN_RE.fullmatch(name):
+            raise ValueError("invalid package name")
+    arguments = " ".join(f"'{name}'" for name in names)
+    if not venv:
+        python = (
+            "$python = Get-Command python -ErrorAction SilentlyContinue; "
+            "if (-not $python) { "
+            "[Console]::Error.WriteLine('Odysseus: Python was not found on PATH; install it or set the environment path in Cookbook.'); "
+            "exit 127 }; "
+            "$python = 'python'; "
+        )
+    else:
+        candidates = _windows_venv_python_candidates(venv)
+        candidate_expressions = ", ".join(
+            _windows_probe_path_expression(path) for path in candidates
+        )
+        expected_paths = _ps_squote(", ".join(candidates))
+        python = (
+            f"$candidates = @({candidate_expressions}); "
+            "$python = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; "
+            "if (-not $python) { "
+            f"[Console]::Error.WriteLine('Odysseus: Python was not found; tried: {expected_paths}'); "
+            "exit 127 }; "
+        )
+    return (
+        _WINDOWS_PROBE_PREFIX
+        + python
+        + f"& $python -X utf8 - {arguments}; "
+        "exit $LASTEXITCODE"
+    )
+
+
+def _windows_system_probe_script(names: list[str]) -> str:
+    """PowerShell script that prints `name=1` or `name=0` for each command on PATH."""
+    checks: list[str] = []
+    for name in names:
+        if not _PROBE_TOKEN_RE.fullmatch(name):
+            continue
+        checks.append(
+            f"if (Get-Command '{name}' -ErrorAction SilentlyContinue) "
+            f"{{ Write-Output '{name}=1' }} else {{ Write-Output '{name}=0' }}"
+        )
+    return _WINDOWS_PROBE_PREFIX + ("; ".join(checks) or "Write-Output ''")
 
 
 logger = logging.getLogger(__name__)
@@ -1177,6 +1274,7 @@ def setup_shell_routes() -> APIRouter:
         import sys
 
         platform_l = (platform or "").strip().lower()
+        windows_target = _is_windows_target(platform_l)
         package_cache_key = (
             (host or "").strip(),
             (ssh_port or "").strip(),
@@ -1418,17 +1516,25 @@ def setup_shell_routes() -> APIRouter:
         ]
         if host and remote_names:
             try:
-                # `venv` is validated but left unquoted so leading ~ expands on
-                # the remote; quoting it breaks ~/venv activation.
-                src = _venv_activate_prefix(venv)
-                inner = src + package_status.probe_command(remote_names)
-                argv = _ssh_script_argv(host, ssh_port, inner)
+                if windows_target:
+                    # no sh on Windows. the probe goes in through stdin
+                    script = _windows_package_probe_script(venv, remote_names)
+                    argv = _ssh_powershell_argv(host, ssh_port, script)
+                    probe_stdin = package_status.probe_source_bytes()
+                else:
+                    # `venv` is validated but left unquoted so leading ~ expands on
+                    # the remote; quoting it breaks ~/venv activation.
+                    src = _venv_activate_prefix(venv)
+                    inner = src + package_status.probe_command(remote_names)
+                    argv = _ssh_script_argv(host, ssh_port, inner)
+                    probe_stdin = None
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
+                    stdin=asyncio.subprocess.PIPE if probe_stdin is not None else None,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                out, _err = await asyncio.wait_for(proc.communicate(), timeout=12)
+                out, _err = await asyncio.wait_for(proc.communicate(probe_stdin), timeout=12)
                 try:
                     remote_details = package_status.read_report(out.decode("utf-8", errors="replace"))
                 except ValueError as e:
@@ -1444,7 +1550,7 @@ def setup_shell_routes() -> APIRouter:
             except Exception as e:
                 remote_status = {}
                 remote_probe_error = f"SSH package probe failed: {str(e)[:160]}"
-            if "llama_cpp" in remote_names:
+            if "llama_cpp" in remote_names and not windows_target:
                 try:
                     inner = (
                         'export PATH="$HOME/.local/bin:$HOME/bin:'
@@ -1484,15 +1590,19 @@ def setup_shell_routes() -> APIRouter:
         target_os_id: str = ""
         if host and all_system_names:
             try:
-                checks = []
-                for name in all_system_names:
-                    qn = shlex.quote(name)
-                    checks.append(
-                        f"PATH=\"$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; if command -v {qn} >/dev/null 2>&1; then echo {qn}=1; else echo {qn}=0; fi"
-                    )
-                checks.append("echo '---OSREL---'; cat /etc/os-release 2>/dev/null || { [ \"$(uname -s 2>/dev/null)\" = \"Darwin\" ] && echo ID=macos; } || true")
-                inner = " ; ".join(checks)
-                argv = _ssh_script_argv(host, ssh_port, inner)
+                if windows_target:
+                    script = _windows_system_probe_script(all_system_names)
+                    argv = _ssh_powershell_argv(host, ssh_port, script)
+                else:
+                    checks = []
+                    for name in all_system_names:
+                        qn = shlex.quote(name)
+                        checks.append(
+                            f"PATH=\"$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; if command -v {qn} >/dev/null 2>&1; then echo {qn}=1; else echo {qn}=0; fi"
+                        )
+                    checks.append("echo '---OSREL---'; cat /etc/os-release 2>/dev/null || { [ \"$(uname -s 2>/dev/null)\" = \"Darwin\" ] && echo ID=macos; } || true")
+                    inner = " ; ".join(checks)
+                    argv = _ssh_script_argv(host, ssh_port, inner)
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     stdout=asyncio.subprocess.PIPE,
@@ -1510,7 +1620,7 @@ def setup_shell_routes() -> APIRouter:
                     name, sep, value = line.strip().partition("=")
                     if sep and name in all_system_names:
                         remote_status[name] = value == "1"
-                target_os_id = _os_id_from_release("\n".join(_osrel_lines))
+                target_os_id = "windows" if windows_target else _os_id_from_release("\n".join(_osrel_lines))
             except ValueError as e:
                 raise HTTPException(400, str(e))
             except Exception as e:
@@ -1618,7 +1728,11 @@ def setup_shell_routes() -> APIRouter:
                 # itself is installed — build deps are only relevant if
                 # the user would need to recompile from source.
                 # On Windows the ready-made build is installed, nothing is compiled.
-                if pkg.get("installed") or (IS_WINDOWS and not on_remote and pkg["name"] == "llama_cpp"):
+                if (
+                    pkg.get("installed")
+                    or (IS_WINDOWS and not on_remote and pkg["name"] == "llama_cpp")
+                    or (windows_target and on_remote and pkg["name"] == "llama_cpp")
+                ):
                     _missing = []
                 if _missing:
                     # Build a target-specific install command from the
@@ -1658,6 +1772,11 @@ def setup_shell_routes() -> APIRouter:
                 )
                 pkg["applicable"] = status.applicable
                 pkg["install_hint"] = status.install_hint
+            if windows_target and on_remote and pkg["name"] == "tmux":
+                # not used on Windows, and the installer only knows apt, brew etc
+                pkg["applicable"] = False
+                pkg["install_hint"] = "tmux is not used on Windows; Cookbook runs downloads and serves as Windows PowerShell jobs there."
+                pkg["status_note"] = pkg["install_hint"]
         by_dist = {_pip_dist_name(pkg): pkg for pkg in packages if installed_versions.get(pkg["name"])}
         for dist, latest in (await newer_versions({d: installed_versions[p["name"]] for d, p in by_dist.items()})).items():
             by_dist[dist]["new_version"] = {**latest, "installed": installed_versions[by_dist[dist]["name"]]}

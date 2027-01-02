@@ -36,6 +36,7 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_address_header, decode_text_part as _decode_text_part
+from src.hidden_text import NOTE as HIDDEN_TEXT_NOTE, email_hides_text, visible_email_html, without_hidden_lines
 from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
@@ -1069,6 +1070,7 @@ def _extract_text(msg):
     if msg.is_multipart():
         text_parts = []
         html_parts = []
+        hidden = []
         for part in msg.walk():
             ct = part.get_content_type()
             cd = part.get_content_disposition()
@@ -1077,17 +1079,20 @@ def _extract_text(msg):
                 if text:
                     text_parts.append(text)
             elif ct == "text/html" and not html_parts and cd != "attachment":
-                raw_html = _decode_text_part(part)
+                raw_html, hidden = visible_email_html(_decode_text_part(part))
                 if raw_html:
                     text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
                     text = re.sub(r"<[^>]+>", "", text)
                     text = html.unescape(text)
                     html_parts.append(text.strip())
-        return "\n".join(text_parts or html_parts)
+        if text_parts:
+            return without_hidden_lines("\n".join(text_parts), hidden, "\n".join(html_parts))
+        return "\n".join(html_parts)
     else:
         text = _decode_text_part(msg)
         if text:
             if msg.get_content_type() == "text/html":
+                text, _ = visible_email_html(text)
                 text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
                 text = re.sub(r"</(?:p|div|li|tr|h[1-6])\s*>", "\n", text, flags=re.I)
                 text = re.sub(r"<[^>]+>", "", text)
@@ -2608,6 +2613,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
             "from_address": sender_addr,
             "date": date_str,
             "body": body[:8000],
+            "hidden_text": email_hides_text(msg, _decode_text_part),
             "attachments": attachments,
         }
     finally:
@@ -4639,6 +4645,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                     size_label = f"{size} bytes" if size < 1024 else f"{size / 1024:.1f}KB"
                     text += f"  - [{a['index']}] {a['filename']} ({a['content_type']}, {size_label})\n"
                 text += "\n_Use `download_attachment` with the UID and index to download._\n"
+            if result.get("hidden_text"):
+                text += "\n" + HIDDEN_TEXT_NOTE.format(place="email") + "\n"
             text += f"\n---\n\n{result['body']}"
             return [TextContent(type="text", text=text)]
 

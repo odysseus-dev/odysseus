@@ -121,7 +121,7 @@ function _wireServerColorPicker(entry) {
 // Pre-launch: ask the deps API whether the chosen backend is present on
 // the target server and new enough for the model. Returns true if it's good to
 // go, false if we should block and route the user into Dependencies.
-async function _ensureBackendInstalled(runBackend, host, port, envPath, modelData) {
+async function _ensureBackendInstalled(runBackend, host, port, envPath, platform, modelData) {
   const modelName = typeof modelData === 'string' ? modelData : modelData?.name;
   const pkgName = _dependencyPkgForModel(runBackend, modelData);
   if (!pkgName) return true; // unknown backend — don't block
@@ -133,6 +133,7 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
+      if (platform) params.set('platform', platform);
     }
     if (envPath) params.set('venv', envPath);
     const r = await _fetchHwfitWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params : ''));
@@ -1941,6 +1942,7 @@ export function _expandModelRow(row, modelData) {
         host,
         (_srv && _srv.port) || undefined,
         _envState.envPath || '',
+        (_srv && _srv.platform) || _envState.platform || '',
         modelData,
       );
       if (!_ok) {
@@ -2321,7 +2323,7 @@ export function _hwfitInit() {
       if (!modelDirs.length) modelDirs.push('~/.cache/huggingface/hub');
       // Which dir (if any) is flagged as the download target. '' = HF cache.
       const dlEl = entry.querySelector('.cookbook-modeldir-dl.active');
-      const downloadDir = dlEl ? (dlEl.dataset.dlDir || '') : '';
+      const downloadDir = normalizeCookbookModelDir(dlEl?.dataset.dlDir);
       const platform = entry.dataset.platform || '';
       _envState.servers.push({ name, host: host || '', port, env, envPath, color, modelDirs, modelDir: modelDirs.filter(d => d !== '~/.cache/huggingface/hub')[0] || modelDirs[0], downloadDir, platform });
     });
@@ -2718,9 +2720,11 @@ export function _hwfitInit() {
     // Model dir add/remove
     const addDirBtn = entry.querySelector('.cookbook-modeldir-add');
     if (addDirBtn) addDirBtn.addEventListener('click', () => {
-      const raw = prompt('Model directory path:', '/data/models');
-      if (!raw) return;
-      const dir = raw.replaceAll('\u2715', '').replaceAll('\u2716', '').trim();
+      // The local row can be drawn before the host platform is known.
+      const isLocal = entry.querySelector('.cookbook-srv-host')?.readOnly;
+      const platform = isLocal ? _envState.hostPlatform : entry.dataset.platform;
+      const raw = prompt('Model directory path:', platform === 'windows' ? 'D:\\models' : '/data/models');
+      const dir = normalizeCookbookModelDir(raw);
       if (!dir) return;
       // Don't add duplicates
       const existing = [...entry.querySelectorAll('.cookbook-modeldir-tag')].some(t => (t.dataset.dir || t.textContent.trim()) === dir);

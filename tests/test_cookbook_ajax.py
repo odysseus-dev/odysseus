@@ -706,6 +706,7 @@ def test_router_installs_the_amd_pytorch_only_on_amd(monkeypatch, tmp_path, nvid
     torch = [cmd for cmd in commands if cmd[:3] == ["uv", "pip", "install"]]
     assert skipped == (["nvidia-cublas", "cuda-toolkit", "torch", "torchvision"] if amd else [])
     assert ("cuda" in sync) is nvidia and ("--inexact" in sync) is amd
+    assert sync[sync.index("--python") + 1] == ">=3.12,<3.15"  # the pinned PyTorch has no build for a newer one
     assert len(torch) == amd
     if amd:  # never the environment Odysseus itself runs in
         assert torch[0][torch[0].index("--python") + 1].startswith(str(code))

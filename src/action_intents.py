@@ -64,6 +64,25 @@ _SHELL_COMMAND = (
     r"nvcc|docker|systemctl|journalctl|tmux|git)"
 )
 _BENCHMARK_COMMAND = r"(?:[a-z][a-z0-9_-]*bench(?:mark)?s?|bench(?:mark)?s?)"
+# A terminal can also be a place. Only use it as a workspace hint when
+# the user asks to operate one, names it as the command target or gives a command.
+_TERMINAL = r"(?:(?:a|the|my|your)\s+)?(?:new\s+)?terminal\b(?!\s+\d)"
+_TERMINAL_TARGET = rf"(?:in|inside|via|using|with|through|from)\s+{_TERMINAL}"
+_TERMINAL_INSPECTION = (
+    r"(?:check|show|list|inspect)\b[^.?!\n]{0,80}\b"
+    r"(?:disks?|memory|server|installed|ip|cpu|gpu|ram|usage|uptime|processes|commands?|output|files?|folders?|director(?:y|ies))\b"
+)
+_TERMINAL_REQUEST = (
+    rf"(?:{_PLEASE}|(?<=[.!?,])\s*|{_ACTION_QUESTION}|\b(?:i|we)\s+need\s+you\s+to\s+)"
+    rf"(?:(?:just|please)\s+)?(?:"
+    rf"(?:open(?:\s+up)?|use|launch|start)\s+{_TERMINAL}(?=\s+(?:to|and|window|tool|please)\b|\s*(?:[.,!?:]|$))"
+    rf"|(?:run|execute|exec|launch|type)\s+(?:(?:\w+\s+){{0,3}}terminal\s+commands?\b|{_TERMINAL_TARGET}\s*:\s*\S"
+    rf"|\S[^\n]{{0,120}}\s+{_TERMINAL_TARGET})"
+    rf"|{_TERMINAL_INSPECTION}[^.?!\n]{{0,60}}\b{_TERMINAL_TARGET}"
+    rf"|(?:{_TERMINAL_TARGET}[\s,:]+|terminal\s*:\s*)(?:please\s+)?"
+    rf"(?:{_TERMINAL_INSPECTION}|(?:run|execute|exec|echo|npm|date)\b|[\w./-]+\s+--?\w"
+    rf"|(?!(?:free|find)\s+[a-z]){_SHELL_COMMAND}\b))"
+)
 # "on <word>" and "from <word>" alone describe people, companies, and topics
 # ("Jensen Huang from NVIDIA", "a book on Rome") as often as hosts, so a target
 # only counts as a computer next to wording that describes work on a machine.
@@ -196,7 +215,10 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
         ("workspace", "server/process debugging request", rf"{_PLEASE}(?:check|debug|fix|restart|start|stop|kill|tail|inspect)\b.{{0,120}}\b(?:server|service|process|port|docker|container|tmux|endpoint|logs?)\b"),
         ("workspace", "local computer task request", r"\b(?:on|from|in|using|with)\s+(?:this|my|the)\s+(?:computer|machine|pc|laptop|device|system)\b|\b(?:local|host)\s+(?:computer|machine|files?|system)\b"),
         ("workspace", "named computer task request", NAMED_COMPUTER_TASK),
-        ("workspace", "terminal workspace request", rf"\b(?:terminal|shell|workspace|tmux|docker|container|git|branch|commit|diff|pytest|stacktrace|traceback|{_BENCHMARK_COMMAND}|eval(?:uation)?s?)\b"),
+        ("workspace", "explicit terminal request", _TERMINAL_REQUEST),
+        ("workspace", "terminal workspace request", rf"\b(?:workspace|tmux|docker|git|pytest|stacktrace|traceback|{_BENCHMARK_COMMAND})\b"),
+        # These are everyday words too ("a bank branch", "Ghost in the Shell"), so they only count in a request.
+        ("workspace", "repository or container request", rf"(?:{_PLEASE}|{_ACTION_QUESTION})(?:(?:commit|diff)\b|(?:show|list|create|make|switch|check|merge|rebase|push|pull|compare|review|open|use|run|start|stop|restart|inspect|delete|remove|build)\b.{{0,80}}\b(?:shell|container|branch|commit|diff|eval(?:uation)?)s?\b)"),
 
         # Shell / remote-host intent.
         ("shell", "ssh request", r"\bssh\s+(?:in)?to\b"),
