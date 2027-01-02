@@ -497,6 +497,8 @@ class DeepResearcher:
             self.urls_fetched.update(prior_urls)
         self.findings = findings  # expose for handler
         consecutive_empty_rounds = 0
+        search_failed = False
+        extraction_error = None
 
         for round_num in range(1, self.max_rounds + 1):
             self.round_count = round_num
@@ -533,11 +535,15 @@ class DeepResearcher:
                        total_sources=len(self.urls_fetched))
 
             # SEARCH + EXTRACT
+            self._round_search_hits = 0
+            self._round_extraction_error = None
             round_findings = await self._execute_research_actions(actions, question)
             if round_findings:
                 findings.extend(round_findings)
                 self.findings = findings
                 consecutive_empty_rounds = 0
+                search_failed = False
+                extraction_error = None
                 logger.info(f"Round {round_num}: extracted {len(round_findings)} findings")
                 self._emit(phase="reading", round=round_num,
                            new_sources=len(round_findings),
@@ -546,8 +552,22 @@ class DeepResearcher:
                            source_state=self._source_state_summary())
             else:
                 consecutive_empty_rounds += 1
+                if queries and not self._round_search_hits:
+                    search_failed = True
+                extraction_error = self._round_extraction_error or extraction_error
                 logger.info(f"Round {round_num}: no new findings ({consecutive_empty_rounds} consecutive empty)")
                 if consecutive_empty_rounds >= self.max_empty_rounds:
+                    if extraction_error and not search_failed:
+                        message = f"Page analysis failed: {extraction_error}"
+                        logger.warning(message)
+                        self._emit(phase="error", message=message)
+                        if not findings:
+                            return (
+                                f"**Page analysis failed** — {extraction_error}\n\n"
+                                "Try a faster model, fewer simultaneous extractions, "
+                                "or a longer extraction timeout."
+                            )
+                        break
                     logger.warning(f"Search appears to be down — {self.max_empty_rounds} consecutive rounds with no results")
                     err_detail = getattr(self, '_last_search_error', 'unknown error')
                     self._emit(phase="error", message=f"Search engine unavailable: {err_detail}")
@@ -1181,6 +1201,7 @@ class DeepResearcher:
                 if isinstance(r, dict):
                     raw_search_hits.append(r)
 
+        self._round_search_hits = len(raw_search_hits)
         search_limit = self.max_urls_per_round * max(1, len(queries))
         for r in self._prioritize_search_results(
             raw_search_hits, limit=search_limit, question=question
@@ -1347,6 +1368,7 @@ class DeepResearcher:
                     timeout=self.extraction_timeout,
                 )
             except Exception as e:
+                self._round_extraction_error = str(e) or type(e).__name__
                 logger.warning(f"LLM extraction failed for {url}: {e}")
                 self._record_navigation(
                     "browser_read" if page.retrieval == "browser" else requested_tool,
