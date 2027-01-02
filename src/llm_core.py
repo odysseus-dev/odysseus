@@ -5781,6 +5781,7 @@ async def _stream_candidate_with_context_recovery(
     retry_degenerate_stream_once: bool = False,
     retry_transient_precontent: bool = False,
     requested_max_tokens: Optional[int] = None,
+    strict_settlement: bool = False,
 ):
     """Retry recoverable pre-content request-shape rejections once per kind."""
 
@@ -5799,6 +5800,7 @@ async def _stream_candidate_with_context_recovery(
     degenerate_recovery_attempted = False
     availability_recovery_attempted = False
     reasoning_recovery_attempted = False
+    allow_context_recovery = candidate_kwargs.get("_d13_submission") is None
     # The part of the provider's token count that our estimate sees.
     shortfall = 1.0
 
@@ -5827,7 +5829,11 @@ async def _stream_candidate_with_context_recovery(
         emitted = False
         pending = []
         retry = False
-        hold_attempt = retry_degenerate_stream_once and not degenerate_recovery_attempted
+        hold_attempt = (
+            not strict_settlement
+            and retry_degenerate_stream_once
+            and not degenerate_recovery_attempted
+        )
         held_output = []
         candidate_stream = stream_llm(
             url,
@@ -5870,19 +5876,38 @@ async def _stream_candidate_with_context_recovery(
                         event_data = json.loads(chunk[6:])
                     except (TypeError, ValueError, json.JSONDecodeError):
                         pass
-                if event_data.get("type") == "prompt_progress":
+                malformed = not isinstance(event_data, dict)
+                if malformed:
+                    event_data = {}
+                event_type = event_data.get("type")
+                if event_type == "prompt_progress":
                     yield chunk
                     continue
                 substantive = (
                     isinstance(event_data.get("delta"), str)
                     and bool(event_data["delta"].strip())
                 ) or (
-                    event_data.get("type") == "tool_calls"
+                    event_type == "tool_calls"
                     and bool(event_data.get("calls"))
                 )
+                if strict_settlement and not chunk.startswith("event: error"):
+                    if event_type == "usage":
+                        # Preserve billable usage reported before a pre-content
+                        # failure without marking semantic output as committed.
+                        yield chunk
+                        continue
+                    if (
+                        is_done
+                        or malformed
+                        or not chunk.startswith("data: ")
+                        or event_type not in ("model_actual", "model_response_ref")
+                    ):
+                        substantive = True
 
                 if (
-                    chunk.startswith("event: error")
+                    not strict_settlement
+                    and allow_context_recovery
+                    and chunk.startswith("event: error")
                     and not emitted
                     and not reasoning_recovery_attempted
                     and "reasoning_effort" in _stream_error_text(chunk).lower()
@@ -5929,7 +5954,8 @@ async def _stream_candidate_with_context_recovery(
                     break
 
                 if (
-                    chunk.startswith("event: error")
+                    not strict_settlement
+                    and chunk.startswith("event: error")
                     and not emitted
                     and retry_transient_precontent
                     and not availability_recovery_attempted
@@ -5947,7 +5973,8 @@ async def _stream_candidate_with_context_recovery(
                     break
 
                 if (
-                    chunk.startswith("event: error")
+                    allow_context_recovery
+                    and chunk.startswith("event: error")
                     and not emitted
                     and context_recovery_attempts < 2
                 ):
@@ -5963,6 +5990,8 @@ async def _stream_candidate_with_context_recovery(
                         context_recovery_attempts += 1
                         recovery_context_limit = plan.context_limit
                         candidate_kwargs["max_tokens"] = plan.max_tokens
+                        if candidate_kwargs.get("_strict_retry") is not None:
+                            candidate_kwargs["_strict_retry"] = StrictProviderRetry()
                         if plan.context_limit:
                             shortfall = estimate_shortfall(
                                 plan.observed_input_tokens,
@@ -6012,6 +6041,8 @@ async def _stream_candidate_with_context_recovery(
                 try:
                     await close_candidate()
                 except Exception as close_error:
+                    if strict_settlement:
+                        raise
                     logger.warning(
                         "[context-recovery] failed to close model=%s stream: %s",
                         model,
@@ -6242,17 +6273,21 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                     "max_tokens": bounded_max_tokens,
                 }
 
+        sealed_submission = candidate_kwargs.get("_d13_submission") is not None
         candidate_stream = stream_llm(
             url, model, candidate_messages, headers=headers, **candidate_kwargs,
-        ) if strict_settlement else _stream_candidate_with_context_recovery(
+        ) if sealed_submission else _stream_candidate_with_context_recovery(
             url,
             model,
             candidate_messages,
             headers=headers,
             kwargs=candidate_kwargs,
             requested_max_tokens=requested_max_tokens,
-            retry_degenerate_stream_once=retry_degenerate_stream_once,
-            retry_transient_precontent=len(cands) == 1,
+            retry_degenerate_stream_once=(
+                False if strict_settlement else retry_degenerate_stream_once
+            ),
+            retry_transient_precontent=(False if strict_settlement else len(cands) == 1),
+            strict_settlement=strict_settlement,
         )
         try:
             async for chunk in candidate_stream:

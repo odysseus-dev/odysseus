@@ -422,8 +422,21 @@ def owned_provider_round(*, round_id: str | None = None, hook: RuntimeHook | Non
                     candidate_route_descriptors=candidate_route_descriptors,
                     **call_kwargs,
                 )
-            else:
+            elif d13_submission is not None:
                 stream = llm_core.stream_llm(**call_kwargs)
+            else:
+                messages = call_kwargs.pop("messages")
+                url = call_kwargs.pop("url")
+                model = call_kwargs.pop("model")
+                headers = call_kwargs.pop("headers", None)
+                stream = llm_core._stream_candidate_with_context_recovery(
+                    url,
+                    model,
+                    messages,
+                    headers=headers,
+                    kwargs=call_kwargs,
+                    strict_settlement=True,
+                )
             async for chunk in stream:
                 if chunk.strip() == 'data: [DONE]':
                     round_handle.done_seen = True
