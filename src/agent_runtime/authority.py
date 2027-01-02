@@ -235,6 +235,8 @@ class RequestAuthority:
     # A scheduled task whose own text asks to write a note. Set when the task is
     # loaded, and like live_owner_chat never persisted or handed to a child.
     task_writes_notes: bool = False
+    # A scheduled task run, with the same limits as task_writes_notes.
+    scheduled_task: bool = False
     full_access_granted: bool = False
     narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
@@ -255,6 +257,7 @@ class RequestAuthority:
                 or any(type(v) is not bool for v in (
                     self.block_all, self.disable_mcp, self.inherited,
                     self.live_owner_chat, self.personal_chat, self.task_writes_notes,
+                    self.scheduled_task,
                     self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
@@ -543,7 +546,8 @@ class RequestAuthority:
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
                        autonomy=autonomy,
-                       live_owner_chat=False, task_writes_notes=False, full_access_granted=False,
+                       live_owner_chat=False, task_writes_notes=False, scheduled_task=False,
+                       full_access_granted=False,
                        narrowed_authority=narrowed)
 
     def continuation(self, *, owner=None, session_id=None):
@@ -559,7 +563,8 @@ class RequestAuthority:
         if base.project_id is not None and base.session_id != rebound:
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         return replace(base, session_id=rebound, inherited=True, approval_grants=(),
-                       live_owner_chat=False, task_writes_notes=False, full_access_granted=False,
+                       live_owner_chat=False, task_writes_notes=False, scheduled_task=False,
+                       full_access_granted=False,
                        narrowed_authority=None,
                        owned_scopes=tuple(replace(s, thread_id=rebound) for s in base.owned_scopes) if rebound else (),
                        process_resources=tuple(r for r in base.process_resources if r.thread_id == rebound),
@@ -1501,7 +1506,8 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         authority = _task_authority_for(authority, owner, session_id)
         if task_type == "llm":
             authority = _any_calendar_days(authority)
-            authority = replace(authority, task_writes_notes=_asks_to_write_a_note(prompt))
+            authority = replace(
+                authority, scheduled_task=True, task_writes_notes=_asks_to_write_a_note(prompt))
         if direct_schedule:
             authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority
