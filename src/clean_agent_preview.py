@@ -1288,6 +1288,17 @@ def shell_output_terminal_response(raw, *, maximum=4000):
     return text[:maximum] + ('\n…' if len(text) > maximum else '')
 
 
+# "Run ls, then tell me which file is the smallest" wants an answer, not the output of ls.
+_ASKS_BEYOND_OUTPUT = re.compile(
+    r"\b(?:and|then|after(?:wards?)?|next|why|which|how|whether|if|explain|summari[sz]e|compare|count|check|fix|find)\b"
+    r"|[.!?;]\s+\w", re.I)
+
+
+def asks_beyond_output(user_text):
+    """Whether a request needs more than the output of its first shell command."""
+    return bool(_ASKS_BEYOND_OUTPUT.search(str(user_text or '').strip()))
+
+
 def direct_shell_output_request(user_text):
     """Whether raw stdout itself is the deliverable requested by the user."""
     text = str(user_text or '')
@@ -1995,6 +2006,7 @@ def match_one_off_task(args, user_text):
     if args.get('action') != 'create':
         return
     text, prompt = str(user_text or ''), str(args.get('prompt') or '')
+    from src.reminder_text import REMINDER_TASK, reminder_task_prompt
     asks = re.search(r'\bremind\s+(?:me|us)\b', text, re.I)
     if (asks and prompt and not _REPEATS.search(text) and not re.search(r'\bwhen(?:ever)?\b', text, re.I)
             and not _LEAD_TIME.search(text) and _delayed_start(text) is not None):
@@ -2005,10 +2017,8 @@ def match_one_off_task(args, user_text):
         args['task_type'] = 'llm'  # a built-in action needs a name, a request in words does not
     reminder = (asks and args.get('task_type') in (None, '', 'llm') and prompt
                 and args.get('output_target') in (None, '', 'session', 'notification', 'reminder'))
-    if reminder and not prompt.startswith(_REMINDER_TASK):
-        args['prompt'] = (f'{_REMINDER_TASK} {prompt}\n'
-                          'Write the reminder to them in one short line. Do not do it for them and do not set another '
-                          'reminder. Look something up only when the reminder asks for information.')
+    if reminder and not prompt.startswith(REMINDER_TASK):
+        args['prompt'] = reminder_task_prompt(prompt)
         args['output_target'] = 'notification'
     if args.get('trigger_type') not in (None, '', 'schedule'):
         return
@@ -2032,8 +2042,6 @@ def match_one_off_task(args, user_text):
 
 _ASKS_FOR_INFORMATION = re.compile(
     r'\b(?:what|which|how|who|whether|weather|news|summary|summari[sz]e|(?:send|show|tell|give)\s+me)\b', re.I)
-# Read on its own when the task runs, "Check the oven" looks like an order to do it.
-_REMINDER_TASK = 'It is time to remind the user of this:'
 
 
 def _single_moment(args, text):
@@ -6811,7 +6819,7 @@ async def preview_model_response(
     """
     from src.generation_budget import (
         context_safety_margin, estimate_multimodal_image_tokens,
-        estimate_tool_schema_tokens, plan_context_recovery,
+        estimate_tool_schema_tokens, fit_output_token_budget, plan_context_recovery,
     )
     transport_attempts = 0
     while True:
@@ -6819,17 +6827,25 @@ async def preview_model_response(
         # resolved at turn preparation.
         limit = recovery.get('context_limit') or recovery.get('budget_limit')
         if limit:
+            margin = context_safety_margin(limit)
             message_context = max(1, limit
                 - estimate_tool_schema_tokens(request.get('tools'))
                 - estimate_multimodal_image_tokens(request['messages']))
+            # A long tool list can leave less than the full answer allowance. The
+            # conversation keeps most of that room, or the model never sees its tool results.
+            answer = min(request['max_tokens'], max(1024, (message_context - margin) // 3))
             request['messages'] = trim_for_context(
                 request['messages'], max(1, int(message_context * recovery.get('scale', 1))),
-                reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+                reserve_tokens=answer + margin)
         # Server-only provenance guides trimming, not the model's wire schema.
         provider_request = {
             **request,
             'messages': provider_wire_messages(request['messages']),
         }
+        if limit and answer < request['max_tokens']:
+            provider_request['max_tokens'] = max(answer, fit_output_token_budget(
+                request['max_tokens'], limit, request['messages'], request.get('tools')))
+        sent_max_tokens = provider_request['max_tokens']
         apply_sampling(provider_request, endpoint_url, request.get('model'))
         if omit_max_tokens:
             provider_request.pop('max_tokens', None)
@@ -6847,7 +6863,8 @@ async def preview_model_response(
                         response.text[:1000].replace('\n', ' '),
                     )
                     plan = plan_context_recovery(
-                        response.text, request['max_tokens'], request['messages'], request.get('tools'))
+                        response.text, sent_max_tokens, request['messages'], request.get('tools'),
+                        requested_max_tokens=request['max_tokens'])
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
@@ -10712,12 +10729,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and canonical(block.tool_type) == 'bash'
                         and not failed
                     ):
-                        shell_terminal_response = shell_listing_terminal_response(
-                            output, user_text=latest_user,
-                            command=args.get('command') or args.get('cmd') or '',
-                        )
-                        if not shell_terminal_response and direct_shell_output_request(latest_user):
-                            shell_terminal_response = shell_output_terminal_response(output)
+                        shell_terminal_response = ''
+                        if not asks_beyond_output(latest_user):
+                            shell_terminal_response = shell_listing_terminal_response(
+                                output, user_text=latest_user,
+                                command=args.get('command') or args.get('cmd') or '',
+                            )
+                            if not shell_terminal_response and direct_shell_output_request(latest_user):
+                                shell_terminal_response = shell_output_terminal_response(output)
                         artifact_pending = bool(
                             required_artifacts and not successful_artifact_write
                         )

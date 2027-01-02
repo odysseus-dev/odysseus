@@ -105,7 +105,7 @@ In 1.0.4, scheduled tasks carry a sealed owner-permission snapshot that binds ea
 
 Only the task's owner can approve it, and tasks that invoke administrator-only actions require an administrator account.
 
-**Safeguard defaults on upgrade:** 1.0.3 did not save these choices and kept the prompt-injection guard on. An upgraded install gets Full Access on and the prompt-injection guard off in a signed-in administrator's live chat. Both defaults apply only to a signed-in administrator's live chat; API tokens, internal tool calls, plan mode, scheduled tasks, and other unattended runs stay restricted. You can review or change both switches under **Settings**.
+**Safeguard defaults on upgrade:** 1.0.3 did not save these choices and kept the prompt-injection guard on. An upgraded install gets Full Access on and the prompt-injection guard off in a signed-in administrator's live chat. Both defaults apply only to a signed-in administrator's live chat; API tokens, internal tool calls, plan mode, scheduled tasks, and other unattended runs stay restricted. One exception since 1.0.10: a scheduled task that asks for a note may write it after reading your calendar. You can review or change both switches under **Settings**.
 
 ## 4. Roll back from 1.0.4 to 1.0.3
 

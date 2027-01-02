@@ -60,6 +60,17 @@ def _background_owner_filter(column):
     return or_(column.is_(None), ~column.like("sft\\_%", escape="\\"))
 
 
+_CHECKIN_DATA_TAG_RE = re.compile(r"<\s*(?P<slash>/\s*)?untrusted_checkin_data\b", re.IGNORECASE)
+
+
+def _escape_checkin_data_tags(text: str) -> str:
+    """Neutralize embedded <untrusted_checkin_data> tags so hostile sources cannot close the block early."""
+    return _CHECKIN_DATA_TAG_RE.sub(
+        lambda m: f"&lt;{'/' if m.group('slash') else ''}untrusted_checkin_data",
+        text,
+    )
+
+
 def _utcnow() -> datetime:
     """Return naive UTC for task DB fields without using deprecated APIs."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -70,6 +81,12 @@ def _repeats(task) -> bool:
             and getattr(task, "schedule", None) not in (None, "once"))
 
 
+# "Remind me every Monday to water the plants" is about watering the plants.
+_TYPED_REMINDER = re.compile(
+    r"(?:please )?(?:remind (?:me|us)|send (?:me|us) a reminder)\b[^.!?,;]{0,60}?\b(?:to|that) (?P<about>[^.!?;]+)[.!]?",
+    re.I)
+
+
 def _due_prompt(task) -> str:
     """The task's prompt, saying that its time has come.
 
@@ -78,6 +95,11 @@ def _due_prompt(task) -> str:
     """
     if not _repeats(task):
         return task.prompt
+    from src.agent_runtime.authority import _task_request
+    reminder = _TYPED_REMINDER.fullmatch(" ".join(_task_request(task.prompt or "").split()))
+    if reminder:
+        from src.reminder_text import reminder_task_prompt
+        return reminder_task_prompt(reminder["about"].strip())
     return f"{task.prompt}\n\n(This is already scheduled. Give me this time's message.)"
 
 
@@ -1913,23 +1935,20 @@ class TaskScheduler:
         # source snapshots; the synthesis turn runs data-only (no tool calls)
         # with untrusted provenance metadata so hostile RSS/calendar/MCP text
         # cannot invoke tools, broaden capabilities, or satisfy approvals.
+        from src.prompt_security import untrusted_context_message
+
         data_dump = f"Current time: {time_str}\n\n"
         for key, val in raw.items():
             data_dump += f"--- {key} ---\n{val}\n\n"
 
-        untrusted_data_message = {
-            "role": "user",
-            "content": (
+        untrusted_data_message = untrusted_context_message(
+            "scheduled_checkin_data",
+            (
                 "<untrusted_checkin_data>\n"
-                f"{data_dump.strip()}\n"
+                f"{_escape_checkin_data_tags(data_dump.strip())}\n"
                 "</untrusted_checkin_data>"
             ),
-            "metadata": {
-                "trusted": False,
-                "tool_gate_untrusted": True,
-                "source": "scheduled_checkin_data",
-            },
-        }
+        )
 
         trusted_instructions = (
             f"{task.prompt}\n\n"
