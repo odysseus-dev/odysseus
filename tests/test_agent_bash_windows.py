@@ -1,6 +1,8 @@
 """Windows execution contract for the agent Bash tool."""
 
 import asyncio
+import os
+import sys
 
 import pytest
 from types import SimpleNamespace
@@ -28,7 +30,8 @@ async def test_windows_bash_tool_passes_ctx_env_through_to_the_child(monkeypatch
     assert result["output"] == "ok"
     assert result["exit_code"] == 0
     assert "containment" in result
-    assert captured["kwargs"]["env"] == env
+    # Without a sandbox, the Python that runs Odysseus comes first.
+    assert captured["kwargs"]["env"] == {**env, "PATH": os.pathsep.join((os.path.dirname(sys.executable), env["PATH"]))}
     assert captured["kwargs"]["stdout"] == asyncio.subprocess.PIPE
     assert captured["kwargs"]["stderr"] == asyncio.subprocess.PIPE
 

@@ -6230,7 +6230,7 @@ def setup_chat_routes(
 
     @router.post("/api/chat/finish/{session_id}")
     async def chat_finish(request: Request, session_id: str) -> Dict[str, Any]:
-        """Finish an editor run without discarding completed tools or review cards."""
+        """Finish an editor run, or make the agent answer now, and keep the completed tools."""
         _verify_session_owner(request, session_id)
         _verify_run_owner(request, agent_runs.get_active_run(session_id))
         expected_run_id = request.headers.get("X-Odysseus-Run-Id")

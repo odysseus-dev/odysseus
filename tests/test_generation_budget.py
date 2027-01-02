@@ -551,3 +551,83 @@ def test_ajax_async_call_without_a_budget_gets_the_default(monkeypatch, ajax_ser
     asyncio.run(llm_core.llm_call_async(
         AJAX_URL, AJAX, [{"role": "user", "content": "work"}], max_tokens=0, stream=True))
     assert seen["max_tokens"] == 4096
+
+
+def test_ajax_direct_stream_fits_default_budget_to_nearly_full_prompt(monkeypatch, ajax_server):
+    ajax_server.window = 32768
+
+    async def inner(url, model, messages, **options):
+        ajax_server.payloads.append(llm_core._openai_stream_payload(
+            url, url, "openai", model, messages, 0.3, options["max_tokens"], None, None, False, None))
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(llm_core, "_stream_llm_inner", inner)
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm(
+            AJAX_URL, AJAX, [{"role": "user", "content": "word " * 20000}], max_tokens=0)]
+
+    asyncio.run(run())
+    assert 1 <= ajax_server.payloads[-1]["max_tokens"] < 4096
+    assert ajax_server.lookups == 1
+
+
+def test_ajax_sync_call_fits_default_budget_to_nearly_full_prompt(monkeypatch, ajax_server):
+    ajax_server.window = 32768
+    sent = []
+
+    class FakeResp:
+        status_code = 200
+        is_success = True
+        text = ""
+
+        def json(self):
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    def fake_post(url, headers, json=None, timeout=None):
+        sent.append(json["max_tokens"])
+        return FakeResp()
+
+    llm_core._response_cache.clear()
+    llm_core._response_model_cache.clear()
+    monkeypatch.setattr(llm_core, "httpx_post_kimi_aware", fake_post)
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda _url: False)
+    result = llm_core.llm_call(
+        AJAX_URL, AJAX, [{"role": "user", "content": "word " * 20000}], max_tokens=0)
+    assert result == "ok"
+    assert 1 <= sent[-1] < 4096
+    assert ajax_server.lookups == 1
+
+
+def test_ajax_default_budget_skips_network_lookup_for_dead_host(monkeypatch, ajax_server):
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda _url: True)
+    budget, window = llm_core._default_output_budget_with_window(AJAX_URL, AJAX, 0)
+    assert budget == 8192
+    assert window == 0
+    assert ajax_server.lookups == 0
+
+
+def test_ajax_fallback_reuses_window_without_second_lookup(monkeypatch, ajax_server):
+    ajax_server.window = 32768
+    sent = []
+
+    async def provider(url, model, messages, **options):
+        sent.append(options["max_tokens"])
+        yield "data: [DONE]\n\n"
+
+    _chat(provider, monkeypatch, content="word " * 20000)
+    assert 1 <= sent[0] < 4096
+    assert ajax_server.lookups == 1
+
+
+def test_ajax_fallback_unknown_window_skips_redundant_context_lookup(monkeypatch, ajax_server):
+    ajax_server.window, ajax_server.known = 128000, False
+    sent = []
+
+    async def provider(url, model, messages, **options):
+        sent.append(options["max_tokens"])
+        yield "data: [DONE]\n\n"
+
+    _chat(provider, monkeypatch, content="work")
+    assert sent == [8192]
+    assert ajax_server.lookups == 1
