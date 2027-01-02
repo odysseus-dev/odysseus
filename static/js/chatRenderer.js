@@ -4052,7 +4052,12 @@ export function addMessage(role, content, modelName, metadata) {
       );
       b.innerHTML = sourcesPrefix + thinkHtml + findingsSuffix;
 		    } else {
-		      b.innerHTML = sourcesPrefix + _renderAssistantBody(text, role === 'assistant' ? metadata : null) + findingsSuffix;
+		      // Reasoning detection is for model output. A user can start a message with
+		      // "I need" or "Let me check" and must still see it as written.
+		      const renderedBody = role === 'user'
+		        ? _linkifyEmailReferencesInHtml(markdownModule.mdToHtml(text))
+		        : _renderAssistantBody(text, role === 'assistant' ? metadata : null);
+		      b.innerHTML = sourcesPrefix + renderedBody + findingsSuffix;
 		    }
 	    b.dataset.raw = rawText;
 
@@ -4093,7 +4098,7 @@ export function addMessage(role, content, modelName, metadata) {
         tag.title = 'Select this text again';
         tag.textContent = `Doc edit: ${lineRef}`;
         const instruction = document.createElement('span');
-        markdownModule.replaceWithSanitizedHtml(instruction, markdownModule.processWithThinking(instrText));
+        markdownModule.replaceWithSanitizedHtml(instruction, markdownModule.mdToHtml(instrText));
         b.replaceChildren(tag, document.createTextNode(' '), instruction);
       }
 

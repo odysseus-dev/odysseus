@@ -2151,13 +2151,11 @@ class TaskScheduler:
         from src.agent_runtime.outcome import RunText
         outcome = result.outcome if isinstance(result, RunText) else None
 
-        # Strip the model's chain-of-thought before saving/delivering. Task
-        # output is LLM-only, so prose=True (which also removes untagged
-        # "The user wants me to…" reasoning) is safe here — without this the
-        # thinking leaked into the saved result.
+        # Only tagged reasoning is removed. Guessing it from the wording deleted
+        # the start of real results, such as "Based on the forecast, ...".
         try:
             from src.text_helpers import strip_think
-            result = strip_think(result or "", prose=True, prompt_echo=True).strip() or result
+            result = strip_think(result or "", prompt_echo=False).strip() or result
         except Exception:
             pass
 
