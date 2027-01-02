@@ -7222,7 +7222,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             history[-1]['content'] = clarify_arithmetic_signs(direct_user_text)
             recalled_value = recalled_fact_value(direct_user_text, getattr(history_session, 'history', []) or [])
     from src.turn_contract import corrected_browser_target
-    browser_correction = corrected_browser_target(direct_user_text, history)
+    browser_correction = None if warming_up.get() else corrected_browser_target(direct_user_text, history)
     if browser_correction:
         history[0]['content'] += (
             '\nThe latest URL corrects the target of the recent browsing task. '
@@ -7247,7 +7247,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         offered = without_email_write_schemas(offered)
         withheld_email_writers = [schema for schema in all_offered
                                   if canonical(schema['function']['name']) in _EMAIL_DRAFT_TOOL_NAMES]
-    if email_drafting and not native_workspace_enabled:
+    if email_drafting and not native_workspace_enabled and not warming_up.get():
         from src.email_task_intent import EMAIL_COMPOSITION_GUIDANCE, email_style_context, email_composition_schemas
         offered = email_composition_schemas(offered)
         history[0]['content'] += '\n' + EMAIL_COMPOSITION_GUIDANCE
@@ -7602,7 +7602,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 or getattr(turn_contract, 'capabilities', ())
                 or ()
             )
-            if (any(canonical(s['function']['name']) in {
+            if (not warming_up.get()
+                    and any(canonical(s['function']['name']) in {
                     'list_emails', 'search_emails', 'read_email', 'draft_email',
                     'draft_email_reply', 'send_email', 'reply_email', 'list_email_accounts',
                 } for s in offered)
@@ -7681,8 +7682,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 has_real_usage = intent_accounting.get('usage_source') == 'real'
             # Optional env-gated router decision (spec surface only). Computed
             # once per user turn; disabled/None leaves behaviour unchanged.
-            _spec_route_think = await spec_router_thinking_decision_async(
-                endpoint_url, model, owner, headers, direct_user_text)
+            _spec_route_think = (
+                None if warming_up.get() else await spec_router_thinking_decision_async(
+                    endpoint_url, model, owner, headers, direct_user_text)
+            )
             if _spec_route_think is not None:
                 logging.getLogger(__name__).info(
                     'spec think router: think=%s p_think=%s ms=%s',

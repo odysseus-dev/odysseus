@@ -1085,6 +1085,11 @@ async def stream_ajax_turn(
         yield 'data: [DONE]\n\n'
         return
 
+    from src.first_prompt_warm_up import warming_up
+    if warming_up.get() and not is_compact_preview_contract(turn_contract):
+        yield 'data: [DONE]\n\n'
+        return
+
     base_contract = turn_contract
     tools_off_note = ""
     turn_contract = await _spec_router_contract_async(
@@ -1115,7 +1120,9 @@ async def stream_ajax_turn(
             turn_contract, model, workspace, set(disabled_tools) | _caller_hard_denials, tool_policy, owner)
         from src.turn_contract import _ACTIVE_CONTRACT
         _ACTIVE_CONTRACT.set(turn_contract)
-        with staged_attachments(uploaded_files if is_ajax_model(model) else None, workspace) as turn_files:
+        with staged_attachments(
+            uploaded_files if (is_ajax_model(model) and not warming_up.get()) else None, workspace
+        ) as turn_files:
             async for chunk in _say_when_not_checked(stream_preview(
                 endpoint_url=endpoint_url, model=model, messages=messages, headers=headers,
                 turn_contract=turn_contract, session_id=session_id, owner=owner,
@@ -1144,5 +1151,8 @@ async def stream_ajax_turn(
                 files_attached=bool(uploaded_files),
             ), tools_off_note):
                 yield chunk
+        return
+    if warming_up.get():
+        yield 'data: [DONE]\n\n'
         return
     raise NotAnAjaxTurn

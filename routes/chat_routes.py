@@ -3107,7 +3107,6 @@ def setup_chat_routes(
         compare_mode = str(form_data.get("compare_mode", "")).lower() == "true"
         # Cookbook, after a launch: load what every chat starts with and answer nothing.
         warm_up = str(form_data.get("warm_up", "")).lower() == "true"
-        warming_up.set(warm_up)
         thinking_mode = str(form_data.get("thinking_mode") or "").strip().lower()
         thinking_mode = thinking_mode if thinking_mode in {"on", "off"} else None
         raw_effort = str(form_data.get("reasoning_effort") or (body or {}).get("reasoning_effort") or "").strip().lower()
@@ -3170,6 +3169,9 @@ def setup_chat_routes(
         inherited_sources = ()
         inherited_own_data_read = False
         tool_approval_continuation = False
+        if tool_approval_id:
+            # Never let a warm-up flag burn a one-use tool approval grant without executing it.
+            warm_up = False
         # Workspace: confine the agent's file/shell tools to this folder.
         workspace, workspace_rejected = _resolve_request_workspace(
             request, form_data.get("workspace") or form_data.get("cwd")
@@ -3355,7 +3357,7 @@ def setup_chat_routes(
         active_email_folder = form_data.get("active_email_folder", "INBOX").strip() or "INBOX"
         active_email_account = form_data.get("active_email_account", "").strip()
         active_email_ctx: Optional[Dict[str, str]] = None
-        if active_email_uid:
+        if active_email_uid and not warm_up:
             active_email_ctx = {
                 "uid": active_email_uid,
                 "folder": active_email_folder,
@@ -3920,10 +3922,10 @@ def setup_chat_routes(
         # name a document from any chat, and the engine refuses one that is not
         # attached to this session.
         active_doc = None
-        legacy_active_doc_fallback = not active_doc_state
+        legacy_active_doc_fallback = (not active_doc_state) and not warm_up
         _doc_db = SessionLocal()
         try:
-            if active_doc_id:
+            if active_doc_id and not warm_up:
                 logger.info(f"[doc-inject] active_doc_id from frontend: {active_doc_id}")
                 # Scope to the caller's documents. The session fallbacks
                 # below are already owner/session-bound; this
@@ -4250,7 +4252,17 @@ def setup_chat_routes(
         # persistent memory, past chats, or other identity-linked data.
         # Ajax's warm-up is hidden too, but it stops once the tools are read and
         # runs none of them: it has to read the list a normal chat is sent.
-        if incognito and not (warm_up and is_ajax_model(sess.model)):
+        # Restrict the exemption to the exact compact-preview Ajax turn that
+        # exits before tool execution (never full-schema, TUI, approval, or
+        # research turns).
+        _ajax_warmup_compact_preview = bool(
+            warm_up
+            and is_ajax_model(sess.model)
+            and _compact_preview_turn
+            and not tool_approval_continuation
+            and not do_research
+        )
+        if incognito and not _ajax_warmup_compact_preview:
             disabled_tools.update({
                 "manage_memory",      # persistent memory store
                 "search_chats",       # past chat history
@@ -6135,8 +6147,9 @@ def setup_chat_routes(
             """Wrapper that guarantees _active_streams cleanup even if stream_with_save
             raises before reaching a mode-specific finally block."""
             # Bound here, in the task that runs the agent loop, so every tool
-            # call of this turn sees the chat's note scope.
+            # call of this turn sees the chat's note scope and warm-up flag.
             scope_token = bind_note_edit_scope(note_edit_scope)
+            warm_up_token = warming_up.set(warm_up)
             try:
                 if _shutdown.is_shutting_down():
                     raise asyncio.CancelledError
@@ -6151,6 +6164,7 @@ def setup_chat_routes(
                         _require_stream_session()
                         yield chunk
             finally:
+                warming_up.reset(warm_up_token)
                 unbind_note_edit_scope(scope_token)
                 _clear_stream_record()
 

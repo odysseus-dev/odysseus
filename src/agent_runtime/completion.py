@@ -580,6 +580,11 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             if provider_error and not draft and not reasoning and not metrics_events:
                 yield provider_error
                 return
+            from src.first_prompt_warm_up import warming_up
+            if warming_up.get() and not provider_error and not draft and not answer and final_event is None:
+                if done and holder is None:
+                    yield 'data: [DONE]\n\n'
+                return
             presentation_replaced = False
             if not provider_error and final_event is None and requirements.required_artifacts:
                 terminal_texts = next((event.get('data', {}).get('round_texts')
