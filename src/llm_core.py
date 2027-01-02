@@ -1295,23 +1295,90 @@ def _is_known_ollama(url: str) -> Optional[bool]:
 
 # (host, port, model) -> (does Ollama list reasoning for it, expiry)
 _ollama_reasoning_models: Dict[Tuple[str, Optional[int], str], Tuple[bool, float]] = {}
+_ollama_reasoning_lock = threading.Lock()
+_OLLAMA_REASONING_CACHE_LIMIT = 128
+
+
+def _is_ollama_non_disableable_reasoning_model(model: str, data: Optional[Dict] = None) -> bool:
+    """Models like gpt-oss require reasoning and reject think=false / reasoning_effort='none'."""
+    if _is_harmony_model(model):
+        return True
+    if not isinstance(data, dict):
+        return False
+    details = data.get("details")
+    if not isinstance(details, dict):
+        return False
+    candidates = []
+    if isinstance(details.get("family"), str):
+        candidates.append(details["family"])
+    if isinstance(details.get("families"), list):
+        candidates.extend(f for f in details["families"] if isinstance(f, str))
+    for fam in candidates:
+        normalized = fam.strip().lower().replace("-", "").replace("_", "")
+        if "gptoss" in normalized:
+            return True
+    return False
+
+
+def _ollama_capabilities_list_reasoning(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    caps = data.get("capabilities")
+    if not isinstance(caps, list):
+        return False
+    return any(isinstance(c, str) and c.strip().lower() in ("thinking", "reasoning") for c in caps)
 
 
 def _ollama_lists_reasoning(url: str, model: str) -> Optional[bool]:
-    """Whether Ollama lists reasoning among a model's capabilities. None: not asked yet.
+    """Whether Ollama lists disableable reasoning among a model's capabilities. None: not asked yet.
 
     A local model can have any name, such as an alias of a reasoning model.
     """
-    parsed = urlparse(url)
-    listed, expiry = _ollama_reasoning_models.get(
-        (parsed.hostname or "", parsed.port, model or ""), (None, 0.0))
+    if _is_harmony_model(model):
+        return False
+    try:
+        parsed = urlparse(url)
+        key = (parsed.hostname or "", parsed.port, model or "")
+    except ValueError:
+        return None
+    with _ollama_reasoning_lock:
+        listed, expiry = _ollama_reasoning_models.get(key, (None, 0.0))
     return listed if expiry > time.monotonic() else None
 
 
+def _store_ollama_reasoning(key: Tuple[str, Optional[int], str], reasons: bool, kept_for: float) -> None:
+    now = time.monotonic()
+    with _ollama_reasoning_lock:
+        if key not in _ollama_reasoning_models and len(_ollama_reasoning_models) >= _OLLAMA_REASONING_CACHE_LIMIT:
+            expired = [k for k, (_, exp) in _ollama_reasoning_models.items() if exp <= now]
+            for k in expired:
+                _ollama_reasoning_models.pop(k, None)
+            while len(_ollama_reasoning_models) >= _OLLAMA_REASONING_CACHE_LIMIT:
+                oldest = next(iter(_ollama_reasoning_models))
+                _ollama_reasoning_models.pop(oldest, None)
+        _ollama_reasoning_models[key] = (reasons, now + kept_for)
+
+
+def _is_local_ollama_native_api_url(url: str) -> bool:
+    if not _is_ollama_native_url(url):
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").rstrip("/")
+    return parsed.scheme in ("http", "https") and host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") and (
+        path == "/api" or path.startswith("/api/")
+    )
+
+
 def _must_ask_ollama_about_reasoning(url: str, model: str, thinking_mode: Optional[str]) -> bool:
-    return bool(model and _normalize_thinking_mode(thinking_mode) != "on" and not _supports_thinking(model)
+    return bool(model and _normalize_thinking_mode(thinking_mode) != "on"
+                and not _supports_thinking(model) and not _is_harmony_model(model)
                 and (_is_ollama_openai_compat_url(url) or _is_ollama_native_url(url))
-                and _is_known_ollama(url) and _ollama_lists_reasoning(url, model) is None)
+                and (_is_known_ollama(url) or _is_local_ollama_native_api_url(url))
+                and _ollama_lists_reasoning(url, model) is None)
 
 
 def _must_identify_ollama(url: str, model: str, thinking_mode: Optional[str]) -> bool:
@@ -1334,13 +1401,24 @@ def _identify_ollama(url: str, model: str = "", thinking_mode: Optional[str] = N
         try:
             answer = post_to_model_server(
                 f"{root}/api/show", json={"model": model}, timeout=2.0, verify=llm_verify())
-            reasons = answer.status_code == 200 and "thinking" in (answer.json().get("capabilities") or ())
         except httpx.HTTPError:
             reasons, kept_for = False, 30.0
-        except (ValueError, AttributeError, TypeError):
-            reasons = False
-        _ollama_reasoning_models[parsed.hostname or "", parsed.port, model] = (
-            reasons, time.monotonic() + kept_for)
+        except ValueError:
+            # Invalid URL/scheme before any request was made; do not poison cache.
+            return
+        else:
+            if answer.status_code == 200:
+                try:
+                    payload = answer.json()
+                    reasons = (
+                        _ollama_capabilities_list_reasoning(payload)
+                        and not _is_ollama_non_disableable_reasoning_model(model, payload)
+                    )
+                except (ValueError, AttributeError, TypeError):
+                    reasons = False
+            else:
+                reasons, kept_for = False, 30.0
+        _store_ollama_reasoning((parsed.hostname or "", parsed.port, model), reasons, kept_for)
         return
     try:
         answer = get_from_model_server(f"{root}/api/version", timeout=2.0, verify=llm_verify())
@@ -1988,9 +2066,10 @@ def _apply_local_qwen_thinking_mode(
 
 def _ollama_thinking_is_off(url: str, model: str, thinking_mode: Optional[str]) -> bool:
     return (_normalize_thinking_mode(thinking_mode) != "on"
-            and (_supports_thinking(model) or bool(_ollama_lists_reasoning(url, model)))
+            and not _is_harmony_model(model)
             and not _is_odysseus_qwen_tool_router_model(model)
-            and (_is_ollama_openai_compat_url(url) or _is_ollama_native_url(url)))
+            and (_is_ollama_openai_compat_url(url) or _is_ollama_native_url(url))
+            and (_supports_thinking(model) or bool(_ollama_lists_reasoning(url, model))))
 
 
 def _apply_ollama_thinking_mode(payload: Dict, url: str, model: str, thinking_mode: Optional[str]) -> None:

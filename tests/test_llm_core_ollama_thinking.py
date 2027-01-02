@@ -281,13 +281,69 @@ class TestModelsWithAnyName:
         assert len(local_server["shown"]) == 1
 
     @pytest.mark.parametrize("url, model, options", [
-        (OLLAMA_V1, "qwen3:8b", {}), (OLLAMA_V1, "fast:latest", {"thinking_mode": "on"}),
+        (OLLAMA_V1, "qwen3:8b", {}), (OLLAMA_V1, "gpt-oss:20b", {}),
+        (OLLAMA_V1, "fast:latest", {"thinking_mode": "on"}),
         (OTHER_PORT, "fast:latest", {}), ("https://api.openai.com/v1/chat/completions", "fast:latest", {}),
     ])
     def test_nobody_is_asked_without_a_reason(self, monkeypatch, local_server, url, model, options):
         local_server["model"] = self.REASONS
-        _capture_payload(monkeypatch, url, model, **options)
+        payload = _capture_payload(monkeypatch, url, model, **options)
         assert local_server["shown"] == []
+        if model == "gpt-oss:20b":
+            assert "think" not in payload and "reasoning_effort" not in payload
+
+    def test_gpt_oss_alias_is_not_sent_think_false(self, monkeypatch, local_server):
+        local_server["model"] = httpx.Response(200, json={
+            "capabilities": ["completion", "tools", "thinking"],
+            "details": {"family": "gptoss", "families": ["gptoss"]},
+        })
+        payload = _capture_payload(monkeypatch, OLLAMA_V1, "my-alias:latest")
+        assert "think" not in payload and "reasoning_effort" not in payload
+
+    @pytest.mark.parametrize("capabilities", ["non-thinking", {"thinking": False}])
+    def test_non_list_capabilities_do_not_trigger_think_false(self, monkeypatch, local_server, capabilities):
+        local_server["model"] = httpx.Response(200, json={"capabilities": capabilities})
+        payload = _capture_payload(monkeypatch, OLLAMA_V1, "fast:latest")
+        assert "think" not in payload and "reasoning_effort" not in payload
+
+    def test_non_200_show_error_uses_short_backoff(self, monkeypatch, local_server):
+        now = [1000.0]
+        monkeypatch.setattr(llm_core.time, "monotonic", lambda: now[0])
+        local_server["model"] = httpx.Response(503)
+        payload = _capture_payload(monkeypatch, OLLAMA_V1, "fast:latest")
+        assert "think" not in payload
+        assert len(local_server["shown"]) == 1
+
+        # Within 30s backoff, do not re-probe.
+        now[0] += 10.0
+        _capture_payload(monkeypatch, OLLAMA_V1, "fast:latest")
+        assert len(local_server["shown"]) == 1
+
+        # After 30s (well before the 600s normal TTL), re-probe succeeds.
+        now[0] += 25.0
+        local_server["model"] = self.REASONS
+        payload = _capture_payload(monkeypatch, OLLAMA_V1, "fast:latest")
+        assert payload["think"] is False and payload.get("reasoning_effort") == "none"
+        assert len(local_server["shown"]) == 2
+
+    def test_malformed_url_does_not_crash_thinking_check(self):
+        assert llm_core._ollama_thinking_is_off("http://127.0.0.1:99999/v1/chat/completions", "fast:latest", None) is False
+
+    def test_reasoning_cache_is_bounded(self):
+        for i in range(llm_core._OLLAMA_REASONING_CACHE_LIMIT + 25):
+            llm_core._store_ollama_reasoning(("127.0.0.1", 11434, f"alias-{i}"), False, 600.0)
+        assert len(llm_core._ollama_reasoning_models) <= llm_core._OLLAMA_REASONING_CACHE_LIMIT
+
+    def test_invalid_scheme_value_error_does_not_poison_reasoning_cache(self, monkeypatch, local_server):
+        local_server["model"] = ValueError("unsupported scheme")
+        llm_core._identify_ollama("ftp://127.0.0.1:11434/v1/chat/completions", "fast:latest", None)
+        assert llm_core._ollama_lists_reasoning(OLLAMA_V1, "fast:latest") is None
+
+    def test_local_custom_port_native_api_probes_alias(self, monkeypatch, local_server):
+        local_server["model"] = self.REASONS
+        payload = _capture_payload(monkeypatch, "http://127.0.0.1:11435/api/chat", "fast:latest")
+        assert payload["think"] is False
+        assert local_server["shown"] == [("http://127.0.0.1:11435/api/show", {"model": "fast:latest"})]
 
 
 class TestTemplateSwitch:
