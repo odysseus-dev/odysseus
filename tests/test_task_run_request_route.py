@@ -1,4 +1,4 @@
-"""A model other than Ajax starts a scheduled task only when the user asked for it, through the real chat route.
+"""Any model starts a scheduled task only when the user asked for it, through the real chat route.
 
 This plays more chats in the app that test_ajax_approvals_route.py starts.
 """
@@ -163,6 +163,6 @@ def test_a_started_task_is_remembered_after_a_card_for_something_else(chats, lab
 
 
 @pytest.mark.parametrize("label", ["question", "question, access off", "question, account", "app_api question " + API_PATHS[0]])
-def test_ajax_does_not_use_this_check(chats, label):
+def test_ajax_follows_the_same_check(chats, label):
     [step] = chats[label]["Ajax"]["steps"]
-    assert step["own_engine"] and step["effects"]["started"] == 1 and step["cards"] == []
+    assert step["own_engine"] and step["effects"] == NOTHING and step["cards"] == []

@@ -77,6 +77,7 @@ from src.model_profiles import (
 )
 from src.containment import COMMANDS_OFF_HELP
 from src.delete_question import DELETE_ONLY_ASKED_ABOUT, delete_question_error
+from src.task_run_request import record_task_change, task_run_refusal, task_run_refusal_category
 from src.tool_security import TOOL_OFF_HELP, turned_off_tool_help
 
 ENDPOINT_ID = 'cleanv3'
@@ -5196,7 +5197,7 @@ def document_draft_allowed(security):
 
 
 def question_events(card, *, run_id, call=None, proposed=(), settled=(), content='', reasoning='',
-                    route=()):
+                    route=(), created_tasks=(), started_tasks=()):
     """End the turn on a question to the user, with the events and saved state of the main engine."""
     from src.agent_runtime.canonical_engine import _DEFERRED_NOTICE
     from src.agent_runtime.invocation import current_invocation
@@ -5217,6 +5218,7 @@ def question_events(card, *, run_id, call=None, proposed=(), settled=(), content
                 'evidence': invocation.journal.pause_evidence(), 'call_id': call['id'], 'native': True,
                 'calls': calls, 'settled': list(settled), 'deferred': deferred, 'route': tuple(route),
                 'text': content, 'reasoning': reasoning, 'recovered_failures': 0,
+                'created_tasks': frozenset(created_tasks), 'started_tasks': frozenset(started_tasks),
             })
     events = [event({'type': 'tool_output', 'tool': item['name'], 'output': _DEFERRED_NOTICE,
                      'execution_attempted': False, 'deferred': True, 'tool_call_id': item['id']})
@@ -7111,6 +7113,17 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         '',
     )
     direct_user_text = editor_request_instructions(direct_user_text)
+
+    def task_names():
+        from src.tools.system import scheduled_task_names
+        return scheduled_task_names(owner)
+
+    created_tasks, started_tasks = set(), set()
+
+    def refuse_task_run(name, args):
+        return task_run_refusal(name, args, user_text=direct_user_text, history=history, task_names=task_names,
+                                created=created_tasks, started=started_tasks)
+
     active_editor_target = targets_active_editor(active_document, direct_user_text)
     whole_draft_target = active_editor_whole_draft_request(active_document, direct_user_text)
     suggestion_target = active_editor_suggestion_request(active_document, direct_user_text)
@@ -9506,6 +9519,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
                         )
+                        semantic_error = semantic_error or (refuse_task_run(preflight_name, preflight_args) or ('',))[0]
                         if semantic_error:
                             raise ValueError(semantic_error)
                         preflight_schema = next(
@@ -9549,6 +9563,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     yield event({'type': 'final_response', 'content': refusal})
                     break
                 terminal_denial = False
+                task_run_question = ''
                 terminal_guard_block = False
                 terminal_suppression_violation = False
                 terminal_search_budget_violation = False
@@ -9582,6 +9597,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # is the only failure text returned verbatim; exception
                     # text goes through _public_preview_tool_error.
                     validator_error = ''
+                    task_run_error_category = ''
                     call_signature = None
                     semantic_scope = None
                     try:
@@ -9734,6 +9750,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         semantic_error = semantic_error or youtube_reference_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
+                        if not semantic_error and (refusal := refuse_task_run(name, args)):
+                            semantic_error, question = refusal
+                            task_run_error_category = task_run_refusal_category(semantic_error)
+                            task_run_question = task_run_question or question
                         semantic_error = semantic_error or note_referent_error(
                             name, args, user_text=direct_user_text, history=history,
                         )
@@ -10313,7 +10333,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             ),
                             'error_category': (
                                 'tool_execution_error' if execution_attempted
-                                else 'invalid_tool_arguments'),
+                                else task_run_error_category or 'invalid_tool_arguments'),
                             'exit_code': 1,
                         }
                     if isinstance(result.get('ask_user'), dict):
@@ -10334,7 +10354,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         chunks, trace = question_events(
                             result['ask_user'], run_id=security.run_id, call=call, proposed=proposed,
                             settled=settled_calls, content=content, reasoning=round_reasoning,
-                            route=(endpoint_url, model))
+                            route=(endpoint_url, model), created_tasks=created_tasks, started_tasks=started_tasks)
                         history.extend(trace)
                         for chunk in chunks:
                             yield chunk
@@ -10696,6 +10716,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 )
                         else:
                             failed_call_counts.pop(call_signature, None)
+                            record_task_change(
+                                name, args, result, task_names=task_names, created=created_tasks, started=started_tasks)
                             # A completed search with zero sources did not return
                             # reusable evidence. Let the model choose a retry;
                             # execution/round budgets still bound empty loops.
@@ -10740,7 +10762,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                   'execution_attempted': execution_attempted,
                                   'blocked': policy_denied or schema is None,
                                   'desc': desc, 'round': round_number}
-                    for error_category in ('tool_execution_error', 'invalid_tool_arguments'):
+                    for error_category in ('tool_execution_error', 'invalid_tool_arguments', 'not_requested_by_user', 'already_started'):
                         if result.get('error_category') == error_category:
                             tool_event['error_category'] = error_category
                     reader_event = email_reader_event(direct_user_text, actual_tool, args, result, failed=failed)
@@ -11201,6 +11223,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         ),
                         'round': round_number,
                     })
+                if task_run_question:
+                    # Ask here instead of leaving it to the model, so that a yes can be matched to this task.
+                    history.append({'role': 'assistant', 'content': task_run_question})
+                    yield event({'type': 'final_response', 'content': task_run_question})
+                    break
                 if terminal_denial:
                     streamed_answer = streamed_denial_answer(content, successful_write)
                     if streamed_answer:

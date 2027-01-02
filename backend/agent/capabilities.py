@@ -338,8 +338,11 @@ _LOOKUP_TARGET = re.compile(
     r"(?:" + _DETERMINER + r"\s+)*" + _DESCRIBED + r"(?:" + _NOUN + r"|inbox|mailbox)(?:\s+(?:from|by|about|regarding|in|of|for)\s+\S.*)?"
     + _SHORT_TAIL, re.I)
 _CHANGE = re.compile(r"(delete|remove|trash|discard|erase|archive|junk|unarchive)\s+(.+)", re.I)
-_MOVE = re.compile(r"(?:move|put|send)\s+(.+?)\s+(?:to|in|into)\s+(?:the\s+|my\s+)?(trash|bin|junk|spam|archive)(?:\s+folder)?"
+_MOVE = re.compile(r"(?:move|put|send|bring)\s+(.+?)\s+(?:to|in|into)\s+(?:the\s+|my\s+)?(trash|bin|junk|spam|archive)(?:\s+folder)?"
                    + _SHORT_TAIL, re.I)
+# Archived mail goes back to the inbox: "put it back".
+_PUT_BACK = re.compile(r"(?:(?:put|move|bring)\s+(.+?)\s+back(?:\s+(?:in|into|to)\s+(?:the\s+|my\s+)?inbox)?"
+                       r"|(?:put|move)\s+(.+?)\s+(?:in|into|to)\s+(?:the\s+|my\s+)?inbox)" + _SHORT_TAIL, re.I)
 _MARK = re.compile(r"(?:mark|report|flag)\s+(.+?)\s+as\s+(spam|junk|read|unread)" + _SHORT_TAIL, re.I)
 _CHANGE_ACTIONS = {'delete': 'delete', 'remove': 'delete', 'trash': 'delete', 'discard': 'delete', 'erase': 'delete',
                    'bin': 'delete', 'junk': 'junk', 'spam': 'junk', 'archive': 'archive', 'unarchive': 'unarchive',
@@ -427,10 +430,22 @@ def _change_order(clause, about_mail):
         if unsubscribe:
             return 'unsubscribe_email', None
         return ('block_sender', None) if block[1].casefold() == 'block' else ('manage_email_state', 'unblock_sender')
-    moved = _MOVE.fullmatch(clause) or _MARK.fullmatch(clause)
+    moved = _MOVE.fullmatch(clause)
+    marked = _MARK.fullmatch(clause)
     changed = _CHANGE.fullmatch(clause)
     if moved:
+        if re.search(
+            r"\bback(?:\s+(?:now|please|too|all|as\s+well|again|immediately|permanently|right\s+(?:now|away)|for\s+me))*\s*$",
+            moved[1], re.I,
+        ):
+            return None
         target, action = moved[1], _CHANGE_ACTIONS[moved[2].casefold()]
+    elif marked:
+        target, action = marked[1], _CHANGE_ACTIONS[marked[2].casefold()]
+    elif back := _PUT_BACK.fullmatch(clause):
+        if re.search(r"\b(?:from|in)\s+(?:(?:my|the)\s+)?(?:spam|junk|trash|bin)(?:\s+folder)?\b", clause, re.I):
+            return None
+        target, action = back[1] or back[2], 'unarchive'
     elif changed:
         target, action = changed[2], _CHANGE_ACTIONS[changed[1].casefold()]
     else:
@@ -488,6 +503,8 @@ def requested_email_changes(text, history=()):
         changes[tool] = None if action is None else changes.get(tool, frozenset()) | {action}
         if tool == 'bulk_email' and action in {'delete', 'archive'}:
             changes[action + '_email'] = None
+        elif action == 'unarchive':
+            changes['bulk_email'] = changes.get('bulk_email', frozenset()) | {action}
     return changes
 
 

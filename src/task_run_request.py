@@ -1,6 +1,6 @@
 """The one check that a scheduled task starts only when the user's own message asks for it.
 
-The main engine calls ``task_run_refusal`` before it runs a tool. Ajax does not use this check.
+The main engine and Ajax's own engine call ``task_run_refusal`` before they run a tool.
 """
 import re
 
@@ -30,7 +30,7 @@ _RUN_LATER = re.compile(
     r'\b(?:tomorrow|tonight|later|every|daily|weekly|monthly|hourly|at\s+\d|in\s+(?:an?|\d+)\s+\w+|next\s+\w+)\b', re.I)
 _RUN_FORBIDDEN = re.compile(
     r"\b(?:don['’]?t|do\s+not|never|without|not|avoid|stop)\b[^.;!?\n]{0,40}\b(?:re-?)?"
-    r'(?:run|start|trigger|execut|launch|kick|fir(?:e|ing)|begin)', re.I)
+    r'(?:run|start|trigger|execut|launch|kick|fir(?:e|ing)|begin|try|test)', re.I)
 # "My backup task didn't run last night, run it now": a report, not a refusal.
 _RUN_REPORT = re.compile(
     r"\b(?:did|has|have|was|is|does)(?:\s+not|n['’]?t)\s+(?:run|running|start|started|finish|work|working|finished)\b|"
@@ -72,7 +72,19 @@ TASK_RUN_UNKNOWN_TASK = (
     'The task was not started, because this ID or name does not match one of the user\'s tasks. If the user asked to start '
     'a task, find it with action=list and call run with the exact ID from the list.'
 )
+TASK_RUN_ALREADY_STARTED = 'This task was already started for this request, so it was not started again.'
 WHICH_TASK_TO_RUN = 'Which task should I run?'
+
+
+def task_run_refusal_category(reason):
+    """Canonical failure/error category for a task_run_refusal reason."""
+    if reason == TASK_RUN_ALREADY_STARTED:
+        return 'already_started'
+    if reason == TASK_RUN_UNKNOWN_TASK:
+        return 'invalid_tool_arguments'
+    return 'not_requested_by_user'
+
+
 # Requests and questions in other languages count only when every word is known. Any other word gets a question first.
 _RUN_OTHER_VERBS = frozenset(
     'lance lancer lancez exécute exécuter exécutez démarre démarrer démarrez déclenche déclencher '
@@ -244,19 +256,23 @@ def _tail_negates_or_defers(tail):
     return False
 
 
-def _asks_to_run_mode(text, names, others=(), *, task_context, listed=False):
-    """Return 'direct', 'new_task', or '' for whether *text* asks to start a task now."""
+def _asks_to_run(text, names, others=(), *, task_context, listed=False, created=False):
+    """True when *text* is an instruction to start a task now.
+
+    *created* means that this task was created for the same message.
+    """
     raw = str(text or '')
     if len(raw) > 2000:
-        return ''
+        return False
     text, tail = _split_user_lines(raw)
     if not text or _tail_negates_or_defers(tail):
-        return ''
+        return False
     text, reveal = _hide_quotes(text)
     cleaned_first = _RUN_REPORT.sub(' ', text)
     if _RUN_FORBIDDEN.search(cleaned_first) or _BARE_NEGATION.search(cleaned_first):
-        return ''
+        return False
     task_context = task_context or bool(re.search(r'\b(?:tasks?|jobs?|automations?)\b', text, re.I))
+    saw_new_task = False
     for sentence in re.findall(r'[^.;!?]+[.;!?]*', text):
         polite = re.match(r'\s*(?:(?:please|ok(?:ay)?|hey|hi|ajax)[\s,]+)*(?:can|could|would|will)\s+(?:you|u)\b', sentence, re.I)
         if '?' in sentence and not polite:
@@ -267,30 +283,34 @@ def _asks_to_run_mode(text, names, others=(), *, task_context, listed=False):
             clause = part.strip()
             clause = clause[_RUN_LEAD.match(clause).end():].strip()
             match = _RUN_OBJECT.fullmatch(clause)
-            if match and before and _RUN_NEW_TASK.fullmatch(before[0]) and _RUN_NOW.search(clause) and (
-                    _RUN_POINTER.fullmatch(match['object'])):
-                return 'new_task'
+            if match and _RUN_POINTER.fullmatch(match['object']) and (
+                    (not before and saw_new_task) or (before and _RUN_NEW_TASK.fullmatch(before[0]))):
+                if created and _RUN_NOW.search(clause) and not any(
+                        _RUN_HYPOTHETICAL.search(item)
+                        for item in before if not _RUN_NEW_TASK.fullmatch(item)):
+                    return True
+                before.append(clause)
+                continue
+            if _RUN_NEW_TASK.fullmatch(clause):
+                saw_new_task = True
             if match and all(_RUN_REPORT.search(item) or _RUN_FIRST_STEP.fullmatch(item)
                              and not _RUN_HYPOTHETICAL.search(item) for item in before):
                 target = reveal(match['object'])
                 # "Find the task named Clean up and run backup": the end can be part of the name.
                 in_name = any(re.search(r'\b(?:named|called)\b', item, re.I) for item in before)
-                if _RUN_POINTER.fullmatch(target) and _names_another_task(reveal(text), names, others):
-                    return ''
+                if _RUN_POINTER.fullmatch(target) and (_names_another_task(reveal(sentence), names, others) or _names_another_task(reveal(text), names, others)):
+                    return False
                 if (not in_name or _RUN_POINTER.fullmatch(target)) and _names_a_task(
                         target, names, others, task_context=task_context, listed=listed):
-                    return 'direct'
+                    return True
             before.append(clause)
-    spoken = reveal(text)
+    # Every word has to be known here, so the lines after the first count too.
+    spoken = raw.strip()
     extra = _RUN_OTHER_CAN_YOU if '?' not in spoken or _RUN_OTHER_CAN_YOU & set(_run_words(spoken, names)) else frozenset()
     if ('?' not in spoken or bool(extra)) and _asks_to_run_in_other_words(
             spoken, names, extra, task_context=task_context):
-        return 'direct'
-    return ''
-
-
-def _asks_to_run(text, names, others=(), *, task_context, listed=False):
-    return bool(_asks_to_run_mode(text, names, others, task_context=task_context, listed=listed))
+        return True
+    return False
 
 
 def _mentions(text, names):
@@ -447,14 +467,25 @@ def task_to_run(name, args, task_names):
     return found.pop() if len(found) == 1 else call[0] or call[1]
 
 
-def task_run_refusal(name, args, *, user_text='', history=(), task_names=None):
+def record_task_change(name, args, result, *, task_names, created, started):
+    """Remember which task a successful call created or started, for ``task_run_refusal``."""
+    task = task_to_run(name, args, task_names)
+    if task is not None:
+        started.add(task)
+    elif (canonical_tool(name) == 'manage_tasks' and str(args.get('action') or 'create').strip().casefold() == 'create'
+            and result.get('task_id')):
+        created.add(str(result['task_id']))
+
+
+def task_run_refusal(name, args, *, user_text='', history=(), task_names=None, created=(), started=()):
     """Refuse to start a scheduled task unless the user asked for it, whatever access they have.
 
     A task can send email or run commands. Return None when the call may go ahead, or what to tell
     the model and, when the user may have meant to start a task, the question that ends the turn.
 
     *task_names* returns the names by ID of the user's tasks. They decide which task an ID means,
-    never a name that the model sends with it.
+    never a name that the model sends with it. *created* and *started* are the IDs of the tasks
+    that were created and started for the same message.
     """
     from src.llm_core import _is_untrusted_context_content
     call = _task_in_call(name, args)
@@ -464,11 +495,13 @@ def task_run_refusal(name, args, *, user_text='', history=(), task_names=None):
     # Context the app adds, such as the clock, stands between the user's messages and is not one of them.
     history = [message for message in history or () if not (
         message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is False)]
-    listed = {**_listed_tasks(history), **(task_names() if task_names else {})}
+    listed = task_names() if task_names else _listed_tasks(history)
     own = _matching_tasks(task_id, given, listed)
     if (task_id or given) and not own or given and any(
             _without_task_word(listed[key]) != _without_task_word(given) for key in own):
         return TASK_RUN_UNKNOWN_TASK, ''
+    if len(own) == 1 and own <= set(started):
+        return TASK_RUN_ALREADY_STARTED, ''
     title = next((listed[key] for key in own), '')
     names = {_plain_name(value) for value in (task_id, *(listed[key] for key in own))} - {''}
     others = {_plain_name(value) for key, value in listed.items() if key not in own} - {''}
@@ -486,7 +519,7 @@ def task_run_refusal(name, args, *, user_text='', history=(), task_names=None):
         message for message in earlier[start:]
         if message.get('role') != 'user' or _is_direct_user(message)
     ]
-    created_in_turn = set(_created_tasks(history[current:], call_tools=_tool_call_names(history)))
+    created = set(created) | set(_created_tasks(history[current:], call_tools=_tool_call_names(history)))
     task_context = any(
         re.search(r'\btasks?\b|#task-', str(message.get('content') or ''), re.I)
         or any(canonical_tool((call.get('function') or {}).get('name') or '') == 'manage_tasks'
@@ -503,16 +536,13 @@ def task_run_refusal(name, args, *, user_text='', history=(), task_names=None):
     combined_own, _ = _matched_name_groups(shown + ' ' + raw_user, names, other_names)
     other_shown = shown_other and not combined_own
     user_own, user_other = _matched_name_groups(raw_user, names, other_names)
-    mode = _asks_to_run_mode(raw_user, names, others, task_context=task_context or user_own, listed=bool(own))
-    if mode:
+    if _asks_to_run(raw_user, names, others, task_context=task_context or user_own, listed=bool(own),
+                    created=bool(own) and own <= created):
         tail_own, tail_other = _matched_name_groups(tail_lines, names, other_names) if tail_lines else (False, False)
         # "Find my Backup task and run it" must not start another task.
         if (user_other and not user_own) or (tail_other and not tail_own) or (
                 other_shown and re.search(r'\b(?:it|this|that)\b', raw_user, re.I)):
             return TASK_RUN_OTHER_TASK, ''
-        if mode == 'new_task':
-            if not (own & created_in_turn):
-                return TASK_RUN_OTHER_TASK, ''
         return None
     reply = raw_user.strip()
     answer = next((str(message['content']) for message in reversed(exchange)
