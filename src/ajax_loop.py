@@ -990,10 +990,12 @@ def _short_menu_contract(turn_contract, messages, endpoint_url, model, owner, he
     from src.turn_contract import _ACTIVE_CONTRACT
     offered = set(turn_contract.offered)
     hinted = ToolIndex.hinted_tools(_extract_last_user_message(messages) or "")
-    wanted = _EVERYDAY_TOOLS | hinted | spec_router.prior_tool_names(messages)
+    prior = spec_router.prior_tool_names(messages)
+    wanted = _EVERYDAY_TOOLS | hinted | prior
     keep = {name for name in offered if name in wanted or canonical(name) in wanted} | set(turn_contract.required)
-    if hinted & {"read_email", "send_email"}:
-        keep |= whole_email_family({"read_email"}, offered)
+    trigger_names = {canonical(name) for name in (hinted | prior)}
+    email_triggers = {name for name in offered if canonical(name) in trigger_names}
+    keep |= whole_email_family(email_triggers, offered)
     read = turn_contract.required_read_operation
     if read is not None:
         keep.add(read.tool)
