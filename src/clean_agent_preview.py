@@ -31,6 +31,7 @@ from src.context_compactor import (
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
 from src.date_facts import date_facts
+from src.time_zone_facts import time_zone_facts
 from src.first_prompt_warm_up import SavedStart, wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.tls_overrides import llm_verify
@@ -1879,9 +1880,9 @@ def add_clock(history, note=''):
         message = history[index]
         if message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is not False:
             content = message.get('content')
-            dates = date_facts(content, now.date()) if isinstance(content, str) else ''
-            if dates:
-                clock['content'] += f'\n[Context: {dates}]'
+            if isinstance(content, str):
+                for fact in filter(None, (date_facts(content, now.date()), time_zone_facts(content, now))):
+                    clock['content'] += f'\n[Context: {fact}]'
             history.insert(index, clock)
             return
 
