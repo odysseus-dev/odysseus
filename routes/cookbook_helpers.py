@@ -162,7 +162,13 @@ def _validate_local_dir(v: str | None) -> str | None:
         return None
     if len(v) >= 2 and v[0] == v[-1] and v[0] in {"'", '"'}:
         v = v[1:-1]
-    v = v.rstrip("/") or "/"
+    if _WINDOWS_DRIVE_PATH_RE.match(v):
+        # A trailing backslash would escape the closing quote in the bash runner.
+        v = v.rstrip("\\/")
+        if len(v) == 2:
+            v += "/"
+    else:
+        v = v.rstrip("/") or "/"
     if not (_LOCAL_DIR_RE.match(v) or _WINDOWS_LOCAL_DIR_RE.match(v)):
         raise HTTPException(400, "Invalid local_dir — must be an absolute or ~ path with no shell metacharacters")
     # Reject path segments that start with '-' (option injection). '-' is in the
@@ -193,6 +199,11 @@ def _shell_path(p: str) -> str:
     if p.startswith("~/"):
         return '"$HOME/' + p[2:] + '"'
     return '"' + p + '"'
+
+
+def _hub_cache_dir(local_dir: str) -> str:
+    """The Hugging Face cache inside a validated download folder."""
+    return local_dir.rstrip("/") + "/hub"
 
 
 def _local_tooling_path_export(executable: str) -> str:
@@ -2134,6 +2145,7 @@ class ServeRequest(BaseModel):
     hf_token: str | None = None
     gpus: str | None = None
     platform: str | None = None    # "linux", "termux", or "windows"
+    local_dir: str | None = None   # the server's download folder; used when the model is in it
     # Optional explicit image runtime adapter. "auto" preserves compatibility
     # with older callers; catalog-backed launches can set this without relying
     # on model-name heuristics in the generated runner.

@@ -125,6 +125,39 @@ def named_day(text: str, today: date) -> date | None:
     return next((days[-1] for days in [*dates.values(), *weekdays.values()]), None)
 
 
+def named_days(text: str, today: date) -> set[date]:
+    """Every day ``text`` names."""
+    text = _clean(text)
+    days = {today + timedelta(days=2 if match[1] else 1)
+            for match in re.finditer(r"\b(day after )?tomorrow\b", text, re.I)}
+    dates, weekdays = _dates(text, today)
+    return days.union(*dates.values(), *weekdays.values())
+
+
+_DAY_PARTS = {"morning": 9, "afternoon": 15, "evening": 19, "night": 20}
+_CLOCK = r"(?:at|around) (?P<{0}h>[01]?\d|2[0-3])(?:[:.](?P<{0}m>[0-5]\d))? ?(?P<{0}half>[ap]\.?m\b)?"
+_DAY_BEFORE = re.compile(
+    rf"(?:{_CLOCK.format('a')} )?(?:(?:on )?(?:the |a |one )?)(?P<part>day|morning|afternoon|evening|night) "
+    rf"(?:before|earlier|prior)\b(?:,? {_CLOCK.format('b')})?", re.I)
+
+
+def day_before_clock(text: str) -> str | None:
+    """"19:00" for "the evening before", "18:00" for "the day before at 6pm", None without such a time."""
+    found = list(_DAY_BEFORE.finditer(" ".join(str(text or "").split())))
+    if len(found) != 1:
+        return None
+    match, part = found[0], found[0]["part"].lower()
+    side = "a" if match["ah"] else "b"
+    if not match[side + "h"]:
+        return f"{_DAY_PARTS[part]:02}:00" if part in _DAY_PARTS else None
+    hour, half = int(match[side + "h"]), (match[side + "half"] or "").lower()[:1]
+    if half and hour <= 12:
+        hour = hour % 12 + (12 if half == "p" else 0)
+    elif hour < 12 and part in ("afternoon", "evening", "night"):
+        hour += 12
+    return f"{hour:02}:{match[side + 'm'] or '00'}"
+
+
 def date_facts(text: str, today: date, limit: int = 4) -> str:
     """One line with the weekday and distance of each date in ``text``, or an empty string."""
     text = _clean(text)
@@ -133,6 +166,12 @@ def date_facts(text: str, today: date, limit: int = 4) -> str:
     if not weekdays and _PLANS.search(text):  # the weekdays may stand in a note, file or email it reads
         weekdays = _weekday_facts(" ".join(_WEEKDAYS) + (" next week" if re.search(r"\bnext week\b", text, re.I) else ""), today, [])
     facts += weekdays.items()
-    return "; ".join(
+    lines = [
         f"{name} = " + " or ".join(f"{day:%A} {day.isoformat()} ({_distance(today, day)})" for day in days)
-        for name, days in facts)
+        for name, days in facts]
+    clock = day_before_clock(text)
+    coming = [day for day in named_days(text, today) if day > today] if clock else []
+    if len(coming) == 1:
+        ring = coming[0] - timedelta(days=1)
+        lines.append(f"the time before {coming[0].isoformat()} that the user means = {ring:%A} {ring.isoformat()} {clock}, once")
+    return "; ".join(lines)

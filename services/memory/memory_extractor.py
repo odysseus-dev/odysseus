@@ -26,7 +26,7 @@ EXTRACT_SYSTEM_PROMPT = """\
 You keep the memory of a personal assistant up to date. Read the conversation and return the lasting facts that the user stated about themselves and that will help in later conversations.
 
 Remember: name, home, work, family and friends, health and diet, equipment, long-term projects and goals, languages and skills, strong preferences, and how they want the assistant to answer.
-Leave out: what they ask for today, passing states and problems, general knowledge, and anything that only the assistant or a tool said.
+Leave out: what they ask the assistant to do or set up, such as a reminder, task, event or note (the app keeps those itself), passing states and problems, general knowledge, and anything that only the assistant or a tool said.
 
 Rules:
 - At most 3 facts, the most useful first. Return [] if there are none.
