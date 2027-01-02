@@ -2301,7 +2301,11 @@ import { invalidateSettings } from './appConfig.js';
   /**
    * Handle chat form submission
    */
-  export function sendAgentPrompt(text) {
+  // Tools the running turn is limited to; an approval continues the same turn.
+  let _nextToolScope = '';
+  let _turnToolScope = '';
+
+  export function sendAgentPrompt(text, { toolScope = '' } = {}) {
     const value = String(text || '').trim();
     if (!value) return { ok: false, error: 'Enter a prompt first' };
     if (isStreaming) return { ok: false, error: 'Agent is busy' };
@@ -2316,12 +2320,15 @@ import { invalidateSettings } from './appConfig.js';
     input.value = value;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
+    _nextToolScope = toolScope;
     sendBtn.click();
+    _nextToolScope = '';
     return { ok: true };
   }
 
   export async function handleChatSubmit(e) {
     e.preventDefault();
+    const toolScopeForSend = _nextToolScope;
     // Cancel research clarification timeout if active
     if (window._researchTimeoutTimer) {
       clearTimeout(window._researchTimeoutTimer);
@@ -3109,6 +3116,8 @@ import { invalidateSettings } from './appConfig.js';
       if (_inject.suffix) _finalMsgWithInject = _finalMsgWithInject + ' ' + _inject.suffix;
 
       const fd = new FormData();
+      if (!approvalForSend) _turnToolScope = toolScopeForSend;
+      if (_turnToolScope) fd.append('tool_scope', _turnToolScope);
       fd.append('message', approvalForSend ? '' : _finalMsgWithInject);
       fd.append('session', streamSessionId);
 
@@ -8872,7 +8881,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20270102browserkb1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20270102browserchat1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8881,7 +8890,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20270102browserkb1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20270102browserchat1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;

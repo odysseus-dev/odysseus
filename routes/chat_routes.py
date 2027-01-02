@@ -3126,6 +3126,7 @@ def setup_chat_routes(
         requested_disabled_tools = _requested_disabled_tools(
             form_data.get("disabled_tools") or (body or {}).get("disabled_tools")
         )
+        browser_window = str(form_data.get("tool_scope") or "") == "browser"
         client_runtime_context = None
         raw_client_runtime_context = (
             form_data.get("client_runtime_context")
@@ -3742,7 +3743,7 @@ def setup_chat_routes(
                 isinstance(message, str)
                 and _is_contextual_browser_followup(message, history_session)
             )
-            if _contextual_browser_turn_followup:
+            if _contextual_browser_turn_followup or browser_window:
                 _explicit_browser_intent = True
                 if chat_mode == "chat":
                     chat_mode = "agent"
@@ -4353,11 +4354,19 @@ def setup_chat_routes(
         if plan_mode:
             from src.tool_security import plan_mode_disabled_tools
             disabled_tools.update(plan_mode_disabled_tools())
+        if browser_window:
+            from src.tool_security import browser_window_disabled_tools
+            disabled_tools.update(browser_window_disabled_tools())
 
         tool_policy = build_effective_tool_policy(
             disabled_tools=disabled_tools,
             last_user_message=message,
         )
+        if browser_window:
+            tool_policy = replace(tool_policy, disable_mcp=True)
+        if not warm_up and not tool_approval_continuation:
+            from src.live_browser import live_browser
+            live_browser.start_turn(session)
         skip_turn_tools = _explicitly_denies_tool_use(message)
         if (
             is_ajax_model(sess.model) and not warm_up and not tool_approval_continuation
