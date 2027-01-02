@@ -28,7 +28,7 @@ from src.context_compactor import (
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
-from src.first_prompt_warm_up import wait_for_warm_up, warm_up_request, warm_up_running, warming_up
+from src.first_prompt_warm_up import SavedStart, wait_for_warm_up, warm_up_request, warm_up_running, warming_up
 from src.model_customization import apply_sampling
 from src.tls_overrides import llm_verify
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
@@ -8275,10 +8275,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 round_last_delta = None
                 if warming_up.get():
                     async with warm_up_running(endpoint_url, model, request):
+                        warm_request, saved_start = warm_up_request(request), SavedStart(client, endpoint_url, headers)
+                        await saved_start.load(warm_request)
                         async with preview_model_response(
-                            client, endpoint_url, headers, warm_up_request(request), context_recovery,
+                            client, endpoint_url, headers, warm_request, context_recovery,
                         ) as response:
-                            await response.aread()
+                            reply = await response.aread()
+                        await saved_start.save(reply)
                     yield 'data: [DONE]\n\n'
                     return
                 await wait_for_warm_up(endpoint_url, model, request)
