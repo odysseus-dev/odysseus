@@ -1489,7 +1489,7 @@ def _build_ollama_payload(
     """
     payload: Dict = {
         "model": model,
-        "messages": _ollama_normalize_messages(messages),
+        "messages": _ollama_normalize_messages(_alias_harmony_history(messages, model)),
         "stream": stream,
     }
     options: Dict = {}
@@ -2214,17 +2214,37 @@ def _is_harmony_model(model: str) -> bool:
 
 
 def _alias_harmony_tools(tools: Optional[List[Dict]], model: str) -> Optional[List[Dict]]:
-    """Rename tools that collide with harmony built-ins. Returns a copy."""
+    """Rename colliding functions in tool schemas or assistant tool calls."""
     if not tools or not _is_harmony_model(model):
         return tools
     out = []
     for t in tools:
-        fn = t.get("function") or {}
-        alias = _HARMONY_TOOL_ALIASES.get(fn.get("name"))
+        fn = t.get("function") if isinstance(t, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        alias = _HARMONY_TOOL_ALIASES.get(name) if isinstance(name, str) else None
         if alias:
             t = copy.deepcopy(t)
             t["function"]["name"] = alias
         out.append(t)
+    return out
+
+
+def _alias_harmony_history(messages: List[Dict], model: str) -> List[Dict]:
+    """Use the schema names on replay, before Ollama pairs results by call ID."""
+    if not messages or not _is_harmony_model(model):
+        return messages
+    out = []
+    for message in messages:
+        role = message.get("role") if isinstance(message, dict) else None
+        if role == "assistant" and isinstance(message.get("tool_calls"), list):
+            calls = _alias_harmony_tools(message["tool_calls"], model)
+            message = {**message, "tool_calls": calls}
+        elif role == "tool":
+            for key in ("name", "tool_name"):
+                name = message.get(key)
+                if isinstance(name, str) and name in _HARMONY_TOOL_ALIASES:
+                    message = {**message, key: _HARMONY_TOOL_ALIASES[name]}
+        out.append(message)
     return out
 
 
@@ -3234,7 +3254,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
             apply_request_headers(h, messages_copy)
         payload = {
             "model": model,
-            "messages": messages_copy,
+            "messages": _alias_harmony_history(messages_copy, model),
             "temperature": temperature,
         }
         if _omit_temperature(provider, model):
@@ -3668,7 +3688,7 @@ async def llm_call_async(
             apply_request_headers(h, messages_copy)
         payload = {
             "model": model,
-            "messages": messages_copy,
+            "messages": _alias_harmony_history(messages_copy, model),
             "temperature": temperature,
         }
         if _omit_temperature(provider, model):
@@ -4547,7 +4567,7 @@ def _openai_stream_payload(url, target_url, provider, model, messages, temperatu
                            tools, session_id, tool_choice_none, thinking_mode):
     payload = {
         "model": model,
-        "messages": messages,
+        "messages": _alias_harmony_history(messages, model),
         "temperature": temperature,
         "stream": True,
     }
