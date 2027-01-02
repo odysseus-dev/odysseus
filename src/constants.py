@@ -229,6 +229,18 @@ NOTE_VERSION_SUMMARY_ITEM_CHARS = 48
 DEFAULT_TEMPERATURE = 1.0
 DEFAULT_MAX_TOKENS = 32768
 
+# Internal HuggingFace checkpoints auto-downloaded by Gallery's Smart Select
+# (SAM) and text-prompt object masking (OWL-ViT). Cookbook's HF cache scanner
+# skips these component-only checkpoints so they are not offered as servable
+# models in the Launch tab (#6365).
+COOKBOOK_HIDDEN_UTILITY_MODELS = frozenset({
+    "facebook/sam-vit-base",
+    "facebook/sam-vit-large",
+    "facebook/sam-vit-huge",
+    "google/owlvit-base-patch32",
+    "google/owlvit-large-patch14",
+})
+
 
 def internal_api_base() -> str:
     """Base URL for in-process loopback calls to Odysseus's own API.

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from routes._validators import validate_remote_host, validate_ssh_port
 from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
 from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
+from src.constants import COOKBOOK_HIDDEN_UTILITY_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -431,11 +432,32 @@ def _user_shell_path_bootstrap() -> list[str]:
     ]
 
 
+def _hidden_utility_hf_repos() -> tuple[str, ...]:
+    """Return lowercase HuggingFace repo IDs hidden from Cookbook's Launch scan.
+
+    Gallery auto-downloads SAM and OWL-ViT checkpoints into the shared
+    HuggingFace cache. These are internal segmentation/detection components,
+    not servable models, so scan_hf() skips them while leaving the cached
+    files intact on disk for Gallery (#6365).
+    """
+    hidden = {
+        repo.strip().lower()
+        for repo in COOKBOOK_HIDDEN_UTILITY_MODELS
+        if isinstance(repo, str) and repo.strip()
+    }
+    for env_name in ("ODYSSEUS_SAM_MODEL", "ODYSSEUS_GROUNDING_MODEL"):
+        raw = (os.getenv(env_name) or "").strip()
+        if raw and _REPO_ID_RE.match(raw):
+            hidden.add(raw.lower())
+    return tuple(sorted(hidden))
+
+
 def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache: str | None = None) -> str:
     """Build the standalone Python scanner used by /api/model/cached.
     Allows for an additional HuggingFace cache path to be scanned (i.e. Windows HF cache for local WSL envs.)
     """
     kv_cache_source = (Path(__file__).resolve().parents[1] / "services/hwfit/kv_cache.py").read_text(encoding="utf-8")
+    hidden_hf_repos = _hidden_utility_hf_repos()
     lines = [
         "import json, os, re, shutil, subprocess, urllib.request",
         "kv_cache = {}",
@@ -446,6 +468,11 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         *HF_PARTIAL_BLOB_HELPER.splitlines(),
         "models = []",
         "seen = set()",
+        f"HIDDEN_HF_REPOS = set({list(hidden_hf_repos)!r})",
+        "_HIDDEN_REPO_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$')",
+        "for _uenv in ('ODYSSEUS_SAM_MODEL', 'ODYSSEUS_GROUNDING_MODEL'):",
+        "    _uval = (os.environ.get(_uenv) or '').strip()",
+        "    if _HIDDEN_REPO_RE.match(_uval): HIDDEN_HF_REPOS.add(_uval.lower())",
         "BLOCKED_ROOTS = ('/sys', '/proc', '/dev', '/run', '/var/run')",
         "def safe_path(p):",
         "    try:",
@@ -517,6 +544,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "    for d in sorted(os.listdir(cache)):",
         "        if not d.startswith('models--'): continue",
         "        rid = d.replace('models--','').replace('--','/')",
+        "        if rid.lower() in HIDDEN_HF_REPOS: continue",
         "        if rid in seen:",
         "            # An empty leftover in one cache must not hide the real download in another.",
         "            empty = [m for m in models if m['repo_id'] == rid and m['size_bytes'] < 2 ** 20 and not m['has_incomplete']]",
