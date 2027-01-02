@@ -122,9 +122,22 @@ hostname that Let's Encrypt resolves; this requires cert-manager >= v1.21 (the
 bundled dependency is v1.22.0), and
 `--set letsencrypt.waitInsteadOfSelfCheck=` restores the self-check. Helm does
 not upgrade or delete `crds/` resources on later `helm upgrade`/`helm
-uninstall`, and hook-created `Certificate`/`ClusterIssuer` resources are not
-removed by `helm uninstall`; apply updated CRD manifests manually if the
-chart's cert-manager version changes. Set `cert-manager.enabled=false` if the
+uninstall`. The chart's post-delete cleanup hook removes hook-created
+`Certificate`/`ClusterIssuer` resources, cert-manager's `startupapicheck` hook
+resources, and generated ACME/webhook Secrets on `helm uninstall`, along with
+the chart's normal Deployments, Pods, Jobs, PVCs, and StorageClass. The TLS
+Secret is retained so reinstalls reuse the existing certificate instead of
+requesting a new one from Let's Encrypt. The
+chart also creates a StorageClass with `reclaimPolicy: Retain` for its PVCs by
+default, so the retained PVs and their data remain on disk after uninstall;
+delete those PVs manually when the data is no longer needed. For storage that
+survives uninstall/reinstall, enable the static NFS PV option
+(`nfs.enabled=true`, `nfs.server`, `nfs.path`); each component PVC binds to its
+own NFS PV and the data stays on the NFS export. See
+[`charts/odysseus/README.md#storageclass-and-reclaim-policy`](../charts/odysseus/README.md#storageclass-and-reclaim-policy).
+Apply updated CRD
+manifests manually if the chart's cert-manager version changes. Set
+`cert-manager.enabled=false` if the
 cluster already has cert-manager, and set `certificate.issuerRef.name` to use an
 existing issuer instead of letting the chart create a `ClusterIssuer`. `.env`
 variables map to chart values — non-secret ones under `odysseus.config`,

@@ -115,9 +115,19 @@ cluster: Helm installs the cert-manager CRDs first, and cert-manager's
 `waitInsteadOfSelfCheck: 30s` by default so issuance also works behind NAT
 loopback or split-horizon DNS (requires cert-manager >= v1.21; set
 `letsencrypt.waitInsteadOfSelfCheck=""` to restore the self-check). Helm does
-not upgrade or delete `crds/` resources, and hook-created
-`Certificate`/`ClusterIssuer` resources are not removed by `helm uninstall`; see
-the [chart README](charts/odysseus/README.md#cert-manager-crds) for details.
+not upgrade or delete `crds/` resources. The chart's post-delete cleanup hook
+removes hook-created `Certificate`/`ClusterIssuer` resources, cert-manager's
+`startupapicheck` hook resources, and generated ACME/webhook Secrets on
+`helm uninstall`, so the chart's Deployments, Pods, Jobs, PVCs, and
+StorageClass are deleted too. The TLS Secret is retained so reinstalls reuse
+the existing certificate instead of requesting a new one from Let's Encrypt. The chart also creates its own StorageClass with
+`reclaimPolicy: Retain` and uses it for its PVCs, so the retained PVs and
+their data remain on disk after uninstall; remove those PVs manually when the
+data is no longer needed. For storage that survives uninstall/reinstall, enable
+the static NFS PV option (`nfs.enabled=true`, `nfs.server`, `nfs.path`); each
+component PVC binds to its own NFS PV and the data stays on the NFS export. See
+the [chart README](charts/odysseus/README.md#storageclass-and-reclaim-policy)
+for StorageClass, NFS, and retention details.
 
 Set `cert-manager.enabled=false` when the cluster already has cert-manager, or
 point `certificate.issuerRef.name` at an existing issuer. GPU passthrough is

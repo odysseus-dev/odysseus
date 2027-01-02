@@ -1,0 +1,25 @@
+{{- if .Values.nfs.enabled -}}
+{{- $nfs := .Values.nfs -}}
+{{- if not (has $nfs.reclaimPolicy (list "Delete" "Retain")) -}}
+{{- fail "nfs.reclaimPolicy must be Delete or Retain" -}}
+{{- end -}}
+{{- if not $nfs.accessModes -}}
+{{- fail "nfs.accessModes must not be empty when nfs.enabled is true" -}}
+{{- end -}}
+{{- $root := . -}}
+{{- range $kind := list "data" "logs" -}}
+{{- $pvc := index $root.Values.odysseus.persistence $kind -}}
+{{- if and $pvc.enabled (not $pvc.existingClaim) }}
+{{ include "odysseus.nfsPV" (dict "root" $root "component" $kind "labelComponent" "odysseus" "accessMode" $pvc.accessMode "size" $pvc.size) }}
+{{- end -}}
+{{- end -}}
+{{- if and $root.Values.chromadb.enabled $root.Values.chromadb.persistence.enabled (not $root.Values.chromadb.persistence.existingClaim) }}
+{{ include "odysseus.nfsPV" (dict "root" $root "component" "chromadb" "accessMode" $root.Values.chromadb.persistence.accessMode "size" $root.Values.chromadb.persistence.size) }}
+{{- end -}}
+{{- if and $root.Values.searxng.enabled $root.Values.searxng.persistence.enabled (not $root.Values.searxng.persistence.existingClaim) }}
+{{ include "odysseus.nfsPV" (dict "root" $root "component" "searxng" "accessMode" $root.Values.searxng.persistence.accessMode "size" $root.Values.searxng.persistence.size) }}
+{{- end -}}
+{{- if and $root.Values.ntfy.enabled $root.Values.ntfy.persistence.enabled (not $root.Values.ntfy.persistence.existingClaim) }}
+{{ include "odysseus.nfsPV" (dict "root" $root "component" "ntfy" "accessMode" $root.Values.ntfy.persistence.accessMode "size" $root.Values.ntfy.persistence.size) }}
+{{- end -}}
+{{- end -}}

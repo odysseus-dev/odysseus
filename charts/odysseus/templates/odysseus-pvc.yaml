@@ -1,11 +1,13 @@
 {{- range $kind := list "data" "logs" }}
 {{- $pvc := index $.Values.odysseus.persistence $kind }}
 {{- if and $pvc.enabled (not $pvc.existingClaim) }}
+{{- $claimName := printf "%s-%s" (include "odysseus.app.fullname" $) $kind }}
+{{- $storageClass := $pvc.storageClass | default (include "odysseus.storageClassName" $) }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "odysseus.app.fullname" $ }}-{{ $kind }}
+  name: {{ $claimName }}
   labels:
     {{- include "odysseus.labels" $ | nindent 4 }}
     app.kubernetes.io/component: odysseus
@@ -15,8 +17,13 @@ spec:
   resources:
     requests:
       storage: {{ $pvc.size }}
-  {{- with $pvc.storageClass }}
+  {{- if $.Values.nfs.enabled }}
+  storageClassName: ""
+  volumeName: {{ include "odysseus.nfsPVName" (dict "root" $ "component" $kind) | quote }}
+  {{- else }}
+  {{- with $storageClass }}
   storageClassName: {{ . }}
+  {{- end }}
   {{- end }}
 {{- end }}
 {{- end }}

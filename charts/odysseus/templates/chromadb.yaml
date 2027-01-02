@@ -2,6 +2,7 @@
 {{- $name := include "odysseus.chromadb.fullname" . -}}
 {{- $chroma := .Values.chromadb -}}
 {{- if and $chroma.persistence.enabled (not $chroma.persistence.existingClaim) }}
+{{- $storageClass := $chroma.persistence.storageClass | default (include "odysseus.storageClassName" .) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -15,8 +16,13 @@ spec:
   resources:
     requests:
       storage: {{ $chroma.persistence.size }}
-  {{- with $chroma.persistence.storageClass }}
+  {{- if .Values.nfs.enabled }}
+  storageClassName: ""
+  volumeName: {{ include "odysseus.nfsPVName" (dict "root" . "component" "chromadb") | quote }}
+  {{- else }}
+  {{- with $storageClass }}
   storageClassName: {{ . }}
+  {{- end }}
   {{- end }}
 ---
 {{- end }}

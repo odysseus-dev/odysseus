@@ -2,6 +2,7 @@
 {{- $name := include "odysseus.ntfy.fullname" . -}}
 {{- $ntfy := .Values.ntfy -}}
 {{- if and $ntfy.persistence.enabled (not $ntfy.persistence.existingClaim) }}
+{{- $storageClass := $ntfy.persistence.storageClass | default (include "odysseus.storageClassName" .) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -15,8 +16,13 @@ spec:
   resources:
     requests:
       storage: {{ $ntfy.persistence.size }}
-  {{- with $ntfy.persistence.storageClass }}
+  {{- if .Values.nfs.enabled }}
+  storageClassName: ""
+  volumeName: {{ include "odysseus.nfsPVName" (dict "root" . "component" "ntfy") | quote }}
+  {{- else }}
+  {{- with $storageClass }}
   storageClassName: {{ . }}
+  {{- end }}
   {{- end }}
 ---
 {{- end }}

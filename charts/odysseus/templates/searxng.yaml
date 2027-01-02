@@ -52,6 +52,7 @@ stringData:
 ---
 {{- end }}
 {{- if and $searxng.persistence.enabled (not $searxng.persistence.existingClaim) }}
+{{- $storageClass := $searxng.persistence.storageClass | default (include "odysseus.storageClassName" .) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -65,8 +66,13 @@ spec:
   resources:
     requests:
       storage: {{ $searxng.persistence.size }}
-  {{- with $searxng.persistence.storageClass }}
+  {{- if .Values.nfs.enabled }}
+  storageClassName: ""
+  volumeName: {{ include "odysseus.nfsPVName" (dict "root" . "component" "searxng") | quote }}
+  {{- else }}
+  {{- with $storageClass }}
   storageClassName: {{ . }}
+  {{- end }}
   {{- end }}
 ---
 {{- end }}

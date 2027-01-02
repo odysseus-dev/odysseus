@@ -1,0 +1,26 @@
+{{- if and .Values.storageClass.create (not .Values.nfs.enabled) -}}
+{{- $sc := .Values.storageClass -}}
+{{- if not (has $sc.reclaimPolicy (list "Delete" "Retain")) -}}
+{{- fail "storageClass.reclaimPolicy must be Delete or Retain" -}}
+{{- end -}}
+{{- if not (has $sc.volumeBindingMode (list "Immediate" "WaitForFirstConsumer")) -}}
+{{- fail "storageClass.volumeBindingMode must be Immediate or WaitForFirstConsumer" -}}
+{{- end -}}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ include "odysseus.storageClassName" . | quote }}
+  labels:
+    {{- include "odysseus.labels" . | nindent 4 }}
+provisioner: {{ required "storageClass.provisioner is required when storageClass.create is true" $sc.provisioner | quote }}
+reclaimPolicy: {{ $sc.reclaimPolicy }}
+volumeBindingMode: {{ $sc.volumeBindingMode }}
+{{- with $sc.parameters }}
+parameters:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $sc.mountOptions }}
+mountOptions:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}

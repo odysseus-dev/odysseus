@@ -25,10 +25,30 @@ cert-manager:
   enabled: true
   startupapicheck:
     # Waits for the cert-manager webhook to be serving. The chart's
-    # Certificate and ClusterIssuer are post-install hooks with a higher
-    # weight so they are applied after this check when cert-manager is
+    # Certificate and ClusterIssuer are post-install,post-upgrade hooks with a
+    # higher weight so they are applied after this check when cert-manager is
     # installed by this chart. Do not disable it in that case.
     enabled: true
+    # Upstream defaults the startupapicheck Job, ServiceAccount, Role, and
+    # RoleBinding to post-install only. Include post-upgrade on all of them so
+    # the Job has its ServiceAccount/RBAC on upgrade and the
+    # ClusterIssuer/Certificate hooks do not run before cainjector has
+    # injected the webhook CA bundle (for example after a reinstall while the
+    # cainjector leader lease is still expiring).
+    jobAnnotations:
+      helm.sh/hook: post-install,post-upgrade
+      helm.sh/hook-weight: "1"
+      helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    serviceAccount:
+      annotations:
+        helm.sh/hook: post-install,post-upgrade
+        helm.sh/hook-weight: "-5"
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    rbac:
+      annotations:
+        helm.sh/hook: post-install,post-upgrade
+        helm.sh/hook-weight: "-5"
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
   crds:
     # The cert-manager v1.22.0 CRDs are bundled in charts/odysseus/crds/ so
     # Helm installs them before rendering this release's Certificate and
@@ -36,6 +56,74 @@ cert-manager:
     # avoid a duplicate install (and because templated CRDs cannot be applied
     # in time for custom resources in the same release).
     enabled: false
+
+# ---------------------------------------------------------------------------
+# Post-delete cleanup hook
+# ---------------------------------------------------------------------------
+# Helm does not delete hook resources on `helm uninstall`. This post-delete
+# hook runs after the release's normal resources (including cert-manager) are
+# gone, then deletes the chart's hook-created resources (cert-manager
+# startupapicheck Job/Pod/ServiceAccount/RBAC, Certificate, ClusterIssuer) and
+# generated TLS/ACME/webhook secrets so only Retain-policy PVs remain.
+hooks:
+  cleanup:
+    enabled: true
+    image:
+      repository: registry.k8s.io/kubectl
+      tag: v1.30.0
+      pullPolicy: IfNotPresent
+    resources: {}
+
+# ---------------------------------------------------------------------------
+# StorageClass for persistent volumes
+# ---------------------------------------------------------------------------
+storageClass:
+  # Create a dedicated StorageClass for the chart's PVCs. Its default Retain
+  # reclaim policy preserves dynamically provisioned PVs (and their data) when
+  # a PVC is deleted, including on helm uninstall. Set create=false to use the
+  # cluster default StorageClass or the per-component persistence.storageClass.
+  create: true
+  # Defaults to "<fullname>-local-path".
+  name: ""
+  # Defaults to the k3s/RKE local-path provisioner. Set a different provisioner
+  # or disable creation and choose a StorageClass per component.
+  provisioner: rancher.io/local-path
+  reclaimPolicy: Retain
+  volumeBindingMode: WaitForFirstConsumer
+  # Optional StorageClass parameters and mount options.
+  parameters: {}
+  mountOptions: []
+
+# ---------------------------------------------------------------------------
+# Static NFS PersistentVolumes (optional)
+# ---------------------------------------------------------------------------
+# When enabled, the chart creates one static NFS PV per component PVC instead
+# of using the StorageClass/dynamic provisioning, and binds each PVC directly
+# to its PV by volumeName. Data lives on the NFS export, so it survives helm
+# uninstall/reinstall; the chart-managed StorageClass is skipped.
+nfs:
+  # NFS mode is only used when enabled is explicitly true.
+  enabled: false
+  # hostname or IP of the NFS server.
+  server: ""
+  # Base export path. By default each component gets its own path:
+  #   <path>/<namespace>/<fullname>/<component>
+  # Override individual components under paths if the directories already
+  # exist on the NFS server.
+  path: ""
+  # Optional per-component absolute paths (data, logs, chromadb, searxng,
+  # ntfy). Example:
+  #   paths:
+  #     data: /exports/odysseus/data
+  paths: {}
+  reclaimPolicy: Retain
+  # Must include each component's persistence.<component>.accessMode (default
+  # ReadWriteOnce). ReadWriteMany allows shared access when a component is
+  # configured for it.
+  accessModes:
+    - ReadWriteMany
+    - ReadWriteOnce
+  mountOptions: []
 
 # ---------------------------------------------------------------------------
 # odysseus — the main application (app.py / uvicorn on :7000)
@@ -119,6 +207,8 @@ odysseus:
     #   /app/.ssh                 (subPath ssh, Cookbook SSH keys)
     #   /app/.cache/huggingface   (subPath huggingface, model cache)
     #   /app/.local               (subPath local, pip --user installs/tools)
+    # The init-data initContainer creates these subdirectories and sets their
+    # ownership to puid/pgid (needed for NFS, where kubelet creates them root-owned).
     data:
       enabled: true
       size: 10Gi

@@ -44,6 +44,31 @@ spec:
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # The data PVC is mounted at several subPaths (/app/.ssh,
+      # /app/.cache/huggingface, /app/.local). Kubernetes creates those
+      # subdirectories root-owned on first use; on NFS the in-image ownership
+      # helper refuses to chown a mount rooted at "/". Prepare the directory
+      # roots here so the main container sees the configured PUID/PGID.
+      initContainers:
+        - name: init-data
+          image: {{ include "odysseus.image" .Values.odysseus.image | quote }}
+          imagePullPolicy: {{ .Values.odysseus.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              uid="{{ int .Values.odysseus.puid }}"
+              gid="{{ int .Values.odysseus.pgid }}"
+              for dir in /mnt/data /mnt/data/ssh /mnt/data/huggingface /mnt/data/local; do
+                mkdir -p "$dir"
+                owner="$(stat -c '%u:%g' "$dir")"
+                if [ "$owner" != "$uid:$gid" ]; then
+                  chown "$uid:$gid" "$dir"
+                fi
+              done
+          volumeMounts:
+            - name: data
+              mountPath: /mnt/data
       containers:
         - name: odysseus
           image: {{ include "odysseus.image" .Values.odysseus.image | quote }}

@@ -72,6 +72,105 @@ kubectl -n odysseus exec deploy/ody-odysseus -- \
   cat /app/data/.initial_admin_password
 ```
 
+## StorageClass and reclaim policy
+
+By default the chart creates its own cluster-scoped StorageClass and uses it for
+all chart-created PVCs:
+
+```yaml
+storageClass:
+  create: true
+  name: ""                              # defaults to "<fullname>-local-path"
+  provisioner: rancher.io/local-path
+  reclaimPolicy: Retain
+  volumeBindingMode: WaitForFirstConsumer
+  parameters: {}
+  mountOptions: []
+```
+
+The default `reclaimPolicy: Retain` protects data: when a PVC is deleted
+(including during `helm uninstall`), the dynamically provisioned PV moves to
+`Released` instead of being deleted, and its backing data stays on disk. The
+chart does not delete retained PVs; remove them manually once the data is no
+longer needed.
+
+## NFS PersistentVolumes
+
+For data that must outlive `helm uninstall`/`helm upgrade --install` cycles,
+enable the chart's static NFS PVs. Each chart-created PVC is bound directly (by
+`volumeName`) to a dedicated static PV pointing at the NFS export; the chart's
+local-path StorageClass is then not created. The data itself lives on the NFS
+server, so deleting and recreating the release (and its PV/PVC objects) leaves
+models, databases, and other files intact.
+
+NFS mode is only used when `nfs.enabled: true` is set explicitly; setting
+`nfs.server`/`nfs.path` alone does not enable it.
+
+```yaml
+nfs:
+  enabled: true
+  server: 192.168.1.10
+  # Base path; each component gets <path>/<namespace>/<fullname>/<component>.
+  path: /exports/odysseus
+  paths: {}          # optional per-component absolute path overrides
+  reclaimPolicy: Retain
+  accessModes:       # must include each component's accessMode (default RWO)
+    - ReadWriteMany
+    - ReadWriteOnce
+  mountOptions: []
+```
+
+Example per-component paths when the NFS directories already exist:
+
+```yaml
+nfs:
+  enabled: true
+  server: 192.168.1.10
+  path: /exports/odysseus
+  paths:
+    data: /exports/odysseus/data
+    logs: /exports/odysseus/logs
+    chromadb: /exports/odysseus/chromadb
+    searxng: /exports/odysseus/searxng
+    ntfy: /exports/odysseus/ntfy
+```
+
+Install/upgrade flag form:
+
+```sh
+helm upgrade --install ody charts/odysseus \
+  --namespace odysseus --create-namespace \
+  --set nfs.enabled=true \
+  --set nfs.server=192.168.1.10 \
+  --set nfs.path=/exports/odysseus
+```
+
+The NFS server/export and any per-component subdirectories (when not using
+`paths`) must exist and be writable by the component UIDs/GIDs (Odysseus
+1000:1000, SearXNG 977:977). The chart creates five PVs by default, named
+`<fullname>-<component>-nfs` (`data`, `logs`, `chromadb`, `searxng`, `ntfy`),
+with `nfs.reclaimPolicy: Retain`. `nfs.enabled=true` overrides the
+StorageClass/dynamic-provisioning path for chart-created PVCs; components using
+`persistence.<component>.existingClaim` are left untouched.
+
+When enabled, `helm uninstall` still removes the chart's PVCs and PV objects (as
+well as the other release resources); only the NFS export itself remains.
+Reinstalling the same release name/namespace re-creates the PVs with the same
+paths and the new PVCs bind back to the same NFS data.
+
+Set `storageClass.create=false` to omit the chart-managed StorageClass and fall
+back to the cluster default or per-component `persistence.storageClass`. On
+clusters without the k3s/RKE `local-path` provisioner, set `storageClass` or a
+per-component `persistence.storageClass` to the provisioner/class your cluster
+provides (prefer a `Retain` class). A per-component `persistence.storageClass`
+always overrides the chart-managed class.
+
+If you are upgrading an existing release whose PVCs are bound to another
+StorageClass, Kubernetes does not allow changing `spec.storageClassName` on a
+bound PVC. Patch the existing PVs to `reclaimPolicy: Retain` before deleting
+any PVC, then migrate/recreate the PVCs onto the new class; a plain in-place
+`helm upgrade` of those PVCs will be rejected.
+
 ## GPU access
 
 GPU passthrough is disabled by default. Enable it for a node that exposes an
@@ -209,24 +308,69 @@ validating webhook, which is not reachable until its Pod/Service are ready. To
 avoid a failed first install, both resources are rendered as Helm
 `post-install,post-upgrade` hooks with weight `5`:
 
-- The chart keeps `cert-manager.startupapicheck.enabled=true`. Its post-install
-  Job (weight `1`) waits for cert-manager's API/webhook before the chart's
-  weight-`5` hooks run. Do not disable it when using the bundled cert-manager.
+- The chart keeps `cert-manager.startupapicheck.enabled=true` and overrides
+  the hook annotations on its Job, ServiceAccount, Role, and RoleBinding to
+  run on both `post-install` and `post-upgrade` (ServiceAccount/RBAC at weight
+  `-5`, Job at weight `1`). The Job waits for cert-manager's API/webhook
+  before the chart's weight-`5` hooks run, including after upgrades or
+  reinstalls where cainjector has not yet injected the webhook CA bundle. Do
+  not disable it when using the bundled cert-manager.
 - When `cert-manager.enabled=false`, the existing cert-manager webhook is
   expected to be ready; the same hooks still run after other release resources.
-- Helm does not track hook resources as part of the release manifest, so
-  `helm uninstall` does **not** delete the `Certificate` or `ClusterIssuer`.
-  Remove them manually if needed:
-
-  ```sh
-  kubectl -n <namespace> delete certificate <release>-<chart>-tls
-  kubectl delete clusterissuer <letsencrypt.name>
-  ```
-
 - `helm upgrade` re-applies the hooks. Helm's default `before-hook-creation`
   policy deletes and recreates the hook resources before applying them; the TLS
   Secret is left intact by cert-manager's default secret policy, so Traefik
   keeps serving the existing certificate while the `Certificate` reconciles.
+
+### Uninstall and cleanup
+
+Helm does not track hook resources as part of the release manifest and does
+not delete them on `helm uninstall`. The chart therefore includes a `post-delete`
+cleanup hook (`hooks.cleanup.enabled=true` by default). It runs after Helm has
+deleted the release's normal resources (including the cert-manager workloads)
+and removes:
+
+- the cert-manager `startupapicheck` Job, Pod, ServiceAccount, Role, and
+  RoleBinding (matched by the release's labels);
+- the chart-managed `Certificate` and optional `ClusterIssuer`;
+- the generated ACME account key Secret and cert-manager webhook CA Secret.
+
+The TLS Secret is intentionally **not** deleted. Cert-manager reuses a valid
+existing certificate from that Secret when the `Certificate` is recreated, so
+uninstall/reinstall and upgrades do not request a new Let's Encrypt
+certificate (and do not consume the per-hostname issuance rate limit). Delete
+the TLS Secret manually only if you actually want a new certificate issued.
+
+The cleanup hook runs as a `registry.k8s.io/kubectl` Job with narrowly scoped
+RBAC and is itself deleted by Helm after it succeeds
+(`helm.sh/hook-delete-policy: hook-succeeded`). With the default `Retain`
+StorageClass, `helm uninstall` removes the chart-managed StorageClass, PVCs,
+Deployments, Pods, Jobs, Services, application Secrets, `Certificate`, and
+`ClusterIssuer`. The only chart-created resources left behind are the released
+PVs and their data (with NFS disabled) and the retained TLS Secret; the
+namespace and the cert-manager CRDs are not deleted by Helm, by design. With
+`nfs.enabled=true`, the local PVs are not created and the release's NFS PV/PVC
+objects are deleted too; the data remains on the NFS export and is reused when
+the same release is reinstalled.
+
+If you disable the cleanup hook (`--set hooks.cleanup.enabled=false`) or a
+release was installed with an older chart version that did not include it, run
+`helm upgrade` with the current chart before uninstalling, or clean up manually:
+
+```sh
+kubectl -n <namespace> delete job,pod,serviceaccount,role,rolebinding \
+  -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=startupapicheck
+kubectl -n <namespace> delete certificate/<release>-<chart>-tls
+kubectl delete clusterissuer <letsencrypt.name>
+kubectl -n <namespace> delete secret/<letsencrypt.name>-account-key \
+  secret/<release>-cert-manager-webhook-ca
+```
+
+Keep `secret/<release>-<chart>-tls` unless you want the next install to obtain
+a fresh certificate.
+
+Retained local-path PVs from a previous uninstall are intentionally left
+behind; delete them manually once their data is no longer needed.
 
 ## Notes
 
@@ -240,6 +384,10 @@ avoid a failed first install, both resources are rendered as Helm
 - The chart keeps the Cookbook directories (`/app/.ssh`, `/app/.cache/huggingface`,
   `/app/.local`) as subPaths of the `data` PVC. It intentionally does not set
   `ODYSSEUS_COMPOSE_SPLIT_STORAGE`, which is the Compose-only layout migration.
+  An `init-data` initContainer creates those subdirectories and aligns their
+  ownership with `odysseus.puid`/`pgid`, which is required on NFS because
+  Kubernetes creates missing subPath directories as root and the in-image
+  ownership helper will not chown an NFS mount whose reported root is `/`.
 - ChromaDB stores vectors under `/data` (current `chromadb/chroma` images). The
   pre-1.0 `/chroma/chroma` path is not used; if you upgrade an old Compose install,
   follow the [migration guide](../../docs/chromadb-volume-migration.md).
