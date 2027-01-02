@@ -220,6 +220,41 @@ def test_paired_admin_personal_override_and_partial_override_precedence(defaults
     assert res["endpoint_id"] == "ep-a"
     assert res["model"] == "a-first"
 
+    # Orphaned global model with empty personal prefs does not attach to last-resort endpoint.
+    personal.clear()
+    res = client.get("/api/default-chat").json()
+    assert res["endpoint_id"] == "ep-a"
+    assert res["model"] == "a-first"
+
+    # Orphaned personal model with blank personal endpoint does not attach to global endpoint.
+    _write_settings(client, {
+        "default_endpoint_id": "ep-b",
+        "default_model": "b-second",
+        "share_defaults_with_users": False,
+    })
+    personal.clear()
+    personal.update(default_endpoint_id="", default_model="orphan-personal")
+    res = client.get("/api/default-chat").json()
+    assert res["endpoint_id"] == "ep-b"
+    assert res["model"] == "b-second"
+
+
+def test_default_chat_ignores_non_string_saved_defaults(defaults_api, monkeypatch):
+    client, factory, _ = defaults_api
+    _endpoint(factory, owner="admin", endpoint_id="ep-a", cached=["a-first"])
+    _write_settings(client, {"default_endpoint_id": 123, "default_model": True})
+    _write_user_prefs(client, {"_users": {"admin": {"default_endpoint_id": ["bad"], "default_model": 456}}})
+    monkeypatch.setattr(prefs_routes, "_load_for_user", client.app.state.real_load_for_user)
+    client.app.state.auth_manager.is_admin = lambda owner: owner == "admin"
+    client.app.state.identity = dict(
+        current_user="api", api_token=True, api_token_owner="admin", api_token_scopes=["chat"],
+    )
+
+    response = client.get("/api/default-chat")
+    assert response.status_code == 200
+    assert response.json()["endpoint_id"] == "ep-a"
+    assert response.json()["model"] == "a-first"
+
 
 def test_paired_admin_cannot_reach_other_users_private_endpoint(defaults_api, monkeypatch):
     client, factory, _ = defaults_api

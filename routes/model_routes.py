@@ -3157,23 +3157,25 @@ def setup_model_routes(model_discovery):
         except Exception:
             _owner_is_admin = False
         _is_admin = _owner_is_admin and not delegated
+        def _clean_str(val):
+            return val.strip() if isinstance(val, str) else ""
+
         if _user and not _is_admin:
             from routes.prefs_routes import _load_for_user
             _user_prefs = _load_for_user(_user) or {}
-            ep_id = (_user_prefs.get("default_endpoint_id") or "").strip()
-            model = (_user_prefs.get("default_model") or "").strip()
+            ep_id = _clean_str(_user_prefs.get("default_endpoint_id"))
+            model = _clean_str(_user_prefs.get("default_model")) if ep_id else ""
             if _owner_is_admin or settings.get("share_defaults_with_users", False):
-                global_ep_id = (settings.get("default_endpoint_id") or "").strip()
-                global_model = (settings.get("default_model") or "").strip()
+                global_ep_id = _clean_str(settings.get("default_endpoint_id"))
+                global_model = _clean_str(settings.get("default_model"))
                 if not ep_id:
                     ep_id = global_ep_id
-                    if not model:
-                        model = global_model
+                    model = global_model if global_ep_id else ""
                 elif not model and global_ep_id and ep_id == global_ep_id:
                     model = global_model
         else:
-            ep_id = (settings.get("default_endpoint_id") or "").strip()
-            model = (settings.get("default_model") or "").strip()
+            ep_id = _clean_str(settings.get("default_endpoint_id"))
+            model = _clean_str(settings.get("default_model")) if ep_id else ""
         db = SessionLocal()
         try:
             ep = None
@@ -3188,14 +3190,13 @@ def setup_model_routes(model_discovery):
                 if _user and not _is_admin:
                     ep_q = owner_filter(ep_q, ModelEndpoint, _user)
                 ep = ep_q.first()
-                if not ep:
-                    model = ""
             # Last resort: first enabled endpoint owned by THIS user. Do not
             # include null-owner/shared endpoints here: a brand-new user with
             # no explicit default should not auto-open a pending chat using an
             # existing shared/admin endpoint. Shared endpoints remain visible
             # in the picker and still work when explicitly selected/saved.
             if not ep:
+                model = ""
                 _last_q = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
                 if _user and not _is_admin:
                     _last_q = owner_filter(_last_q, ModelEndpoint, _user, include_shared=False)
