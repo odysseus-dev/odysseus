@@ -232,6 +232,9 @@ class RequestAuthority:
     # (never persisted, inherited, delegated, or restored from tasks/jobs).
     live_owner_chat: bool = False
     personal_chat: bool = False
+    # A scheduled task whose own text asks to write a note. Set when the task is
+    # loaded, and like live_owner_chat never persisted or handed to a child.
+    task_writes_notes: bool = False
     full_access_granted: bool = False
     narrowed_authority: "RequestAuthority | None" = field(default=None, repr=False, compare=False)
 
@@ -251,7 +254,8 @@ class RequestAuthority:
                 or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
                 or any(type(v) is not bool for v in (
                     self.block_all, self.disable_mcp, self.inherited,
-                    self.live_owner_chat, self.personal_chat, self.full_access_granted))
+                    self.live_owner_chat, self.personal_chat, self.task_writes_notes,
+                    self.full_access_granted))
                 or type(self.project_scope_known) is not bool
                 or (self.project_id is not None and (not self.project_scope_known
                     or not isinstance(self.project_id, str) or not self.project_id.strip()))
@@ -539,7 +543,8 @@ class RequestAuthority:
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
                        browser_sessions=browser_sessions, browser_pages=browser_pages,
                        autonomy=autonomy,
-                       live_owner_chat=False, full_access_granted=False, narrowed_authority=narrowed)
+                       live_owner_chat=False, task_writes_notes=False, full_access_granted=False,
+                       narrowed_authority=narrowed)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants.
@@ -554,7 +559,8 @@ class RequestAuthority:
         if base.project_id is not None and base.session_id != rebound:
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         return replace(base, session_id=rebound, inherited=True, approval_grants=(),
-                       live_owner_chat=False, full_access_granted=False, narrowed_authority=None,
+                       live_owner_chat=False, task_writes_notes=False, full_access_granted=False,
+                       narrowed_authority=None,
                        owned_scopes=tuple(replace(s, thread_id=rebound) for s in base.owned_scopes) if rebound else (),
                        process_resources=tuple(r for r in base.process_resources if r.thread_id == rebound),
                        job_resources=tuple(r for r in base.job_resources if r.thread_id == rebound),
@@ -853,6 +859,8 @@ PERSONAL_TOOLS = frozenset({
     "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "draft_email", "draft_email_reply",
     "ai_draft_email_reply", "send_email", "reply_to_email", "archive_email", "delete_email",
     "mark_email_read", "manage_email_state", "bulk_email", "block_sender",
+    # Public pages only: these readers refuse private addresses for every account.
+    "web_fetch", "pdf_extract", "youtube_tool",
 })
 
 
@@ -996,6 +1004,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                 tools.discard('api_call')
         else:
             tools = {name for name in tools if not is_tool_blocked_for_owner(name, owner)}
+            # Only administrators can open pages in the browser.
+            tools.discard('private_browser')
     from src.agent_runtime.remote_resources import seal_backends
     backends = seal_backends(sorted(tools), context=client_runtime_context, owner=owner)
     if canonical_catalog:
@@ -1264,6 +1274,17 @@ def task_operation(task_type, action, prompt):
     return None
 
 
+_DAY = r"(?:day|weekday|weekend|week|month|hour|(?:mon|tues|wednes|thurs|fri|satur|sun)day|morning|afternoon|evening|night)"
+_LEADING_TIME = re.compile(
+    rf"^\s*(?:(?:every|each)\s+(?:other\s+|single\s+)?{_DAY}(?:\s+{_DAY})?|daily|weekly|monthly)"
+    r"(?:\s+at\s+(?:noon|midnight|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?))?\s*[,:]?\s+(?=\w)", re.I)
+
+
+def _task_request(prompt):
+    """What a task asks for, without when it runs: "Every evening, add a note" asks to add a note."""
+    return _LEADING_TIME.sub("", str(prompt or ""), count=1)
+
+
 def _task_observations(prompt, task_type):
     from backend.agent.capabilities import named_collection_reads
 
@@ -1273,7 +1294,7 @@ def _task_observations(prompt, task_type):
 def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
     """Only direct ingress grants; a model-created task is capped by its parent."""
     operation = task_operation(task_type, action, prompt)
-    authority = create_request_authority(str(prompt or ""), owner=owner,
+    authority = create_request_authority(_task_request(prompt), owner=owner,
         execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)),
         observations=_task_observations(prompt, task_type),
         allow_full_access=False)
@@ -1318,7 +1339,7 @@ def _current_task_authority(prompt, task_type, action, *, owner, workspace):
     """The grants a fresh seal of this task would carry, before parent intersection."""
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(
-        str(prompt or ""), owner=owner, workspace=workspace or None,
+        _task_request(prompt), owner=owner, workspace=workspace or None,
         execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)),
         observations=_task_observations(prompt, task_type),
         allow_full_access=False)
@@ -1438,6 +1459,32 @@ def _refresh_task_mcp_identities(authority):
     return replace(authority, backend_resources=tuple(refreshed))
 
 
+def _any_calendar_days(authority):
+    """A task that may list the owner's calendar may say for which days."""
+    listing = '{"action":"list_events"}'
+    return replace(authority, grants=tuple(
+        replace(grant, actions=frozenset({"list_events"}), inputs=None)
+        if grant.tool == "manage_calendar" and grant.inputs == frozenset({listing}) else grant
+        for grant in authority.grants))
+
+
+# Reading grants are generous with the word "notes", so this looks for the writing itself.
+_A_NOTE = r"(?:notes?|check-?lists?|to-?do lists?|shopping lists?)\b"
+_WRITES_A_NOTE = re.compile(
+    r"\b(?:add|write|make|create|update|edit|leave|take|start|append)"
+    r"(?: (?!(?:of|from|about|with|and|or|then|what|in|to|for|based)\b)[\w'’-]{1,30}){0,4} " + _A_NOTE
+    + r"|\b(?:add|append|save|put|store|copy|write)"
+    r"(?: (?!(?:from|and|or|then|what|which|is|are)\b)[\w'’-]{1,30}){1,10} (?:to|into|as)"
+    r"(?: (?:my|a|an|the|this|that|new)){0,2}(?: [\w'’-]{1,30}){0,2} " + _A_NOTE, re.I)
+_NEGATION = re.compile(r"(?:\b(?:not|never|without|no)|n['’]t)\b[^.!?;]{0,20}$", re.I)
+
+
+def _asks_to_write_a_note(prompt):
+    text = " ".join(_task_request(prompt).split())
+    return any(not _NEGATION.search(text[max(0, found.start() - 30):found.start()])
+               for found in _WRITES_A_NOTE.finditer(text))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1452,6 +1499,9 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         # direct schedule may pick up newly trusted tools at run time.
         direct_schedule = not authority.inherited
         authority = _task_authority_for(authority, owner, session_id)
+        if task_type == "llm":
+            authority = _any_calendar_days(authority)
+            authority = replace(authority, task_writes_notes=_asks_to_write_a_note(prompt))
         if direct_schedule:
             authority = _refresh_task_mcp_identities(authority)
         return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority

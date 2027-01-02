@@ -61,7 +61,18 @@ def calendar_result_for_model(result: Dict) -> Dict:
         for key in ("all_day", "has_reminder", "reminder_minutes", "reminder_skipped_reason", "duplicate"):
             if result.get(key) is not None:
                 output[key] = result[key]
+        if result.get("has_reminder") and result.get("reminder_minutes") is not None and not result.get("all_day"):
+            # Ajax told the user "15 minutes before" for a reminder with 0 minutes. It repeats a plain sentence.
+            minutes = output.pop("reminder_minutes")
+            rings = datetime.fromisoformat(_user_clock(result["dtstart"])) - timedelta(minutes=minutes)
+            when = f"{minutes} minutes before it starts" if minutes else "exactly when it starts, with no earlier notification"
+            output["reminder"] = f"Rings {rings:%A %Y-%m-%d %H:%M}, {when}."
+            output["response"] = output["response"].replace(f" with reminder {_before(minutes)}", "")
     return output
+
+
+def _before(minutes: int) -> str:
+    return f"{minutes} min before" if minutes else "at that time"
 
 
 def _user_clock(value: str) -> str:
@@ -560,7 +571,7 @@ async def do_manage_calendar(
                         minutes = ev.get("reminder_minutes")
                         line += f" 🔔 reminder"
                         if minutes is not None:
-                            line += f" {minutes} min before"
+                            line += f" {_before(minutes)}"
                     if ev.get("location"):
                         line += f" @ {ev['location']}"
                     if ev.get("calendar"):
@@ -725,7 +736,7 @@ async def do_manage_calendar(
                 reminder_text = ""
                 if minutes_before is not None:
                     reminder_text = (
-                        f"; reminder set {minutes_before} min before"
+                        f"; reminder set {_before(minutes_before)}"
                         if reminder_note_id
                         else f"; reminder not set ({reminder_skipped_reason or 'reminder time already passed'})"
                     )
@@ -799,7 +810,7 @@ async def do_manage_calendar(
             if minutes_before is None:
                 reminder_blurb = ""
             elif reminder_note_id:
-                reminder_blurb = f" with reminder {minutes_before} min before"
+                reminder_blurb = f" with reminder {_before(minutes_before)}"
             else:
                 reminder_blurb = f" without reminder ({reminder_skipped_reason or 'reminder time already passed'})"
             # Return a clickable anchor so the agent can surface a link
@@ -941,7 +952,7 @@ async def do_manage_calendar(
                         bool(ev.is_utc),
                     )
                     if reminder_note_id:
-                        reminder_text = f"; reminder set {minutes_before} min before"
+                        reminder_text = f"; reminder set {_before(minutes_before)}"
                     else:
                         reminder_text = f"; reminder not set ({reminder_skipped_reason or 'reminder time already passed'})"
 

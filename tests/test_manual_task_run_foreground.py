@@ -724,6 +724,7 @@ async def test_slot_waiter_yields_when_foreground_resumes_and_lets_manual_run(mo
 
     async def fake_stream_llm(url, model, messages, **kwargs):
         text = str(messages[-1].get("content", "")) if messages else ""
+        text = text.split("\n\n(")[0]
         executed.append((text, kwargs.get("workload")))
         if "manual-1" in text:
             t1_started.set()

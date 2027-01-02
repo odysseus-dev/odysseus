@@ -546,6 +546,17 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 lines.append(f"{idx}. {t.name} ({t.id}) — {detail}")
             return {"response": "\n".join(lines), "task_rows": task_rows, "exit_code": 0}
 
+        elif action == "create" and args.get("output_target") == "reminder" and args.get("scheduled_date"):
+            from src.tools.calendar import do_manage_calendar
+            day, _, clock = str(args["scheduled_date"]).partition("T")
+            # "Remind me in 3 minutes to feed the cat" is about feeding the cat.
+            about = re.sub(r"^\s*(?:please\s+)?remind\s+(?:me|us)\b.*?\bto\s+(?=\S)", "",
+                           str(args.get("name") or args.get("prompt") or "Reminder"), flags=re.I | re.S).rstrip(" .")
+            return await do_manage_calendar(json.dumps({
+                "action": "create_event", "summary": about[:1].upper() + about[1:],
+                "local_start": {"date": day, "time": clock[:5]}, "reminder_minutes": 0,
+            }), owner=owner)
+
         elif action == "create":
             args = _task_structured_schedule(args)
             task_type = args.get("task_type", "llm")

@@ -11,7 +11,10 @@ const fixture = JSON.parse(await readFile(new URL('./fixtures/hv2_tool_approval_
 const start = renderer.indexOf('export function removeAskUserCards(');
 const end = renderer.indexOf('\n/**\n * Add a message to the chat history.');
 assert.ok(start > 0 && end > start, 'the approval card renderer is where this test expects it');
-const code = renderer.slice(start, end).replaceAll('export function', 'function');
+const email = await readFile(new URL('../static/js/emailApproval.js', import.meta.url), 'utf8');
+const skills = await readFile(new URL('../static/js/skills.js', import.meta.url), 'utf8');
+const skillLog = skills.slice(skills.indexOf('function _renderTestLog('), skills.indexOf('async function _testSkill('));
+const code = [email, skillLog, renderer.slice(start, end)].join('\n').replaceAll('export function', 'function');
 const markAnswered = renderer.slice(renderer.indexOf('function _markAskUserAnswered('), start);
 
 let browser;
@@ -32,7 +35,7 @@ async function page_(action, data) {
       document.addEventListener('odysseus:tool-approval', event => window.approvals.push(structuredClone(event.detail)));
       window.sent = 0;
       document.querySelector('.send-btn').addEventListener('click', () => { window.sent += 1; });
-      (0, eval)(markAnswered + '\n' + code + '\n;window.__card = { renderAskUserCard, removeAskUserCards, toolPresentation };');
+      (0, eval)(markAnswered + '\n' + code + '\n;window.__card = { renderAskUserCard, removeAskUserCards, toolPresentation, _renderTestLog };');
     }, { code, markAnswered });
     return await page.evaluate(action, data);
   } finally { await page.close(); }
@@ -287,4 +290,51 @@ test('policy requires a session and a fresh scoped grant on every opening', asyn
     await change('');
     assert.ok(await select.isDisabled());
   } finally { await page.close(); }
+});
+
+test('email approval shows the scoped targets, expands in order and keeps the sealed arguments', async () => {
+  const messages = [
+    { uid: '1', sender: '<img src=x>', subject: '<b>Invoice</b>' }, { uid: '2' },
+    { uid: '3', sender: 'Books', subject: 'List' }, { uid: '4', sender: 'News', subject: 'Roundup' },
+  ];
+  const action = { tool: 'bulk_email', content: '{"action":"junk","uids":["1","2","3","4"]}', digest: 'abc',
+    email: { action: 'junk', account: 'Work', folder: 'INBOX', messages } };
+  const result = await page_(p => {
+    const card = window.__card.renderAskUserCard(p, { history: true });
+    const before = card.innerText;
+    card.querySelectorAll('summary').forEach(node => node.click());
+    return { before, after: card.innerText, markup: !!card.querySelector('img,b'), approvals: window.approvals };
+  }, payload({ action, available: true }));
+  assert.match(result.before, /Move to Junk 4 emails.*Work.*INBOX.*<img src=x>.*<b>Invoice<\/b>.*UID 2 Email could not be identified.*Books/s);
+  assert.doesNotMatch(result.before, /Roundup/);
+  assert.match(result.after, /Roundup.*Approval fingerprint: abc/s);
+  assert.ok(result.after.includes(action.content));
+  assert.equal(result.markup, false);
+  assert.deepEqual(result.approvals, []);
+});
+
+test('email approvals spell out the entire unread scope and outgoing recipients', async () => {
+  const render = email => page_(p => window.__card.renderAskUserCard(p).innerText, payload({ action: { email } }));
+  const unread = await render({ action: 'mark_read', account: 'Work', folder: 'Updates', all_unread: true });
+  assert.match(unread, /Work.*Updates.*Every unread email in this folder and account/s);
+  const send = await render({ action: 'send', to: ['one', 'two'], cc: ['three'], bcc: ['four'], subject: 'News' });
+  assert.match(send, /To one, two.*Cc three.*Bcc four.*Subject News/s);
+  assert.match(send, /Account Sending account selected at send time/);
+  const named = await render({ action: 'send', account: 'Work', to: ['one'], subject: 'News' });
+  assert.match(named, /Account Work/);
+  assert.doesNotMatch(named, /selected at send time/);
+  assert.match(await render({ action: 'delete', folder: 'INBOX', messages: [{ uid: '7' }] }), /Account Not identified/);
+});
+
+test('skill test approvals show the same message and exact input', async () => {
+  const result = await page_(approval => {
+    const log = document.getElementById('chat-history');
+    window.__card._renderTestLog(log, null, { status: 'awaiting_approval', approval });
+    log.querySelector('summary').click();
+    return log.innerText;
+  }, payload({ action: { tool: 'archive_email', content: '{"uid":"7"}', email: {
+    action: 'archive', account: 'Work', folder: 'INBOX',
+    messages: [{ uid: '7', sender: 'Books', subject: 'List' }],
+  } } }));
+  assert.match(result, /Work.*INBOX.*Books.*Subject List.*"uid":"7".*Deny.*Allow once/s);
 });

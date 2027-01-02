@@ -703,6 +703,9 @@ class McpManager:
                 logger.error(f"MCP tool call failed: {qualified_name}: {e}")
                 return {"error": str(e), "exit_code": 1}
 
+        if server_id == "email" and bound_backend is not None and result.get("exit_code") == 0:
+            from src.email_approval import remember_headers
+            remember_headers(bound_backend, tool_name, result.get("stdout", ""))
         return result
 
     async def _do_call(self, session, tool_name: str, arguments: Dict) -> Dict:

@@ -220,6 +220,7 @@ class TaskCreate(BaseModel):
     scheduled_day: Optional[int] = None           # day-of-week (0=Mon) or day-of-month
     scheduled_date: Optional[str] = None          # ISO datetime for "once"
     cron_expression: Optional[str] = None         # cron string e.g. "*/5 * * * *"
+    timezone: Optional[str] = None                # IANA zone of the time and days; None = UTC
     trigger_type: str = "schedule"                # "schedule" | "event" | "webhook"
     trigger_event: Optional[str] = None           # e.g. "session_created"
     trigger_count: Optional[int] = None           # fire every N events
@@ -241,6 +242,7 @@ class TaskUpdate(BaseModel):
     scheduled_day: Optional[int] = None
     scheduled_date: Optional[str] = None
     cron_expression: Optional[str] = None
+    timezone: Optional[str] = None
     trigger_type: Optional[str] = None
     trigger_event: Optional[str] = None
     trigger_count: Optional[int] = None
@@ -250,6 +252,16 @@ class TaskUpdate(BaseModel):
     then_task_id: Optional[str] = None
     notifications_enabled: Optional[bool] = None
     character_id: Optional[str] = None
+
+
+def _valid_timezone(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(name).key
+    except Exception as exc:
+        raise HTTPException(400, "Unknown timezone") from exc
 
 
 def _display_task_name(t: ScheduledTask) -> str:
@@ -595,6 +607,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         if req.trigger_type == "event" and not req.trigger_count:
             raise HTTPException(400, "Trigger count is required for event-triggered tasks")
 
+        zone = _valid_timezone(req.timezone)
+
         # Auto-generate name
         name = req.name
         if not name:
@@ -619,6 +633,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 req.schedule, req.scheduled_time,
                 req.scheduled_day, sched_date,
                 cron_expression=req.cron_expression,
+                tz_name=zone,
             )
 
         # Generate webhook token if needed
@@ -664,6 +679,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 scheduled_day=req.scheduled_day,
                 scheduled_date=sched_date,
                 cron_expression=req.cron_expression,
+                timezone=zone,
                 trigger_type=req.trigger_type,
                 trigger_event=req.trigger_event,
                 trigger_count=req.trigger_count,
@@ -927,6 +943,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
             # Recompute next_run if schedule changed
             schedule_changed = False
+            if req.timezone is not None:
+                task.timezone = _valid_timezone(req.timezone)
+                schedule_changed = True
             if req.schedule is not None:
                 task.schedule = req.schedule
                 schedule_changed = True

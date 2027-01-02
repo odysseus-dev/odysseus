@@ -123,7 +123,7 @@ def test_an_unclear_account_changes_nothing(mail, tool, args):
 
 @pytest.mark.parametrize("account", ["Work", "me@work.example", WORK, "acc-work"])
 def test_a_named_account_is_the_only_one_changed(mail, account):
-    assert server("delete_email", uid="5", account=account).startswith("Deleted")
+    assert server("delete_email", uid="5", account=account).startswith("Moved UID 5 to Trash")
     assert contents(mail)["acc-work"]["Trash"] == ["Work 5"]
     assert len(mail["acc-home"].folders["INBOX"]) == 3
 
@@ -285,6 +285,39 @@ def test_yes_answers_the_question_that_was_asked():
     assert ajax("delete_email", call, history=history, said="yes", turn_start=1)[1]
 
 
+@pytest.mark.parametrize("asked,said,allowed", [
+    ("I'll permanently delete it. Should I proceed?", "yes", True),
+    ("Found it: \"Lunch\" (UID 5).\n\nI will delete this email **permanently**.\n\nShall I go ahead?", "yes", True),
+    ("I'm going to hard-delete it, so it skips Trash. **Do you want me to continue?**", "yes", True),
+    ("Should I permanently delete it? This cannot be undone.", "yes", True),
+    ("**Do you want me to permanently delete it?**\nReply yes to confirm.", "yes", True),
+    ("Voulez-vous le supprimer **définitivement** ? Cette action est irréversible.", "Oui, supprime-le", True),
+    ("Soll ich sie **endgültig löschen**? Das kann nicht rückgängig gemacht werden.", "ja, bitte", True),
+    ("¿Quieres **eliminarlo permanentemente**? (No va a la papelera)", "Sí, eliminarlo", True),
+    ("Je veux supprimer définitivement ce mail. Confirmez-vous ?", "oui", True),
+    ("Je vais le supprimer définitivement. Voulez-vous que je continue ?", "oui", True),
+    # The question names another change, or the word is not the assistant's plan.
+    ("I'll permanently delete it. Should I archive it?", "yes", False),
+    ("The email says your account will be permanently closed. Should I proceed?", "yes", False),
+    ("The email says your account will be permanently closed. Should I delete it?", "yes", False),
+    ("I'll move it to Trash instead of deleting it permanently. Should I proceed?", "yes", False),
+    ("Should I permanently delete it? This cannot be undone.", "yes, trash it", False),
+    ("Voulez-vous le supprimer définitivement ?", "oui, mais pas celui de Work", False),
+    ("Je vais le mettre à la corbeille au lieu de le supprimer définitivement. Je continue ?", "oui", False),
+    ("I'll delete it, and Trash is permanently emptied after 30 days. Should I proceed?", "yes", False),
+    ("I'll permanently delete it. The other one is from Work. Should I proceed?", "yes", False),
+    ("Delete this email? It will be moved to Trash and not permanently deleted.", "yes", False),
+    ("Subject: Permanent offer\nShould I delete it? It goes to Trash.", "yes", False),
+    ("Should I delete it? It asks \"Permanently close your account?\"", "yes", False),
+    ("Alice asks: should I permanently delete the report? I can archive her email.", "yes", False),
+    ("It asks: permanently delete your account?\n\nReply yes and I'll archive it.", "yes", False),
+])
+def test_yes_to_a_permanent_delete(asked, said, allowed):
+    history = [{"role": "assistant", "content": asked}] + exchange("search_emails", {}, BOTH)
+    _, error = ajax("delete_email", {"uid": "5", "permanent": True}, history=history, said=said, turn_start=1)
+    assert (error is None) is allowed
+
+
 def test_nothing_else_is_tried_after_a_failure():
     found = exchange("search_emails", {}, BOTH)
     failed = exchange("archive_email", {"uid": "5"}, "Error: Failed to move the email", failed=True, call_id="2")
@@ -336,6 +369,13 @@ def test_the_result_names_the_emails_that_were_changed(mail, tool, args, named):
     assert text.endswith(f"Tell the user which: {named}.")
 
 
+@pytest.mark.parametrize("args,said,trash", [
+    ({}, "Moved UID 5 to Trash.", ["Work 5"]), ({"permanent": True}, "Permanently deleted UID 5.", [])])
+def test_the_result_says_whether_the_email_can_still_be_found_in_trash(mail, args, said, trash):
+    assert server("delete_email", uid="5", account="Work", **args).startswith(said)
+    assert contents(mail)["acc-work"].get("Trash", []) == trash
+
+
 def test_a_mail_server_that_gives_no_subject_still_moves_the_email(mail, monkeypatch):
     uid = Mailbox.uid
 
@@ -345,7 +385,7 @@ def test_a_mail_server_that_gives_no_subject_still_moves_the_email(mail, monkeyp
         return uid(self, command, *args)
 
     monkeypatch.setattr(Mailbox, "uid", refuse)
-    assert server("delete_email", uid="5", account="Work") == "Deleted UID 5."
+    assert server("delete_email", uid="5", account="Work") == "Moved UID 5 to Trash."
     assert contents(mail)["acc-work"]["Trash"] == ["Work 5"]
 
 
