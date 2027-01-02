@@ -7,6 +7,7 @@ import os
 
 from backend.agent.compact_evidence import web_source_links
 from backend.agent.compact_tool_surface import canonical
+from core.models import saved_context_message
 from src.prompt_security import untrusted_context_message
 from src.tool_capabilities import (
     ResultIntegrity,
@@ -274,13 +275,17 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                           'saved memory: pinned context', 'saved memory: retrieved context',
                       }
                       and (message.get('metadata') or {}).get('trusted') is False]
+    saved_context = []
     groups = []
     prose_gate_sources = {}
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
-        if role == 'user':
+        source_message = saved_context_message(role, content, metadata)
+        if source_message:
+            saved_context.append(source_message)
+        elif role == 'user':
             # Never size/trim history with raw base64 image data. The metadata
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
@@ -406,4 +411,4 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                 message['metadata'] = {'replayed_gate_sources': prose_gate_sources[id(message)]}
     if source_context:
         groups[-1].insert(0, source_context)
-    return memory_context + [m for group in groups for m in group]
+    return saved_context + memory_context + [m for group in groups for m in group]

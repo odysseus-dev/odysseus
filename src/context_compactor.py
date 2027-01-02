@@ -861,7 +861,7 @@ def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
         return text
 
     notice = (
-        "\n\n[Notice: the pasted message was too large for this model's context "
+        "\n\n[Notice: this text was too large for this model's context "
         "window, so Odysseus kept the beginning and end.]"
     )
     # Binary replacement characters and dense scripts can approach one token
@@ -1006,17 +1006,35 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         return bool((m.get("metadata") or {}).get("research_spinoff_from"))
 
     def _is_compaction_summary(m):
+        if _is_research_primer(m):
+            return False
+        if (m.get("metadata") or {}).get("compacted") is True:
+            return True
         content = m.get("content")
         return isinstance(content, str) and content.lstrip().startswith(
             ("[Conversation summary", "Conversation Summary")
         )
 
-    _primers = [m for m in system_msgs if _is_research_primer(m)]
     _summaries = [m for m in system_msgs if _is_compaction_summary(m)]
     _non_essential = [
         m for m in system_msgs
         if not _is_research_primer(m) and not _is_compaction_summary(m)
     ]
+    # A report that does not fit next to the question is shortened, with some room left for other turns.
+    question = [m for m in convo_msgs if _is_direct_user_message(m)][-1:]
+    raw_primers = [m for m in system_msgs if _is_research_primer(m)]
+    room = budget - _text_tokens(_non_essential[:1] + _summaries + question)
+    _primers = []
+    if raw_primers:
+        if _text_tokens(raw_primers) <= room:
+            _primers = raw_primers
+        else:
+            shared_limit = max(64, min(room, budget // 4), room - budget // 4) // len(raw_primers)
+            shared_limit = max(64, shared_limit)
+            _primers = [
+                m if _text_tokens([m]) <= shared_limit else _truncate_message_to_token_budget(m, shared_limit)
+                for m in raw_primers
+            ]
     # The base prompt and the conversation summary are the minimum state
     # needed to continue a task. Summaries used to be classified as ordinary
     # extra system context, so a large route prompt could trim them away right
@@ -1050,7 +1068,7 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         return _sanitize_tool_messages(result + protected_msgs + convo_msgs)
 
     # Still too big — truncate the first system message (but keep more than 500 chars)
-    if essential_system:
+    if essential_system and not _is_research_primer(essential_system[0]) and not _is_compaction_summary(essential_system[0]):
         sys_text = essential_system[0].get("content", "")
         if len(sys_text) > 2000:
             truncated_system = dict(essential_system[0])

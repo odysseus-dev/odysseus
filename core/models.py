@@ -97,6 +97,21 @@ def _history_grants_chat_session_approval(
     return False
 
 
+def saved_context_message(role: Any, content: Any, metadata: Any) -> Optional[Dict[str, Any]]:
+    """A compaction summary or the report of a "Discuss" chat, marked as source data. None for any other message."""
+    metadata = metadata or {}
+    if role != "system":
+        return None
+    if metadata.get("compacted") is True or isinstance(content, str) and content.startswith("[Conversation summary"):
+        source = "compacted tool context"
+    elif metadata.get("research_spinoff_from"):
+        source = "research report"
+    else:
+        return None
+    return {"role": role, "content": content, "metadata": {
+        **metadata, "trusted": False, "source": source, "tool_gate_untrusted": True}}
+
+
 @dataclass
 class ChatMessage:
     """A single chat message."""
@@ -212,17 +227,9 @@ class Session:
         # Both keep their system role here, which protects them when a long chat
         # is trimmed; llm_core sends them to the model as source data.
         for message in messages:
-            metadata = message.get("metadata") or {}
-            content = message.get("content")
-            if message.get("role") == "system" and (
-                metadata.get("compacted") is True
-                or isinstance(content, str) and content.startswith("[Conversation summary")
-            ):
-                message["metadata"] = {**metadata, "trusted": False,
-                    "source": "compacted tool context", "tool_gate_untrusted": True}
-            elif message.get("role") == "system" and metadata.get("research_spinoff_from"):
-                message["metadata"] = {**metadata, "trusted": False,
-                    "source": "research report", "tool_gate_untrusted": True}
+            saved = saved_context_message(message.get("role"), message.get("content"), message.get("metadata"))
+            if saved:
+                message["metadata"] = saved["metadata"]
         from src.background_tool_jobs import background_result_context
         messages = [part for message in messages for part in (
             *background_result_context(message.get('metadata')), message,

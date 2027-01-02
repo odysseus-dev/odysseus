@@ -1,4 +1,5 @@
 """Compaction must carry the integrity of the evidence its summary retains."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -88,12 +89,56 @@ def test_legacy_restored_summary_is_untrusted_on_primary_read(tmp_path, metadata
         assert _armed(session.get_context_messages()) is False
 
 
-async def test_compact_omitted_summary_does_not_leave_a_gate_marker(monkeypatch):
+async def test_compact_summary_arms_the_gate_while_the_model_sees_it(monkeypatch):
     from tests.test_compact_history_provenance import _drive
     summary = {'role': 'system', 'content': '[Conversation summary]\n' + ATTACK,
         'metadata': {'compacted': True, 'trusted': False, 'source': 'compacted tool context',
                      'tool_gate_untrusted': True}}
     rows = [summary, {'role': 'user', 'content': 'Earlier'}, {'role': 'assistant', 'content': 'Done'}]
     run = await _drive(monkeypatch, rows, route_messages=[*rows, {'role': 'user', 'content': 'Add a note'}])
-    assert ATTACK not in run.provider_text()
-    assert run.wrote == ['manage_notes'] and not run.blocked
+    assert ATTACK in run.provider_text()
+    assert run.blocked and not run.wrote
+
+
+async def test_a_fresh_summary_arms_the_gate_in_ajax(monkeypatch):
+    from contextlib import asynccontextmanager
+    from src import clean_agent_preview as preview
+    from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
+    from src.tool_policy import ToolPolicy
+    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+    from src.turn_contract import resolve_turn_contract
+
+    sent, decisions = [], []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        sent.append(preview.provider_wire_messages(request['messages']))
+        delta = {'content': 'Done.'} if len(sent) > 1 else {'tool_calls': [{
+            'index': 0, 'id': 'c1', 'type': 'function', 'function': {
+                'name': 'manage_notes', 'arguments': json.dumps({'action': 'add', 'title': 'Milk'})}}]}
+
+        async def lines():
+            yield 'data: ' + json.dumps({'choices': [{'index': 0, 'delta': delta}]})
+            yield 'data: [DONE]'
+
+        yield SimpleNamespace(status_code=200, raise_for_status=lambda: None, aiter_lines=lines)
+
+    async def execute(block, *args, **kwargs):
+        decisions.append(kwargs['security_context'].decision_for(block.tool_type, block.content).allowed)
+        return block.tool_type, {'stdout': 'ok', 'exit_code': 0}
+
+    monkeypatch.setattr(preview, 'preview_model_response', model)
+    monkeypatch.setattr(preview, 'execute_tool_block', execute)
+    endpoint = 'http://model.invalid/v1/chat/completions'
+    # As compaction leaves it in the turn that runs it: without a marker yet.
+    rows = [{'role': 'system', 'content': '[Conversation summary]\n' + ATTACK, 'metadata': {'compacted': True}},
+            {'role': 'user', 'content': 'Add a note: Milk'}]
+    async for _ in preview.stream_preview(
+        endpoint_url=endpoint, model='Ajax', headers={}, messages=rows,
+        history_session=SimpleNamespace(id='s', owner='alice', history=rows),
+        turn_contract=resolve_turn_contract(capabilities={'notes'}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy()),
+        session_id=None, owner='alice', disabled_tools=set(), tool_policy=None, max_rounds=2,
+        context_resolution=ContextResolution(32768, ContextEvidence.OPERATOR_DECLARED, 'test', endpoint_url=endpoint, model='Ajax')):
+        pass
+    assert ATTACK in str(sent[0])
+    assert decisions == [False]

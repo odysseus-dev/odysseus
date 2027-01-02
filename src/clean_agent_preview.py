@@ -35,7 +35,7 @@ from src.first_prompt_warm_up import SavedStart, wait_for_warm_up, warm_up_reque
 from src.model_customization import apply_sampling
 from src.tls_overrides import llm_verify
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
-from core.models import Session
+from core.models import Session, saved_context_message
 from src.agent_runtime.authority import active_request_authority
 from src.agent_runtime.runtime_selection import unattended_native_runtime
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
@@ -4486,7 +4486,9 @@ def _successful_email_identifiers(history):
             message.get('_agent_injected') == 'context'
             and (message.get('metadata') or {}).get('source') == 'active email reader'
         )
-        if (message.get('role') == 'system' or active_reader) and 'Message UID:' in str(message.get('content') or ''):
+        trusted_system = (message.get('role') == 'system'
+                          and (message.get('metadata') or {}).get('trusted') is not False)
+        if (trusted_system or active_reader) and 'Message UID:' in str(message.get('content') or ''):
             extracted = _email_identifiers_from_text(message.get('content'))
             known['uid'].update(extracted['uid'])
             known['message_id'].update(extracted['message_id'])
@@ -5334,12 +5336,16 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                           'saved memory: pinned context', 'saved memory: retrieved context',
                       }
                       and (message.get('metadata') or {}).get('trusted') is False]
+    saved_context = []
     groups = []
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
-        if role == 'user':
+        source_message = saved_context_message(role, content, metadata)
+        if source_message:
+            saved_context.append(source_message)
+        elif role == 'user':
             # Never size/trim history with raw base64 image data. The metadata
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
@@ -5419,7 +5425,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
         group[0].pop('_attachment_metadata', None)
     if source_context:
         groups[-1].append(source_context)
-    return memory_context + [m for group in groups for m in group]
+    return saved_context + memory_context + [m for group in groups for m in group]
 
 
 def event(value):
@@ -6836,11 +6842,15 @@ def bounded_visual_result_blocks(result, *, max_images=3):
 
 
 def provider_request_messages(messages):
-    """Remove Odysseus-only message fields before calling OpenAI-compatible APIs."""
+    """Remove Odysseus-only message fields before calling OpenAI-compatible APIs.
+
+    A saved report or summary keeps its metadata until it is sent: trimming needs it.
+    """
     cleaned = []
     for message in messages:
         item = dict(message)
-        item.pop('metadata', None)
+        if not (item.get('role') == 'system' and (item.get('metadata') or {}).get('trusted') is False):
+            item.pop('metadata', None)
         cleaned.append(item)
     return cleaned
 
@@ -6849,6 +6859,10 @@ def provider_wire_messages(messages):
     """Drop invalid placeholders only at the provider serialization boundary."""
     cleaned = []
     for item in provider_request_messages(messages):
+        metadata = item.pop('metadata', None)
+        if metadata:
+            item.update(role='user', content=untrusted_context_message(
+                metadata['source'], item['content'])['content'])
         item.pop('_harness_control', None)
         # A reasoning-only/contentless model turn may be followed by a
         # harness-owned completion recovery.  Persisting that empty assistant
@@ -7210,6 +7224,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
     )
+    saved_context = [message for message in history[1:] if message.get('role') == 'system']
     recalled_value = None
     if is_ajax_model(model):
         add_uploaded_file_paths(history, uploaded_files)
@@ -7264,7 +7279,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     attachment_refs = attachment_reference_count(history_session)
     needs_subject_clarification = unbound_lookup_reference(
         direct_user_text, history,
-        supplied_context=bool(native_workspace_enabled or image_context_count or attachment_refs
+        supplied_context=bool(saved_context or native_workspace_enabled or image_context_count or attachment_refs
                               or active_document is not None or active_email is not None),
     )
     if needs_subject_clarification and _full_access_contract is None:
@@ -7323,6 +7338,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         provenance_owner=str(getattr(active_request_authority(), 'owner', '') or ''),
         provenance_workspace=str(getattr(active_request_authority(), 'workspace', '') or ''),
     )
+    security.observe_messages(saved_context)
     observe_conversation(security, messages, history_session)
     # Text added for this turn only. A file can be in the message without a workspace copy.
     context_notes = [note for note in (
