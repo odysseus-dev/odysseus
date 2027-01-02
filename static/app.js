@@ -31,7 +31,7 @@ import { buildChatDebugInfo } from './js/chatDebugInfo.js';
 import { startBackgroundToolJobs } from './js/backgroundToolJobs.js';
 import memoryModule from './js/memory.js';
 import censorModule from './js/censor.js';
-import galleryModule from './js/gallery.js?v=20261231release104';
+import { loadPanel } from './js/panels.js?v=20261231release104';
 import { SIMPLE_MENU_OFF, UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20270102browserchat1';
 import tasksModule from './js/tasks.js?v=20270102taskzone1';
 import calendarModule from './js/calendar.js?v=20261231release104';
@@ -1102,16 +1102,41 @@ function initializeEventListeners() {
   }
 
 
-  // Gallery tool button
+  // Gallery tool button. gallery.js is 166 KB and most sessions never open the
+  // panel, so it loads on first use via the panel registry. Modals.toggle runs
+  // first, unchanged: a minimized gallery can only exist if the module already
+  // loaded, so restoring one must not wait on an import.
   const toolGalleryBtn = el('tool-gallery-btn');
   if (toolGalleryBtn) {
     toolGalleryBtn.addEventListener('click', async () => {
-      if (!galleryModule) return;
       const Modals = await import('./js/modalManager.js');
-      if (!Modals.toggle('gallery-modal')) {
-        if (galleryModule.isGalleryOpen()) galleryModule.closeGallery();
-        else galleryModule.openGallery();
+      if (Modals.toggle('gallery-modal')) return;
+      let galleryModule;
+      try {
+        galleryModule = (await loadPanel('gallery')).default;
+      } catch (e) {
+        // Previously unreachable — a static import either loaded or the whole
+        // page failed. Now it can fail on its own (offline before the module
+        // was ever cached), so say so instead of doing nothing.
+        console.error('[app] gallery failed to load', e);
+        uiModule?.showError?.('Failed to load the gallery');
+        return;
       }
+      if (galleryModule.isGalleryOpen()) galleryModule.closeGallery();
+      else galleryModule.openGallery();
+    });
+  }
+  // gallery.js reopens an unfinished photo edit after a refresh, but only once
+  // it has loaded. The editor leaves this sessionStorage key behind while an
+  // edit is open, so its presence is the one reason to load the gallery now.
+  let hasUnfinishedEdit = false;
+  try {
+    hasUnfinishedEdit = !!sessionStorage.getItem('odysseus-gallery-active-editor-v1');
+  } catch (_) {}
+  if (hasUnfinishedEdit) {
+    loadPanel('gallery').catch((e) => {
+      console.error('[app] gallery failed to load', e);
+      uiModule?.showError?.('Failed to load the gallery');
     });
   }
 

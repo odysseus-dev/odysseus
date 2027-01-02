@@ -46,16 +46,18 @@ def test_gallery_detail_has_richer_inspector_actions():
 
 
 def test_gallery_static_cache_key_bumped():
-    html = _read("static/index.html")
-    app = _read("static/app.js")
+    # The gallery loads on first use, so its URL lives in the panel registry and
+    # the chat entry points rather than in index.html and app.js.
     service_worker = _read("static/sw.js")
 
     assert stylesheet_cache_version()
-    html_version = re.search(r"/static/js/gallery\.js\?v=([A-Za-z0-9_-]+)", html)
-    app_version = re.search(r"gallery\.js\?v=([A-Za-z0-9_-]+)", app)
+    versions = {
+        name: set(re.findall(r"import\('\./gallery\.js\?v=([A-Za-z0-9_-]+)'\)", _read(f"static/js/{name}")))
+        for name in ("panels.js", "chatRenderer.js", "chatStream.js")
+    }
     sw_version = re.search(r"/static/js/gallery\.js\?v=([A-Za-z0-9_-]+)", service_worker)
-    assert html_version and app_version and sw_version
-    assert len({html_version.group(1), app_version.group(1), sw_version.group(1)}) == 1
+    assert sw_version
+    assert versions == dict.fromkeys(versions, {sw_version.group(1)})
 
 
 def test_gallery_bulk_select_button_keeps_toolbar_alignment():

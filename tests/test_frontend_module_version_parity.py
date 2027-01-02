@@ -18,7 +18,7 @@ def test_app_imports_match_direct_index_module_versions():
     index = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     app = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
 
-    for module in ("chat", "document", "chatRenderer", "gallery", "models", "settings"):
+    for module in ("chat", "document", "chatRenderer", "models", "settings"):
         assert _module_identity(app, module) == _module_identity(index, module)
 
 
