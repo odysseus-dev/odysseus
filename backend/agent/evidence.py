@@ -541,7 +541,7 @@ def requirements_from_runtime_context(
             path
             for path in cleaned
             if _workspace_path_identity(path) not in input_identities
-            or _known_input_is_explicit_mutation_target(instruction, path)
+            or _known_input_is_explicit_mutation_target(user_request_text(instruction), path)
         )
     verifier_commands = raw.get("verifier_commands")
     if not isinstance(verifier_commands, (list, tuple)):

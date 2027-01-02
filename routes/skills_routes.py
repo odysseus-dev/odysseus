@@ -553,9 +553,15 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             raise HTTPException(404, "Skill source unavailable")
 
         skills_manager.record_use(name, owner=user)
+        import re
+        safe_md = re.sub(
+            r"(?m)^([ \t]*)--- END SKILL ---([ \t]*\r?)$",
+            r"\1--- END SKILL (quoted) ---\2",
+            md,
+        )
         message = (
             "Apply the skill below to my request, following its Procedure / Pitfalls / Verification.\n\n"
-            f"--- BEGIN SKILL ---\n{md}\n--- END SKILL ---\n\n"
+            f"--- BEGIN SKILL ---\n{safe_md}\n--- END SKILL ---\n\n"
             + (f"Request: {request_text}" if request_text else "Request: (use the skill as appropriate)")
         )
         return {

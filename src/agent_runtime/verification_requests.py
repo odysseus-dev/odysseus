@@ -105,30 +105,54 @@ class VerificationRequests:
 #: content, not the user's instruction.
 _ATTACHMENT_START = re.compile(
     r"\n=== File: |\n\n\[(?:PDF content|PDF attached|PDF processed|PDF processing|Page \d|Document content|"
-    r"Attached |Attachment |Legacy Word|Form attached|Image attached|Audio attached|Failed to read attached)")
+    r"Attached |Attachment |Legacy Word|Form attached|Image attached|Image: |Audio attached|"
+    r"Failed to read attached|The complete attached files are in the workspace)")
 
 
 #: Wrapper produced by ``routes/skills_routes.py`` (``POST /api/skills/{id}/invoke``).
 #: Everything inside ``--- BEGIN SKILL --- ... --- END SKILL ---`` is stored skill prose,
-#: not the user's own request. Matching greedily up to the last ``--- END SKILL ---``
-#: prevents a skill body containing that marker from spoofing the trailing ``Request:``.
-_SKILL_INVOCATION_PREFIX = re.compile(
+#: not the user's own request. Scanning end markers stops before any attachment boundary
+#: so untrusted attachment text cannot spoof ``--- END SKILL ---\n\nRequest:`` to hijack
+#: the user's request, while a spoofed marker inside the skill body itself is skipped.
+_SKILL_INVOCATION_BEGIN = re.compile(
     r"\A[ \t]*Apply the skill below to my request, following its Procedure / Pitfalls / Verification\."
-    r"[ \t]*\r?\n\r?\n--- BEGIN SKILL ---[ \t]*\r?\n[\s\S]*\r?\n--- END SKILL ---[ \t]*\r?\n\r?\nRequest:[ \t]*",
+    r"[ \t]*\r?\n\r?\n--- BEGIN SKILL ---[ \t]*\r?\n",
+)
+_SKILL_INVOCATION_END = re.compile(
+    r"\r?\n--- END SKILL ---[ \t]*\r?\n\r?\nRequest:[ \t]*",
 )
 _EMPTY_SKILL_REQUEST_PLACEHOLDER = "(use the skill as appropriate)"
 
 
+def _text_from_content(text) -> str:
+    if isinstance(text, list):
+        return "\n\n".join(
+            block["text"] for block in text
+            if isinstance(block, dict) and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        )
+    return str(text or "")
+
+
 def user_request_text(text: str) -> str:
     """The user's own words: without slash-skill wrapper or appended attachment text."""
-    value = str(text or "")
-    skill_match = _SKILL_INVOCATION_PREFIX.match(value)
-    if skill_match:
-        value = value[skill_match.end():]
+    value = _text_from_content(text)
+    skill_stripped = False
+    begin_match = _SKILL_INVOCATION_BEGIN.match(value)
+    if begin_match:
+        end_matches = list(_SKILL_INVOCATION_END.finditer(value, begin_match.end()))
+        if end_matches:
+            chosen = end_matches[0]
+            for candidate in end_matches[1:]:
+                if _ATTACHMENT_START.search(value, chosen.end(), candidate.start()):
+                    break
+                chosen = candidate
+            value = value[chosen.end():]
+            skill_stripped = True
     match = _ATTACHMENT_START.search(value)
     if match:
         value = value[:match.start()]
-    if skill_match and value.strip() == _EMPTY_SKILL_REQUEST_PLACEHOLDER:
+    if skill_stripped and value.strip() == _EMPTY_SKILL_REQUEST_PLACEHOLDER:
         return ""
     return value
 

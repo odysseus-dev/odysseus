@@ -396,7 +396,8 @@ def _trusted_request_text(messages, *, nested: bool, takeover: bool) -> str:
             continue
         content = message.get('content', '')
         if isinstance(content, list):
-            content = ' '.join(str(b.get('text', '')) for b in content if isinstance(b, dict))
+            from src.agent_runtime.verification_requests import _text_from_content
+            content = _text_from_content(content)
         if not isinstance(content, str):
             return ''
         return content.split(_TAKEOVER_NOTE, 1)[0] if takeover else content
