@@ -21,6 +21,7 @@ import asyncio
 import time
 import shutil
 import socket
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 MIN_PYTHON_VERSION = (3, 11, 5)
@@ -132,6 +133,7 @@ from src.generated_images import (
     resolve_generated_image_path,
 )
 from src.owner_identity import auth_disabled
+from src.shutdown import on_stop_signal
 from starlette.responses import RedirectResponse
 
 # ========= LOGGING =========
@@ -1496,7 +1498,14 @@ async def _lifespan(application):
         await _shutdown_event(application)
         protected_runtime.close_protected_workspace()
 
-app.router.lifespan_context = _lifespan
+
+@asynccontextmanager
+async def _stoppable_lifespan(application: FastAPI) -> AsyncIterator[None]:
+    with on_stop_signal(lambda: _begin_runtime_shutdown(application)):
+        async with _lifespan(application):
+            yield
+
+app.router.lifespan_context = _stoppable_lifespan
 
 
 async def _startup_event():
@@ -1888,4 +1897,4 @@ if __name__ == "__main__":
     # execution has already re-entered through the guarded CLI shim.
     from src.app_cli import start_server
 
-    start_server(app, _begin_runtime_shutdown)
+    start_server(app)
