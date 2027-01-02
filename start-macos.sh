@@ -281,7 +281,7 @@ ensure_app_venv "$PY" "$VENV_PY"
 echo "▶ Preparing Odysseus…"
 APP_BIND="$HOST" ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
 
-# Opening web pages needs its own small program and a Chrome (about 200 MB, first run only).
+# Opening web pages needs its own small program and the ungoogled-chromium browser (about 200 MB, first run only).
 echo "▶ Checking the web browser tool…"
 if BROWSER_BIN="$("$VENV_PY" scripts/install_agent_browser.py venv/agent-browser)"; then
     export AGENT_BROWSER_BIN="$PWD/$BROWSER_BIN"
