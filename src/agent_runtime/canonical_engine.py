@@ -665,14 +665,15 @@ async def stream_execution(options, profile):
                                       'completion checks are not supported. No action was performed.'})
                 yield 'data: [DONE]\n\n'
                 return
-            if options.get('turn_contract') is None:
-                raise RunValidationError('Spec routing without an admitted contract is unavailable')
+            # Skill tests, scheduled tasks and job follow-ups carry no contract, so
+            # there is no offer to route. They run as they do for any other model.
+            spec_surface = options.get('turn_contract') is not None
         hook = runtime_hooks.current_runtime_hook(invocation, role='OWNER')
         if hook is not None:
             if hook.abi_version != '1':
                 raise RunValidationError('Unsupported runtime hook ABI')
             hook.require_owner(invocation)
-            if spec_surface:
+            if tool_mode == 'spec':
                 raise RunValidationError('Spec routing is outside the held native cohort')
             if options.get('defer_context_shaping'):
                 raise RunValidationError('Deferred shaping is outside the held native cohort')
@@ -1056,7 +1057,7 @@ async def stream_execution(options, profile):
             exhausted = f'Reached the {limit}'
             if hook is None:
                 recovering_answer = AnswerRecovery.LIMIT
-                history.append({'role': 'system', 'content': (
+                history.append({'role': 'user', '_agent_injected': 'context', 'content': (
                     f'{exhausted} for this turn, so no more tools run. Answer the user now from the results '
                     'above: what you found or finished, and what is still open. Do not call tools.')})
 
@@ -1883,7 +1884,9 @@ async def stream_execution(options, profile):
                                       if m.get('role') == 'user' and isinstance(m.get('content'), str)), '')
                     hint = domain_followup(user_text, records)
                     if hint:
-                        history.append({'role': 'system', 'content': hint})
+                        # Not a system message: transports fold those into the first one,
+                        # and a changed start makes a local server read the whole chat again.
+                        history.append({'role': 'user', 'content': hint, '_agent_injected': 'context'})
     except Exception as exc:
         # Cancellation and GeneratorExit are BaseExceptions: propagate them
         # after owned cleanup, with no fabricated terminal event.

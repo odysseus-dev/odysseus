@@ -131,6 +131,7 @@ _SLOW_ANSWERS_BEFORE_PAUSE = 2
 _PAUSE_SECONDS = 600.0
 _slow_answers = 0
 _paused_until = 0.0
+_paused_as_slow = False
 
 
 def paused() -> bool:
@@ -138,9 +139,14 @@ def paused() -> bool:
     return time.monotonic() < _paused_until
 
 
+def paused_as_slow() -> bool:
+    """True while the router is skipped because it runs but is too slow, as on a computer short on memory."""
+    return paused() and _paused_as_slow
+
+
 def _note_answer(error: Optional[BaseException] = None) -> None:
     """Count unanswered questions in a row; a router that is too slow is left alone for a while."""
-    global _slow_answers, _paused_until
+    global _slow_answers, _paused_until, _paused_as_slow
     if error is None:
         _slow_answers = 0
         return
@@ -152,6 +158,8 @@ def _note_answer(error: Optional[BaseException] = None) -> None:
     if _slow_answers >= _SLOW_ANSWERS_BEFORE_PAUSE:
         _slow_answers = 0
         _paused_until = time.monotonic() + _PAUSE_SECONDS
+        _paused_as_slow = isinstance(error, (TimeoutError, httpx.TimeoutException)) or isinstance(
+            getattr(error, 'reason', None), TimeoutError)
         logger.warning("Router did not answer in time; using the built-in tool selection for %d minutes",
                        _PAUSE_SECONDS // 60)
 
