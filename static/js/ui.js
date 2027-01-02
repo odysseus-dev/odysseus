@@ -893,7 +893,7 @@ export function styledConfirm(message, { confirmText = 'Confirm', cancelText = '
       cancelBtn.removeEventListener('click', onCancel);
       altBtn.removeEventListener('click', onAlt);
       overlay.removeEventListener('click', onBackdrop);
-      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keydown', onKey, true);
       try { _prevFocus && _prevFocus.focus && _prevFocus.focus(); } catch {}
       resolve(result);
     }
@@ -927,8 +927,9 @@ export function styledConfirm(message, { confirmText = 'Confirm', cancelText = '
     altBtn.addEventListener('click', onAlt);
     cancelBtn.addEventListener('click', onCancel);
     overlay.addEventListener('click', onBackdrop);
-    // Capture Escape before global shortcuts or focused controls can swallow it.
-    document.addEventListener('keydown', onKey, true);
+    // Run before the document capture handler can hide the modal without
+    // resolving the confirmation or releasing its focus trap.
+    window.addEventListener('keydown', onKey, true);
     okBtn.focus();
   });
 }
