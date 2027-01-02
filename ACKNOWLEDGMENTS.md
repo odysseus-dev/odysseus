@@ -215,3 +215,5 @@ The third-party components credited here keep their own licenses.
 ## Thanks to
 
 - Friends, for helping me debug.
+- Everyone whose code, tools, models, or data Odysseus is built on.
+  [docs/attribution](docs/attribution/README.md) maps it, so credit can be worked out.
