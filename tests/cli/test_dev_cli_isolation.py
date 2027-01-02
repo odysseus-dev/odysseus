@@ -173,6 +173,7 @@ def test_dev_cli_uses_worktree_root_with_symlinked_interpreter_and_override(cli,
     assert cli._find_standalone_chroma_binary(worktree) == custom
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: pid_command shells out to ps")
 def test_a_pid_is_never_trusted_without_its_command_line(cli, worktree, monkeypatch):
     own_pid = os.getpid()
     assert cli.pid_is_ours(own_pid, ["definitely-not-in-this-command-line"]) is False
