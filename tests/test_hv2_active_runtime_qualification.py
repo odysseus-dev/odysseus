@@ -563,6 +563,7 @@ def _build_env(
         "TRANSFORMERS_OFFLINE": "1",
         "CHROMADB_PORT": "59999",
         "AUTH_ENABLED": "1",
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(data_dir),
         "DATABASE_URL": f"sqlite:///{data_dir / 'app.db'}",
         "ODYSSEUS_INPROCESS_TASKS": "0",

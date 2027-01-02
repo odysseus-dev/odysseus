@@ -10,6 +10,8 @@ Fix: (1) Read from JSON body as fallback.
 
 import ast
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -672,6 +674,34 @@ def test_frontend_always_sends_explicit_allow_bash():
            "allow_bash', 'false'" in source, (
         "Frontend must send explicit allow_bash=false when toggle is off"
     )
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is needed to exercise chat.js")
+def test_frontend_leaves_terminal_routing_to_the_server():
+    source = _CHAT_JS.read_text(encoding="utf-8")
+    start = source.index("let isAgentMode = (toggleState.mode")
+    end = source.index("if (!approvalForSend && el('research-toggle')", start)
+    script = """
+    const assert = require('node:assert/strict');
+    function form(msg, web, mode = 'chat') {
+        const toggleState = { mode }, isPlanMode = false, isIncognitoForSend = false;
+        const documentModule = null, _pendingApprovedPlan = null;
+        const el = () => ({ checked: web });
+        const fd = new URLSearchParams();
+    """ + source[start:end] + """
+        return Object.fromEntries(fd);
+    }
+    const chat = {mode: 'chat', plan_mode: 'false'};
+    const agent = {mode: 'agent', plan_mode: 'false'};
+    assert.deepEqual(form('My flight leaves from terminal 2.', false), {...chat, allow_web_search: 'false'});
+    assert.deepEqual(form('Check the disk space on this computer. 请用terminal执行。', false), {...chat, allow_web_search: 'false'});
+    assert.deepEqual(form('Run uptime in the terminal.', true), {...chat, allow_web_search: 'true'});
+    assert.deepEqual(form('Search for terminal 2 parking.', false), {...chat, allow_web_search: 'false'});
+    assert.deepEqual(form('My flight leaves from terminal 2.', false, 'agent'), {...agent, allow_web_search: 'false'});
+    assert.deepEqual(form('Run this in Bash.', true), {...agent, allow_web_search: 'true'});
+    assert.deepEqual(form('How does this work?', true), {...chat, use_web: 'true'});
+    """
+    subprocess.run(["node", "-"], input=script, text=True, check=True, timeout=10)
 
 
 def test_frontend_generic_web_prose_does_not_grant_shell_authority():

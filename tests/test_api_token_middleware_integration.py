@@ -22,6 +22,7 @@ def test_production_auth_middleware_enforces_api_token_capabilities(tmp_path):
         "CHROMADB_PORT": "9",
         "DATABASE_URL": f"sqlite:///{tmp_path / 'app.db'}",
         "LOCALHOST_BYPASS": "false",
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(tmp_path),
         "ODYSSEUS_DISABLE_MCP": "1",
         "OPENAI_API_KEY": "",

@@ -1,4 +1,7 @@
-"""When a scheduled task may be started: only when the user asked for it."""
+"""The one check that a scheduled task starts only when the user's own message asks for it.
+
+The main engine and Ajax's own engine call ``task_run_refusal`` before they run a tool.
+"""
 import re
 
 from src.turn_contract import canonical_tool
@@ -26,11 +29,12 @@ _RUN_EVERY_TASK = re.compile(
 _RUN_LATER = re.compile(
     r'\b(?:tomorrow|tonight|later|every|daily|weekly|monthly|hourly|at\s+\d|in\s+(?:an?|\d+)\s+\w+|next\s+\w+)\b', re.I)
 _RUN_FORBIDDEN = re.compile(
-    r"\b(?:don['’]?t|do\s+not|never|without|not|avoid|stop)\b[^.;!?,\n]{0,40}\b(?:re-?)?"
+    r"\b(?:don['’]?t|do\s+not|never|without|not|avoid|stop)\b[^.;!?\n]{0,40}\b(?:re-?)?"
     r'(?:run|start|trigger|execut|launch|kick|fir(?:e|ing)|begin|try|test)', re.I)
 # "My backup task didn't run last night, run it now": a report, not a refusal.
 _RUN_REPORT = re.compile(
-    r"\b(?:did|has|have|was|is|does)(?:\s+not|n['’]?t)\s+(?:run|running|start|started|finish|work)\b|"
+    r"\b(?:did|has|have|was|is|does)(?:\s+not|n['’]?t)\s+(?:run|running|start|started|finish|work|working|finished)\b|"
+    r"\b(?:still\s+)?not\s+(?:working|finished)\b|"
     r'\b(?:failed|missed|was\s+skipped)\b', re.I)
 # What may come before "... and run it" in one sentence.
 _RUN_FIRST_STEP = re.compile(
@@ -50,7 +54,10 @@ _RUN_YES = re.compile(
     r"(?:(?:yes|yeah|yep|yup|y|sure|ok(?:ay)?|go\s+ahead|do\s+it|do\s+that|please(?:\s+do)?|confirm(?:ed)?|absolutely|"
     r"definitely|of\s+course|correct|run(?:\s+it)?|start(?:\s+it)?|now|right\s+now|thanks|thank\s+you|"
     r"oui|s[ií]|ja|sim)\b[\s,.!]*)+", re.I)
-_APP_API_TASK_RUN = re.compile(r'/api/(?:tasks/([^/?#]+)/(?:run|webhook/[^/?#]+)|assistant/run/([^/?#]+))/?(?:[?#].*)?', re.I)
+_APP_API_TASK_RUN = re.compile(
+    r'/api/(?:tasks/([^/?#]+)/(?:run|webhook(?:/[^/?#]+)?)|assistant/run/([^/?#]+))/?(?:[?#].*)?$',
+    re.I,
+)
 TASK_RUN_NOT_REQUESTED = (
     'The task was not started, because the user did not clearly ask to start it. The arguments are fine, so do not call '
     'run again in this turn or do the work of the task yourself. Answer the question from the task list (action=list), '
@@ -76,6 +83,8 @@ def task_run_refusal_category(reason):
     if reason == TASK_RUN_UNKNOWN_TASK:
         return 'invalid_tool_arguments'
     return 'not_requested_by_user'
+
+
 # Requests and questions in other languages count only when every word is known. Any other word gets a question first.
 _RUN_OTHER_VERBS = frozenset(
     'lance lancer lancez exécute exécuter exécutez démarre démarrer démarrez déclenche déclencher '
@@ -91,6 +100,17 @@ _RUN_OTHER_WORDS = frozenset(
 _RUN_OTHER_CAN_YOU = frozenset(
     'peux tu pouvez pourrais pourriez kannst du könntest können puedes podrías puede puoi potresti pode podes você kun je'
     .split())
+_RUN_OTHER_POLITE = re.compile(
+    r'^\s*(?:(?:bonjour|salut|hallo|hola|ciao|olá|hoi|please|bitte|svp|stp|ok|okay|hey|hi)\s+){0,2}'
+    r'(?:peux[\s-]+tu|pouvez[\s-]+vous|pourrais[\s-]+tu|pourriez[\s-]+vous|'
+    r'kannst\s+du|könntest\s+du|können\s+sie|puedes|podrías|puede|puoi|potresti|'
+    r'você\s+pode|podes|kun\s+je|zou\s+je)\b'
+    r'(?!(?:\s+(?:m|t|l|d|s|me|te|nous|vous|mir|dir|uns|bitte|mal|mi|ci|mij|even|graag|por\s+favor|per\s+favore)){0,3}'
+    r'\s+(?:vérifier|voir|regarder|savoir|expliquer|dire|prüfen|überprüfen|sehen|nachsehen|schauen|wissen|erklären|sagen|'
+    r'ver|mirar|saber|explicar(?:me|nos)?|comprobar|revisar|decir(?:me|nos)?|controllare|vedere|guardare|sapere|'
+    r'spiegar(?:e|mi|ci)|dirmi|dirci|controleren|zien|kijken|weten|uitleggen|vertellen|zeggen|verificar|olhar|dizer)\b)',
+    re.I,
+)
 _RUN_OTHER_SHALL_I = frozenset(
     'veux tu voulez vous que je dois soll ich möchtest du möchten dass quieres quiere que debo vuoi vuole che devo '
     'quer você queres eu zal ik wil je dat'.split())
@@ -106,8 +126,8 @@ _WHICH_TASK_QUESTION = re.compile(r'\bwhich\b.*\b(?:run|start|trigger|launch)\b'
 
 
 def _plain_name(value):
-    value = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', str(value or ''))
-    return re.sub(r'\s+', ' ', re.sub(r'[*_`"“”«»„]', ' ', str(value or ''))).strip().casefold()
+    value = re.sub(r'\[([^\[\]\n]{0,200})\]\([^()\n]{0,500}\)', r'\1', str(value or ''))
+    return re.sub(r'\s+', ' ', re.sub(r'[*_`"“”«»„]', ' ', value)).strip().casefold()
 
 
 def _hide_quotes(text):
@@ -193,23 +213,64 @@ def _asks_to_run_in_other_words(text, names, extra, *, task_context):
         and set(words) <= _RUN_OTHER_VERBS | _RUN_OTHER_WORDS | extra | {''})
 
 
-def _forbids_a_run(text):
-    """True when any line of *text* says not to start something."""
-    return any(
-        _RUN_FORBIDDEN.search(_RUN_REPORT.sub(' ', line if len(line) > 2000 else _hide_quotes(line)[0]))
-        for line in str(text or '').splitlines())
+def _split_user_lines(text):
+    raw = str(text or '')
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    first = lines[0] if lines else ''
+    tail = '\n'.join(lines[1:]) if len(lines) > 1 else ''
+    return first, tail
+
+
+_TAIL_DEFERRAL_CUE = re.compile(
+    r'\b(?:' + _RUN_VERB + r'|do\s+it|instead|wait|actually|make\s+it|schedule)\b', re.I)
+_BARE_NEGATION = re.compile(
+    r"\bnot\s+(?:right\s+)?(?:now|today|yet)\b"
+    r"|\b(?:don['’]?t|do\s+not)(?:\s+(?:do\s+(?:it|that)|bother))?\s*[.!?]*$"
+    r"|^\s*cancel\s*[.!?]*$"
+    r"|\b(?:never\s*mind|cancel\s+(?:that|it)|scratch\s+that|forget\s+it|hold\s+off)\b",
+    re.I,
+)
+_TAIL_LEADING_STOP = re.compile(r'^\s*(?:no|wait|stop)\b(?:\s*[,!.]|\s*$)', re.I)
+_TAIL_LEADING_LATER = re.compile(
+    r'^\s*(?:(?:actually|maybe|rather)[,\s]+)?'
+    r'(?:tomorrow|tonight|later|next\s+\w+|at\s+\d|in\s+(?:an?|\d+)\s+\w+)\b',
+    re.I,
+)
+
+
+def _tail_negates_or_defers(tail):
+    if not tail:
+        return False
+    for line in tail.splitlines():
+        hidden_line, _ = _hide_quotes(line)
+        cleaned = _RUN_REPORT.sub(' ', hidden_line)
+        if (_RUN_FORBIDDEN.search(cleaned)
+                or _BARE_NEGATION.search(cleaned)
+                or _TAIL_LEADING_STOP.search(cleaned)):
+            return True
+        if _RUN_LATER.search(hidden_line) and (
+                len(hidden_line.split()) <= 4
+                or _TAIL_DEFERRAL_CUE.search(hidden_line)
+                or _TAIL_LEADING_LATER.search(hidden_line)):
+            return True
+    return False
 
 
 def _asks_to_run(text, names, others=(), *, task_context, listed=False, created=False):
-    """True when one sentence in the first line of *text* is an instruction to start a task now.
+    """True when *text* is an instruction to start a task now.
 
     *created* means that this task was created for the same message.
     """
-    whole = str(text or '').strip()
-    text = next((line.strip() for line in whole.splitlines() if line.strip()), '')
-    if len(text) > 2000 or _forbids_a_run(whole):
+    raw = str(text or '')
+    if len(raw) > 2000:
+        return False
+    text, tail = _split_user_lines(raw)
+    if not text or _tail_negates_or_defers(tail):
         return False
     text, reveal = _hide_quotes(text)
+    cleaned_first = _RUN_REPORT.sub(' ', text)
+    if _RUN_FORBIDDEN.search(cleaned_first) or _BARE_NEGATION.search(cleaned_first):
+        return False
     task_context = task_context or bool(re.search(r'\b(?:tasks?|jobs?|automations?)\b', text, re.I))
     saw_new_task = False
     for sentence in re.findall(r'[^.;!?]+[.;!?]*', text):
@@ -244,28 +305,133 @@ def _asks_to_run(text, names, others=(), *, task_context, listed=False, created=
                     return True
             before.append(clause)
     # Every word has to be known here, so the lines after the first count too.
-    spoken = whole[:2001]
+    spoken = raw.strip()
     extra = _RUN_OTHER_CAN_YOU if '?' not in spoken or _RUN_OTHER_CAN_YOU & set(_run_words(spoken, names)) else frozenset()
-    return len(spoken) <= 2000 and ('?' not in spoken or bool(extra)) and _asks_to_run_in_other_words(
-        spoken, names, extra, task_context=task_context)
+    if ('?' not in spoken or bool(extra)) and _asks_to_run_in_other_words(
+            spoken, names, extra, task_context=task_context):
+        return True
+    return False
 
 
 def _mentions(text, names):
-    return any(re.search(rf'(?<!\w){re.escape(name)}(?!\w)', _plain_name(text)) for name in names)
+    plain = _plain_name(text)
+    return any(re.search(rf'(?<!\w){re.escape(name)}(?!\w)', plain) for name in names)
+
+
+def _matched_name_groups(text, own_names, other_names):
+    """Return (mentions_own, mentions_other) via longest-first non-overlapping matching."""
+    plain = _plain_name(text)
+    own_set = set(own_names) - {''}
+    other_set = (set(other_names) - own_set) - {''}
+    all_names = sorted(own_set | other_set, key=len, reverse=True)
+    if not all_names:
+        return False, False
+    pattern = re.compile(r'(?<!\w)(?:' + '|'.join(re.escape(name) for name in all_names) + r')(?!\w)')
+    found_own = False
+    found_other = False
+    for match in pattern.finditer(plain):
+        hit = match.group(0)
+        if hit in own_set:
+            found_own = True
+        elif hit in other_set:
+            found_other = True
+    return found_own, found_other
+
+
+_CREATED_TASK_RE = re.compile(
+    r"^(?:AI:\s*)?Created task '(.+)' \(id: ([A-Za-z0-9_-]+)\)(?:\. Next run: [^'\n]*)?\s*$",
+    re.S,
+)
+
+
+def _tool_call_names(history):
+    """Map tool_call_id -> canonical tool name from assistant tool_calls in *history*."""
+    mapping = {}
+    for message in history:
+        if message.get('role') != 'assistant':
+            continue
+        for call in message.get('tool_calls') or ():
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get('id')
+            fn = call.get('function')
+            raw_name = (fn.get('name') if isinstance(fn, dict) else None) or call.get('name') or ''
+            if call_id and raw_name:
+                mapping[call_id] = canonical_tool(raw_name)
+    return mapping
+
+
+def _is_manage_tasks_tool_message(message, call_tools):
+    if message.get('role') != 'tool':
+        return False
+    name = message.get('name')
+    if name:
+        return canonical_tool(name) == 'manage_tasks'
+    call_id = message.get('tool_call_id')
+    if call_id:
+        return call_tools.get(call_id) == 'manage_tasks'
+    return False
+
+
+def _created_task_from_tool_content(content):
+    """Extract (task_id, name) only from a manage_tasks create result, not arbitrary prompt text."""
+    import json
+    raw = str(content or '').strip()
+    if raw.startswith('{'):
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            response = str(payload.get('response') or '').strip()
+            match = _CREATED_TASK_RE.match(response)
+            if match:
+                return match.group(2), match.group(1)
+            return None
+    match = _CREATED_TASK_RE.match(raw)
+    return (match.group(2), match.group(1)) if match else None
+
+
+def _created_tasks(history, *, call_tools=None):
+    """Task IDs and names created by manage_tasks in this chat slice."""
+    if call_tools is None:
+        call_tools = _tool_call_names(history)
+    found = {}
+    for message in history:
+        if not _is_manage_tasks_tool_message(message, call_tools):
+            continue
+        parsed = _created_task_from_tool_content(message.get('content'))
+        if parsed:
+            found[parsed[0]] = parsed[1]
+    return found
 
 
 def _listed_tasks(history):
     """Names by ID from the task lists and links of this chat."""
+    call_tools = _tool_call_names(history)
     found = {}
     for message in history:
-        if message.get('role') not in {'assistant', 'tool'}:
+        role = message.get('role')
+        if role not in {'assistant', 'tool'}:
             continue
+        if role == 'tool':
+            if not _is_manage_tasks_tool_message(message, call_tools):
+                continue
+            created = _created_task_from_tool_content(message.get('content'))
+            if created:
+                found[created[0]] = created[1]
         content = str(message.get('content') or '').replace('\\n', '\n').replace('\\"', '"')
         rows = [(task_id, name) for name, task_id in
                 re.findall(r'^\s*\d+\. ([^\n]{1,200}?) \(([A-Za-z0-9_-]+)\) —', content, re.M)]
         rows += [(task_id, name) for name, task_id in re.findall(r'\[([^\]\n]{1,200})\]\(#task-([A-Za-z0-9_-]+)\)', content)]
         found.update({task_id: re.sub(r'^.*\n', '', name) for task_id, name in rows})
     return found
+
+
+def task_lists_from_events(events):
+    """The task lists among the tool events the server recorded, as messages for ``task_run_refusal``."""
+    return [{'role': 'tool', 'name': 'manage_tasks', 'content': str(event.get('output') or '')} for event in events or ()
+            if isinstance(event, dict) and canonical_tool(event.get('tool') or '') == 'manage_tasks']
 
 
 def _task_in_call(name, args):
@@ -339,28 +505,46 @@ def task_run_refusal(name, args, *, user_text='', history=(), task_names=None, c
     title = next((listed[key] for key in own), '')
     names = {_plain_name(value) for value in (task_id, *(listed[key] for key in own))} - {''}
     others = {_plain_name(value) for key, value in listed.items() if key not in own} - {''}
-    current = next((index for index in range(len(history) - 1, -1, -1)
-                    if history[index].get('role') == 'user' and not history[index].get('_harness_control')
-                    and not _is_untrusted_context_content(history[index].get('content'))), len(history))
+    def _is_direct_user(message):
+        return (
+            message.get('role') == 'user'
+            and not message.get('_harness_control')
+            and not _is_untrusted_context_content(message.get('content'))
+        )
+
+    current = next((index for index in range(len(history) - 1, -1, -1) if _is_direct_user(history[index])), len(history))
     earlier = history[:current]
-    start = next((index for index in range(len(earlier) - 1, -1, -1) if earlier[index].get('role') == 'user'), 0)
-    exchange = earlier[start:]
+    start = next((index for index in range(len(earlier) - 1, -1, -1) if _is_direct_user(earlier[index])), 0)
+    exchange = [
+        message for message in earlier[start:]
+        if message.get('role') != 'user' or _is_direct_user(message)
+    ]
+    created = set(created) | set(_created_tasks(history[current:], call_tools=_tool_call_names(history)))
     task_context = any(
         re.search(r'\btasks?\b|#task-', str(message.get('content') or ''), re.I)
         or any(canonical_tool((call.get('function') or {}).get('name') or '') == 'manage_tasks'
                for call in message.get('tool_calls') or ())
         for message in exchange if message.get('role') in {'user', 'assistant'})
     # "Start it" after an answer about Backup means Backup.
+    raw_user = str(user_text or '')
+    if len(raw_user) > 2000:
+        return TASK_RUN_NOT_REQUESTED, ''
+    first_line, tail_lines = _split_user_lines(raw_user)
     shown = ' '.join(str(message.get('content') or '') for message in exchange if message.get('role') in {'user', 'assistant'})
-    other_shown = _mentions(shown, others - names) and not _mentions(shown + ' ' + str(user_text or ''), names)
-    if _asks_to_run(user_text, names, others, task_context=task_context or _mentions(user_text, names), listed=bool(own),
-                    created=bool(own) and own <= set(created)):
+    other_names = others - names
+    _, shown_other = _matched_name_groups(shown, names, other_names)
+    combined_own, _ = _matched_name_groups(shown + ' ' + raw_user, names, other_names)
+    other_shown = shown_other and not combined_own
+    user_own, user_other = _matched_name_groups(raw_user, names, other_names)
+    if _asks_to_run(raw_user, names, others, task_context=task_context or user_own, listed=bool(own),
+                    created=bool(own) and own <= created):
+        tail_own, tail_other = _matched_name_groups(tail_lines, names, other_names) if tail_lines else (False, False)
         # "Find my Backup task and run it" must not start another task.
-        if _mentions(user_text, others - names) and not _mentions(user_text, names) or (
-                other_shown and re.search(r'\b(?:it|this|that)\b', str(user_text), re.I)):
+        if (user_other and not user_own) or (tail_other and not tail_own) or (
+                other_shown and re.search(r'\b(?:it|this|that)\b', raw_user, re.I)):
             return TASK_RUN_OTHER_TASK, ''
         return None
-    reply = str(user_text or '').strip()
+    reply = raw_user.strip()
     answer = next((str(message['content']) for message in reversed(exchange)
                    if message.get('role') == 'assistant' and str(message.get('content') or '').strip()), '')
     answer, reveal = _hide_quotes(answer.strip())
@@ -383,13 +567,19 @@ def task_run_refusal(name, args, *, user_text='', history=(), task_names=None, c
         if {chosen, _without_task_word(chosen)} & names:
             return None
     # Not clear enough to start it. Ask, unless the message is about something else.
-    line = next((item.strip() for item in reply.splitlines() if item.strip()), '')[:2000]
+    line = first_line[:2000]
     hidden = ' '.join(word or 'quoted' for word in _run_words(_hide_quotes(line)[0], names))
-    polite = re.match(r'(?:\w+\s+)?(?:can|could|would|will)\s+(?:you|u)\b', hidden) or _RUN_OTHER_CAN_YOU & set(hidden.split())
+    polite = bool(
+        re.match(r'(?:\w+\s+)?(?:can|could|would|will)\s+(?:you|u)\b', hidden)
+        or _RUN_OTHER_POLITE.search(hidden)
+    )
     meant = _RUN_ANY_VERB.search(hidden) and not _RUN_NOT_MEANT.match(hidden) and ('?' not in line or polite)
+    cleaned_line = _RUN_REPORT.sub(' ', line)
     if (agreed and _RUN_ANY_VERB.search(asked) or meant) and not (
-            _forbids_a_run(reply) or _RUN_LATER.search(hidden)):
-        if _mentions(line, others - names):
+            _RUN_FORBIDDEN.search(cleaned_line) or _BARE_NEGATION.search(cleaned_line)
+            or _RUN_LATER.search(hidden) or _tail_negates_or_defers(tail_lines)):
+        line_own, line_other = _matched_name_groups(line, names, other_names)
+        if line_other and not line_own:
             return TASK_RUN_OTHER_TASK, ''
         several = re.search(r'\b(?:tasks|jobs|automations)\b', hidden) or not title
         return TASK_RUN_NOT_REQUESTED, WHICH_TASK_TO_RUN if several else f'Run the task "{title}" now?'

@@ -223,6 +223,7 @@ def _play(base, groups, *, login=True):
     workspace.mkdir()
     environment = {
         **{name: value for name, value in os.environ.items() if name != "ODYSSEUS_SPEC_ROUTER_URL"},
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(data), "DATABASE_URL": "sqlite:///" + (data / "app.db").as_posix(),
         "AUTH_ENABLED": "true" if login else "false", "LOCALHOST_BYPASS": "false", "CHROMADB_PORT": "59999",
         "PROBE_WORKSPACE": str(workspace), "PROBE_RESULT": str(result), "PROBE_CASES": json.dumps(groups),

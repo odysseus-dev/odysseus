@@ -54,10 +54,10 @@ from .tool_transport import (TextCallError, read_text_calls, remember_native_too
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
 from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
-from src.ajax_model import is_ajax_model
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
-from src.task_run_request import WHICH_TASK_TO_RUN, record_task_change, task_run_refusal, task_run_refusal_category
+from src.task_run_request import (
+    WHICH_TASK_TO_RUN, record_task_change, task_lists_from_events, task_run_refusal, task_run_refusal_category)
 from src.tool_history import flatten_tool_history, supports_native_history
 
 logger = logging.getLogger(__name__)
@@ -676,14 +676,15 @@ async def stream_execution(options, profile):
                                       'completion checks are not supported. No action was performed.'})
                 yield 'data: [DONE]\n\n'
                 return
-            if options.get('turn_contract') is None:
-                raise RunValidationError('Spec routing without an admitted contract is unavailable')
+            # Skill tests, scheduled tasks and job follow-ups carry no contract, so
+            # there is no offer to route. They run as they do for any other model.
+            spec_surface = options.get('turn_contract') is not None
         hook = runtime_hooks.current_runtime_hook(invocation, role='OWNER')
         if hook is not None:
             if hook.abi_version != '1':
                 raise RunValidationError('Unsupported runtime hook ABI')
             hook.require_owner(invocation)
-            if spec_surface:
+            if tool_mode == 'spec':
                 raise RunValidationError('Spec routing is outside the held native cohort')
             if options.get('defer_context_shaping'):
                 raise RunValidationError('Deferred shaping is outside the held native cohort')
@@ -1067,7 +1068,7 @@ async def stream_execution(options, profile):
             exhausted = f'Reached the {limit}'
             if hook is None:
                 recovering_answer = AnswerRecovery.LIMIT
-                history.append({'role': 'system', 'content': (
+                history.append({'role': 'user', '_agent_injected': 'context', 'content': (
                     f'{exhausted} for this turn, so no more tools run. Answer the user now from the results '
                     'above: what you found or finished, and what is still open. Do not call tools.')})
 
@@ -1165,9 +1166,9 @@ async def stream_execution(options, profile):
 
         task_run_question = ''  # asked by the app when the user may have meant to start a task
         created_tasks, started_tasks = set(), set()
-        # An Ajax turn continues here after an approval card, with the same check as in its own engine.
-        # A scheduled run has no user to ask.
-        checks_task_runs = options.get('workload', 'foreground') == 'foreground' and is_ajax_model(options['model'])
+        # The same check for every model, as in Ajax's own engine, also when an Ajax turn continues here after an
+        # approval card. A scheduled run has no user to ask.
+        checks_task_runs = (options.get('workload') or 'foreground') == 'foreground'
 
         def task_names():
             from src.tools.system import scheduled_task_names
@@ -1187,9 +1188,17 @@ async def stream_execution(options, profile):
                 return ''
             from src.turn_contract import editor_request_instructions
 
+            earlier = [
+                event
+                for message in getattr(options.get('history_session'), 'history', None) or ()
+                for metadata in [message.get('metadata') if isinstance(message, dict) else getattr(message, 'metadata', None)]
+                if isinstance(metadata, dict)
+                for event in metadata.get('tool_events') or ()
+            ]
             refusal = task_run_refusal(
                 block.tool_type, tool_arguments(block),
-                user_text=editor_request_instructions(last_user), history=raw_history,
+                user_text=editor_request_instructions(last_user),
+                history=[*task_lists_from_events(earlier), *raw_history, *task_lists_from_events(state.tool_events)],
                 task_names=task_names, created=created_tasks, started=started_tasks)
             if refusal is None:
                 return ''
@@ -1959,7 +1968,9 @@ async def stream_execution(options, profile):
                                       if m.get('role') == 'user' and isinstance(m.get('content'), str)), '')
                     hint = domain_followup(user_text, records)
                     if hint:
-                        history.append({'role': 'system', 'content': hint})
+                        # Not a system message: transports fold those into the first one,
+                        # and a changed start makes a local server read the whole chat again.
+                        history.append({'role': 'user', 'content': hint, '_agent_injected': 'context'})
     except Exception as exc:
         # Cancellation and GeneratorExit are BaseExceptions: propagate them
         # after owned cleanup, with no fabricated terminal event.

@@ -68,7 +68,7 @@ from .email_helpers import (
     _get_valid_google_token, _xoauth2_bytes, _xoauth2_raw,
     make_oauth_state, verify_oauth_state,
     EmailNotConfiguredError,
-    _imap_connect, _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
+    _imap_connect, _imap, _decode_header, _decode_address_header, _detect_sent_folder, _detect_drafts_folder,
     _detect_spam_folder,
     _extract_attachment_text, _list_attachments_from_msg, _has_visible_attachments, _is_likely_signature_image_attachment,
     _extract_attachment_to_disk, _extract_html, _extract_text,
@@ -1375,7 +1375,7 @@ def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
 
 
 def _email_unsubscribe_candidate_from_msg(msg, uid: str, folder: str, *, spam_cached: dict | None = None) -> dict | None:
-    sender = _decode_header(msg.get("From", ""))
+    sender = _decode_address_header(msg.get("From", ""))
     sender_name, sender_addr = email.utils.parseaddr(sender)
     subject = _decode_header(msg.get("Subject", "(no subject)"))
     list_id = _decode_header(msg.get("List-Id", ""))
@@ -1446,7 +1446,7 @@ def _unsubscribe_candidate_dedupe_key(candidate: dict) -> tuple[str, str, str]:
 
 
 def _spam_cleanup_candidate_from_msg(msg, uid: str, folder: str) -> dict | None:
-    sender = _decode_header(msg.get("From", ""))
+    sender = _decode_address_header(msg.get("From", ""))
     sender_name, sender_addr = email.utils.parseaddr(sender)
     if not sender_addr:
         return None
@@ -1544,12 +1544,12 @@ def _parse_email_list_record(meta_b: bytes, raw_header: bytes | None) -> dict | 
         size = int(size_m.group(1)) if size_m else 0
         msg = email_mod.message_from_bytes(raw_header)
         subject = _decode_header(msg.get("Subject", "(no subject)"))
-        sender = _decode_header(msg.get("From", "unknown"))
+        sender = _decode_address_header(msg.get("From", "unknown"))
         date_str = msg.get("Date", "")
         message_id = (msg.get("Message-ID", "") or "").strip()
         sender_name, sender_addr = email.utils.parseaddr(sender)
-        to_str = _decode_header(msg.get("To", ""))
-        cc_str = _decode_header(msg.get("Cc", ""))
+        to_str = _decode_address_header(msg.get("To", ""))
+        cc_str = _decode_address_header(msg.get("Cc", ""))
         parsed_date = email.utils.parsedate_to_datetime(date_str) if date_str else None
         if parsed_date and parsed_date.tzinfo is None:
             from datetime import timezone as _tz
@@ -3636,7 +3636,7 @@ def setup_email_routes():
                         if st2 != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
                             continue
                         msg = email_mod.message_from_bytes(msg_data[0][1])
-                        source_from = _decode_header(msg.get("From", ""))
+                        source_from = _decode_address_header(msg.get("From", ""))
                         source_subject = _decode_header(msg.get("Subject", ""))
                         source_date = msg.get("Date", "")
                         for att in _list_attachments_from_msg(msg):
@@ -4620,9 +4620,9 @@ def setup_email_routes():
                 msg = email_mod.message_from_bytes(raw)
 
                 subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
-                to = _decode_header(msg.get("To", ""))
-                cc = _decode_header(msg.get("Cc", ""))
+                sender = _decode_address_header(msg.get("From", "unknown"))
+                to = _decode_address_header(msg.get("To", ""))
+                cc = _decode_address_header(msg.get("Cc", ""))
                 date_str = msg.get("Date", "")
                 message_id = msg.get("Message-ID", "")
                 in_reply_to = msg.get("In-Reply-To", "")
@@ -5835,9 +5835,9 @@ def setup_email_routes():
                     return f"# Attached email: {base}\n\nCould not parse this email attachment."
 
                 attached_subject = _decode_header(attached_msg.get("Subject", "")) or base
-                attached_from = _decode_header(attached_msg.get("From", ""))
-                attached_to = _decode_header(attached_msg.get("To", ""))
-                attached_cc = _decode_header(attached_msg.get("Cc", ""))
+                attached_from = _decode_address_header(attached_msg.get("From", ""))
+                attached_to = _decode_address_header(attached_msg.get("To", ""))
+                attached_cc = _decode_address_header(attached_msg.get("Cc", ""))
                 attached_date = attached_msg.get("Date", "")
                 attached_body = _extract_text(attached_msg).strip()
                 attached_atts = _list_attachments_from_msg(attached_msg)

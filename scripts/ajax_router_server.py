@@ -22,6 +22,8 @@ BASE_REPO = "mstrasser/jeff-base"
 BASE_COMMIT = "3cf045d8a52dc3ac2c6d0c842071235984d5fdf5"  # v1.3
 ADAPTERS = ("ajax-router", "ajax-think-router")
 MIN_UV = (0, 12, 19)
+# PyTorch in the server's lock file has no build for Python 3.15. uv downloads a Python when none fits.
+PYTHON = ">=3.12,<3.15"
 WINDOWS = os.name == "nt"
 AMD_TORCH = ("torch==2.14.0+rocm7.2", "torchvision==0.29.0+rocm7.2")  # the versions the server pins, built for AMD
 
@@ -97,7 +99,7 @@ def install(home):
         extras += ["--inexact"]
         for package in nvidia_packages((code / "uv.lock").read_text(encoding="utf-8")):
             extras += ["--no-install-package", package]
-    run(uv, "sync", "--no-default-groups", *extras, cwd=code)
+    run(uv, "sync", "--python", PYTHON, "--no-default-groups", *extras, cwd=code)
     if amd:
         run(uv, "pip", "install", "--python", program(code / ".venv", "python"), "--torch-backend", "rocm7.2",
             *AMD_TORCH, cwd=code)

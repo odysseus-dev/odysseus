@@ -14,6 +14,7 @@ def activation_env(root):
     (data / "effects").mkdir(parents=True)
     return {
         **os.environ,
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(data),
         "DATABASE_URL": f"sqlite:///{data / 'app.db'}",
         "ODYSSEUS_HV2_ACTIVATE": "1",

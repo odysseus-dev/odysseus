@@ -39,6 +39,139 @@ def test_real_stopped_download_is_still_marked_crashed():
     assert result['tasks'][0]['status'] == 'crashed'
 
 
+def install_task(saved=""):
+    return {
+        **task("cookbook-install"), "output": saved,
+        "payload": {"_dep": True, "repo_id": "vllm", "_cmd": "python3 -m pip install vllm"},
+    }
+
+
+def poll_install(*reports, saved=""):
+    install = install_task(saved)
+    return run_case({
+        "tasks": [install],
+        "polls": [[{"session_id": install["sessionId"], "type": "download", **report}]
+                  for report in reports],
+    })
+
+
+SATISFIED = "Requirement already satisfied: typing-extensions in /example"
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_prerequisite_does_not_finish_install_or_trigger_early_refresh(saved):
+    running = {"status": "running", "output_tail": "" if saved else SATISFIED}
+    done = {"status": "completed", "exit_code": 0, "output_tail": "DOWNLOAD_OK"}
+    assert poll_install(running, {"status": "unknown"}, done, done, saved=SATISFIED if saved else "") == [
+        ["running", 0], ["running", 0], ["done", 1], ["done", 1],
+    ]
+
+
+def test_success_text_cannot_override_a_live_install():
+    running = {"status": "running", "output_tail": "Successfully installed build-helper"}
+    assert poll_install(running, {"status": "completed", "exit_code": 0}) == [
+        ["running", 0], ["done", 1],
+    ]
+
+
+def test_install_failure_wins_over_pip_messages():
+    failed = {"status": "error", "exit_code": 1, "output_tail": "=== Process exited with code 1 ==="}
+    assert poll_install(failed, saved=SATISFIED) == [["error", 0]]
+
+
+@pytest.mark.parametrize("output", [
+    "=== Process exited with code 0 ===",
+    "Successfully installed vllm",
+    "DOWNLOAD_OK",
+    "ERROR: pip dependency resolver warning\nDOWNLOAD_OK",
+])
+def test_missing_install_session_recovers_from_final_output(output):
+    assert poll_install({"status": "stopped"}, saved=output) == [["done", 1]]
+
+
+@pytest.mark.parametrize("output", [
+    SATISFIED,
+    "DOWNLOAD_OK\n=== Process exited with code 1 ===",
+    "Successfully installed build-helper\nERROR: could not install vllm",
+])
+def test_missing_install_session_needs_successful_final_output(output):
+    assert poll_install({"status": "stopped"}, saved=output) == [["crashed", 0]]
+
+
+@pytest.mark.parametrize("probe", [1, 2])
+@pytest.mark.parametrize("status, code, expected, refreshes", [
+    ("error", 1, "error", 0),
+    ("completed", 0, "done", 1),
+])
+def test_reconnect_cannot_replace_a_newer_install_result(probe, status, code, expected, refreshes):
+    install = install_task("DOWNLOAD_OK" if probe == 1 else "Successfully installed build-helper")
+    result = run_case({
+        "kind": "reconnect", "task": install, "tasks": [install], "probe": probe,
+        "live": [{"session_id": install["sessionId"], "type": "download", "status": status,
+                  "exit_code": code, "output_tail": f"=== Process exited with code {code} ==="}],
+    })
+    assert result == [probe, expected, refreshes]
+
+
+@pytest.mark.parametrize("polled", ["running", "completed"])
+def test_open_install_pane_and_poll_refresh_once_and_close_idle_shell(polled):
+    install = install_task()
+    capture = "DOWNLOAD_OK\n=== Process exited with code 0 ==="
+    result = run_case({
+        "kind": "reconnect", "task": install, "tasks": [install], "capture": capture,
+        "live": [{"session_id": install["sessionId"], "type": "download", "status": polled,
+                  "output_tail": capture if polled == "completed" else SATISFIED}],
+    })
+    assert result == ["done", capture, 1, 1]
+
+
+def test_pane_that_detects_install_failure_saves_the_exit_marker():
+    install = install_task()
+    failure = "ERROR: No space left\n=== Process exited with code 1 ==="
+    result = run_case({
+        "kind": "reconnect", "task": install, "tasks": [install], "capture": failure,
+        "live": [{"session_id": install["sessionId"], "type": "download",
+                  "status": "running", "output_tail": SATISFIED}],
+    })
+    assert result == ["error", failure, 0, 0]
+
+
+def test_late_pane_cannot_erase_polled_exit_and_reopen_install():
+    install = install_task()
+    final = "DOWNLOAD_OK\n=== Process exited with code 0 ==="
+    result = run_case({
+        "kind": "reconnect", "task": install, "tasks": [install],
+        "capture": SATISFIED, "nextCapture": final,
+        "live": [{"session_id": install["sessionId"], "type": "download",
+                  "status": "completed", "exit_code": 0, "output_tail": final}],
+    })
+    assert result == ["done", final, 1]
+
+
+@pytest.mark.parametrize("code, status, refreshes", [(0, "done", 1), (1, "error", 0)])
+def test_running_poll_in_flight_cannot_undo_install_completion(code, status, refreshes):
+    install = install_task()
+    marker = "ERROR: No space left" if code else "DOWNLOAD_OK"
+    final = f"{marker}\n=== Process exited with code {code} ==="
+    result = run_case({
+        "kind": "reconnect", "task": install, "tasks": [install], "delayPoll": True,
+        "capture": final, "exitCode": code,
+        "live": [{"session_id": install["sessionId"], "type": "download",
+                  "status": "running", "output_tail": SATISFIED}],
+    })
+    assert result == [status, final, status, refreshes]
+
+
+def test_active_install_corrects_old_premature_finished_status():
+    install = {**install_task(SATISFIED), "status": "done"}
+    report = {"session_id": install["sessionId"], "type": "download"}
+    result = run_case({
+        "tasks": [install],
+        "polls": [[{**report, "status": "running"}], [{**report, "status": "completed"}]],
+    })
+    assert result == [["running", 0], ["done", 1]]
+
+
 SERVER = {**task('serve-owned'), 'type': 'serve', 'payload': {'repo_id': 'owned/fixture', '_cmd': 'llama-server --port 8080'}}
 
 

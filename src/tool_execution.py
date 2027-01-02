@@ -56,7 +56,9 @@ from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
     requires_filesystem_binding, resolve_filesystem_operation,
 )
-from src.agent_runtime.resources import ExternalResource, NativeBackendResource, ResourceIdentityError
+from src.agent_runtime.resources import (
+    ExternalResource, NativeBackendResource, RecordNotFoundError, ResourceIdentityError,
+)
 from src.agent_runtime.remote_resources import (
     active_backend_operation, bind_backend_operation, bind_backend_for_operation,
 )
@@ -1668,8 +1670,11 @@ async def _legacy_private_browser(operation, transport, *, progress_cb=None, ses
     try:
         if shared:
             async with live_browser.lock:
-                await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
-                result = await PrivateBrowserTool().execute(operation.input, ctx)
+                try:
+                    await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
+                    result = await PrivateBrowserTool().execute(operation.input, ctx)
+                finally:
+                    await live_browser.leave_agent_tab()
         else:
             result = await PrivateBrowserTool().execute(operation.input, ctx)
     except asyncio.CancelledError:
@@ -2033,8 +2038,12 @@ async def execute_tool_block(
         if not decision.allowed or decision.isolate_network:
             return blocked_tool_result(
                 transport, decision.reason or "This execution policy does not allow the browser.")
-        output = await _legacy_private_browser(
-            operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
+        token = _active_workspace.set(workspace or "")
+        try:
+            output = await _legacy_private_browser(
+                operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
+        finally:
+            _active_workspace.reset(token)
         # Like every other tool below: the page is outside content for the next call.
         security_context.observe_tool_result(operation.tool, output[1], operation.input)
         return output
@@ -2109,6 +2118,8 @@ async def execute_tool_block(
         return f"{transport}: BLOCKED", {
             "error": str(error), "exit_code": 1, "blocked": True,
             "failure_kind": "resource_identity_denied",
+            **({"record_not_found": True}
+               if isinstance(error, RecordNotFoundError) and operation.action in {"view", "get"} else {}),
             **({"policy": "exact_tool_approval"} if exact_approval is not None else {}),
         }
     resource_operation = None

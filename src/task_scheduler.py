@@ -60,9 +60,47 @@ def _background_owner_filter(column):
     return or_(column.is_(None), ~column.like("sft\\_%", escape="\\"))
 
 
+_CHECKIN_DATA_TAG_RE = re.compile(r"<\s*(?P<slash>/\s*)?untrusted_checkin_data\b", re.IGNORECASE)
+
+
+def _escape_checkin_data_tags(text: str) -> str:
+    """Neutralize embedded <untrusted_checkin_data> tags so hostile sources cannot close the block early."""
+    return _CHECKIN_DATA_TAG_RE.sub(
+        lambda m: f"&lt;{'/' if m.group('slash') else ''}untrusted_checkin_data",
+        text,
+    )
+
+
 def _utcnow() -> datetime:
     """Return naive UTC for task DB fields without using deprecated APIs."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _repeats(task) -> bool:
+    return ((getattr(task, "trigger_type", None) or "schedule") == "schedule"
+            and getattr(task, "schedule", None) not in (None, "once"))
+
+
+# "Remind me every Monday to water the plants" is about watering the plants.
+_TYPED_REMINDER = re.compile(
+    r"(?:please )?(?:remind (?:me|us)|send (?:me|us) a reminder)\b[^.!?,;]{0,60}?\b(?:to|that) (?P<about>[^.!?;]+)[.!]?",
+    re.I)
+
+
+def _due_prompt(task) -> str:
+    """The task's prompt, saying that its time has come.
+
+    The prompt keeps the words it was saved with. Without this, a run of
+    "Remind me every Monday to ..." schedules the same task again.
+    """
+    if not _repeats(task):
+        return task.prompt
+    from src.agent_runtime.authority import _task_request
+    reminder = _TYPED_REMINDER.fullmatch(" ".join(_task_request(task.prompt or "").split()))
+    if reminder:
+        from src.reminder_text import reminder_task_prompt
+        return reminder_task_prompt(reminder["about"].strip())
+    return f"{task.prompt}\n\n(This is already scheduled. Give me this time's message.)"
 
 
 # Shell/file tools a scheduled task's agent should be offered by default,
@@ -1263,6 +1301,7 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
+            skipped = ""
             from src.interactive_gate import bypass_foreground_gate, clear_foreground_gate_bypass
             if gate_foreground:
                 self._interruptible[asyncio.current_task()] = task.owner
@@ -1289,6 +1328,9 @@ class TaskScheduler:
                         outcome = result.outcome if isinstance(result, RunText) else None
                         actual_model = outcome.actual_model if outcome is not None else None
                         run.status = outcome.scheduler_status if outcome is not None else "success"
+                        skipped = outcome.skipped_steps if outcome is not None else ""
+                        if skipped:
+                            result = RunText(f"{result}\n\n_{skipped}_", outcome)
                         run.result = str(result)
                         # Retain the gate's reason and unverified distinction in
                         # the existing log column without changing run statuses.
@@ -1431,7 +1473,8 @@ class TaskScheduler:
                 self._log_to_assistant(db, task, run.result or "[success]")
 
             # Task chaining — trigger the next task on success
-            if run.status == "success" and task.then_task_id and not getattr(self, '_stopping', False):
+            if (run.status == "success" and not skipped and task.then_task_id
+                    and not getattr(self, '_stopping', False)):
                 chain_id = task.then_task_id
                 chain_task = db.query(ScheduledTask).filter(ScheduledTask.id == chain_id).first()
                 if not chain_task or chain_task.owner != task.owner:
@@ -1892,23 +1935,20 @@ class TaskScheduler:
         # source snapshots; the synthesis turn runs data-only (no tool calls)
         # with untrusted provenance metadata so hostile RSS/calendar/MCP text
         # cannot invoke tools, broaden capabilities, or satisfy approvals.
+        from src.prompt_security import untrusted_context_message
+
         data_dump = f"Current time: {time_str}\n\n"
         for key, val in raw.items():
             data_dump += f"--- {key} ---\n{val}\n\n"
 
-        untrusted_data_message = {
-            "role": "user",
-            "content": (
+        untrusted_data_message = untrusted_context_message(
+            "scheduled_checkin_data",
+            (
                 "<untrusted_checkin_data>\n"
-                f"{data_dump.strip()}\n"
+                f"{_escape_checkin_data_tags(data_dump.strip())}\n"
                 "</untrusted_checkin_data>"
             ),
-            "metadata": {
-                "trusted": False,
-                "tool_gate_untrusted": True,
-                "source": "scheduled_checkin_data",
-            },
-        }
+        )
 
         trusted_instructions = (
             f"{task.prompt}\n\n"
@@ -2051,7 +2091,10 @@ class TaskScheduler:
         # direct fallback) so time grounding is never lost on either path.
         tz_name = _resolve_task_timezone(db, task)
         try:
-            from src.user_time import current_datetime_context_message_for_tz
+            from src.user_time import current_datetime_context_message_for_tz, set_user_timezone
+            if tz_name:
+                # The calendar and the other tools answer in this zone too.
+                set_user_timezone(tz_name)
             _dt_msg: dict | None = current_datetime_context_message_for_tz(tz_name)
         except Exception:
             _dt_msg = None
@@ -2063,7 +2106,11 @@ class TaskScheduler:
         # or AUTH_ENABLED=false scheduled task would still see and call shell/
         # file tools after the operator disabled them globally, because the
         # prompt/schema/execution gates only enforce what is passed in.
-        disabled_tools: set[str] = set()
+        # No live chat shows a plan, and a refused call would mark the run as failed.
+        disabled_tools: set[str] = {"update_plan"}
+        if _repeats(task) and not re.search(r"\btasks?\b", task.prompt or "", re.I):
+            # Its words, such as "every Monday", would have it schedule itself again.
+            disabled_tools.add("manage_tasks")
         if crew and crew.enabled_tools:
             try:
                 enabled = json.loads(crew.enabled_tools)
@@ -2104,13 +2151,11 @@ class TaskScheduler:
         from src.agent_runtime.outcome import RunText
         outcome = result.outcome if isinstance(result, RunText) else None
 
-        # Strip the model's chain-of-thought before saving/delivering. Task
-        # output is LLM-only, so prose=True (which also removes untagged
-        # "The user wants me to…" reasoning) is safe here — without this the
-        # thinking leaked into the saved result.
+        # Only tagged reasoning is removed. Guessing it from the wording deleted
+        # the start of real results, such as "Based on the forecast, ...".
         try:
             from src.text_helpers import strip_think
-            result = strip_think(result or "", prose=True, prompt_echo=True).strip() or result
+            result = strip_think(result or "", prompt_echo=False).strip() or result
         except Exception:
             pass
 
@@ -2328,7 +2373,7 @@ class TaskScheduler:
         require_model_allowed_for_owner(task.owner, model)
 
         system_content = system_prompt or "You are a helpful assistant executing a scheduled task. Use available tools to complete the task thoroughly."
-        user_content = override_user_message or task.prompt
+        user_content = override_user_message or _due_prompt(task)
         # Build the message list. The datetime context message (user-role) is
         # inserted immediately before the task prompt so the system prefix stays
         # byte-identical and cacheable across runs (see issue #2927).

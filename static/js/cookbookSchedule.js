@@ -66,7 +66,7 @@ try { (function () {
   let _tasksMod = null;
   async function _getTasksMod() {
     if (_tasksMod) return _tasksMod;
-    try { _tasksMod = await import("/static/js/tasks.js?v=20261231release104"); } catch (_) {}
+    try { _tasksMod = await import("/static/js/tasks.js?v=20270102taskzone1"); } catch (_) {}
     return _tasksMod;
   }
   async function openTaskInTasksTab(taskId) {
