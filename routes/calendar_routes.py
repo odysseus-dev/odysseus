@@ -1901,6 +1901,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     async def export_ics(request: Request, cal_id: str):
         """Export a calendar as .ics file."""
         from fastapi.responses import Response
+        from icalendar import Timezone
 
         owner = _require_user(request)
         db = SessionLocal()
@@ -1917,13 +1918,23 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 "PRODID:-//Odysseus//Calendar//EN",
                 f"X-WR-CALNAME:{_ics_escape(cal.name)}",
             ]
+            # A repeating event recurs in its source zone: written in UTC, BYDAY
+            # lands on another weekday and the time drifts across DST.
+            zones = {ev.uid: _source_zone(ev) for ev in events if ev.rrule}
+            for tzid in sorted({zone.key for zone in zones.values() if zone}):
+                lines.append(Timezone.from_tzid(tzid).to_ical().decode().rstrip())
             for ev in events:
+                zone = zones.get(ev.uid)
                 lines.append("BEGIN:VEVENT")
                 lines.append(f"UID:{ev.uid}")
                 lines.append(f"SUMMARY:{_ics_escape(ev.summary or '')}")
                 if ev.all_day:
                     lines.append(f"DTSTART;VALUE=DATE:{ev.dtstart.strftime('%Y%m%d')}")
                     lines.append(f"DTEND;VALUE=DATE:{ev.dtend.strftime('%Y%m%d')}")
+                elif zone:
+                    for prop, value in (("DTSTART", ev.dtstart), ("DTEND", ev.dtend)):
+                        local = value.replace(tzinfo=timezone.utc).astimezone(zone)
+                        lines.append(f"{prop};TZID={zone.key}:{local.strftime('%Y%m%dT%H%M%S')}")
                 else:
                     _dt_suffix = "Z" if getattr(ev, "is_utc", False) else ""
                     lines.append(f"DTSTART:{ev.dtstart.strftime('%Y%m%dT%H%M%S')}{_dt_suffix}")
