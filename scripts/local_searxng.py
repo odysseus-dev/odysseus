@@ -7,6 +7,7 @@ SEARXNG_INSTANCE is on another computer or is already running.
 import io
 import json
 import os
+import platform
 import secrets
 import shutil
 import subprocess
@@ -67,6 +68,9 @@ def main(folder):
     settings = copy / "settings.yml"
     settings.write_text(settings_text(urlsplit(instance).port or 80), encoding="utf-8")
     env = {**os.environ, "SEARXNG_SETTINGS_PATH": str(settings), "PYTHONPATH": str(copy / "src"), "PYTHONUTF8": "1"}
+    if sys.platform == "darwin" and platform.machine() == "x86_64":
+        # curl_cffi's Intel build uses CoreFoundation without loading it, so SearXNG fails to import it.
+        env["DYLD_INSERT_LIBRARIES"] = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
     command = [str(python_in(copy)), "-m", "searx.webapp"]
     if os.name == "nt":
         return subprocess.call(command, env=env)
