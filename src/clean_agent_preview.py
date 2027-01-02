@@ -2692,6 +2692,16 @@ def prior_collection_repeat_answer(user_text, history):
     return renderer(payload, user_text=text) if renderer else str(payload).strip()
 
 
+# "What is left on it?" is about the note, "did that work?" about the operation.
+_ASKS_HOW_IT_WENT = re.compile(
+    r"\bdid(?:n['’]?t)?\b[^?!.]{0,40}\b(?:work|succeed|fail|launch|run|start|happen|finish|save|send|go\s+through)\b"
+    r"|\b(?:is|was|has)\b[^?!.]{0,30}\b(?:done|running|working|successful|saved|sent|finished|launched|started|failed)\b"
+    r"|\bwhat\b[^?!.]{0,12}\b(?:happened|wrong|error)\b"
+    r"|\bwhy\b[^?!.]{0,40}\b(?:not|fail(?:ed)?|error)\b|\bwhy\b[^?!.]{0,20}n['’]t\b|\bstatus\b", re.I)
+# The call was not run because its result was already there. Nothing went wrong.
+_REPEATED_CALL = ('This exact successful call already returned evidence.', 'An equivalent search already returned evidence.')
+
+
 def prior_failed_operation_answer(user_text, history):
     """Ground a referential status follow-up in the latest failed operation."""
     text = str(user_text or '')
@@ -2699,11 +2709,7 @@ def prior_failed_operation_answer(user_text, history):
         # "It is 5591" gives the detail that was missing. It does not ask what went wrong.
         (text.rstrip().endswith('?') or re.match(r"\W*(?:did|does|is|was|what|why|status)\b", text, re.I))
         and re.search(r'\b(?:that|it|the\s+(?:launch|run|operation|action|request))\b', text, re.I)
-        and re.search(
-            r"\b(?:did|does|is|was|what(?:['’]?s|\s+is|\s+would)|why|status|happen(?:ed)?)\b",
-            text,
-            re.I,
-        )
+        and _ASKS_HOW_IT_WENT.search(text)
         and not re.search(r'\b(?:retry|try|run|launch|do)\b[^?!.]{0,40}\bagain\b', text, re.I)
     ):
         return ''
@@ -2729,6 +2735,8 @@ def prior_failed_operation_answer(user_text, history):
         failed = isinstance(decoded, dict) and (
             decoded.get('error') or decoded.get('exit_code') not in (None, 0)
         )
+        if failed and str(decoded.get('error') or '').startswith(_REPEATED_CALL):
+            continue
         if failed:
             error = re.sub(r'\s+', ' ', str(decoded.get('error') or raw)).strip()
             latest_failure = (name, error[:500])
