@@ -293,7 +293,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_STRICT_SECURITY_TESTS` | *unset* | `tests/test_realesrgan_wheel_security.py` | Fail instead of skipping when optional build tools or caches are absent in security test suites. |
 | `ODYSSEUS_TEST_PG_URL` | *unset* | `tests/test_finding_a_revocation_race.py` (+1 more) | PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance. |
 | `ODYSSEUS_TEST_PYTHON` | `sys.executable` | `tests/test_settings_offline_upgrade_browser.py` | Python interpreter the browser end-to-end harness starts the app with. Unset uses the active interpreter, which is correct for normal test runs. |
-| `ODYSSEUS_TEST_STATIC_ORIGIN` | *unset* | `scripts/css_snapshot.py` (+4 more) | Origin an already-running static server is serving the repository from, so snapshot tooling reuses it instead of starting its own. |
+| `ODYSSEUS_TEST_STATIC_ORIGIN` | *unset* | `scripts/css_snapshot.py` (+5 more) | Origin an already-running static server is serving the repository from, so snapshot tooling reuses it instead of starting its own. |
 | `ODYSSEUS_TEST_STATIC_PORT` | *unset* | `tests/conftest.py` | Fixed port for the test suite's static server. Unset takes an ephemeral port, which is what keeps parallel runs from colliding. |
 | `ODYSSEUS_TINY_MODEL_PATH` | *unset* | `scripts/odysseus_related_flow_audit.py` | Path to a local compact model GGUF file used in Cookbook serve lifecycle audit flows. |
 | `ODYSSEUS_VALIDATION_DIR` | *unset* | `scripts/run_real_playwright_validation.py` | Directory where real application Playwright validation artifacts and reports are written. |
