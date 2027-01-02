@@ -121,7 +121,7 @@ function _wireServerColorPicker(entry) {
 // Pre-launch: ask the deps API whether the chosen backend is present on
 // the target server and new enough for the model. Returns true if it's good to
 // go, false if we should block and route the user into Dependencies.
-async function _ensureBackendInstalled(runBackend, host, port, envPath, modelData) {
+async function _ensureBackendInstalled(runBackend, host, port, envPath, platform, modelData) {
   const modelName = typeof modelData === 'string' ? modelData : modelData?.name;
   const pkgName = _dependencyPkgForModel(runBackend, modelData);
   if (!pkgName) return true; // unknown backend — don't block
@@ -133,6 +133,7 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
+      if (platform) params.set('platform', platform);
     }
     if (envPath) params.set('venv', envPath);
     const r = await _fetchHwfitWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params : ''));
@@ -1941,6 +1942,7 @@ export function _expandModelRow(row, modelData) {
         host,
         (_srv && _srv.port) || undefined,
         _envState.envPath || '',
+        (_srv && _srv.platform) || _envState.platform || '',
         modelData,
       );
       if (!_ok) {
