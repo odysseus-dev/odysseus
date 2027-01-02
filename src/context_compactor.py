@@ -1117,6 +1117,11 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
             low = middle + 1
     convo_msgs = prior_convo[cuts[low]:] + current_tail
 
+    # The comparisons below include the protected messages again in
+    # estimate_tokens(), so put their allowance back into the budget instead of
+    # counting protected tokens twice.
+    budget += protected_tokens
+
     # If the current request + tool tail is still too large, shrink that tail
     # instead of dropping the latest user turn. Native tool responses can be
     # huge (web search/fetch), and preserving a truncated source block is better
