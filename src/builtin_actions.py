@@ -1632,6 +1632,23 @@ def _daily_brief_local_start(event, tz=None):
     return start
 
 
+def _daily_brief_occurrences(event, start, end):
+    """The event's dates in [start, end), with repeats worked out as in the Calendar."""
+    from types import SimpleNamespace
+
+    from routes.calendar_routes import _expand_rrule
+
+    if (event.rrule or "").strip():
+        try:
+            return [
+                SimpleNamespace(**{**repeat, "dtstart": datetime.fromisoformat(repeat["dtstart"])})
+                for repeat in _expand_rrule(event, start, end)
+            ]
+        except Exception as e:
+            logger.warning(f"daily_brief: repeats of event {event.uid} could not be worked out: {e}")
+    return [event] if event.dtend > start else []
+
+
 def _is_calendar_reminder_note(note) -> bool:
     """A note the calendar wrote as an event's reminder (src/tools/calendar.py, routes/calendar_routes.py)."""
     return getattr(note, "source", None) == "calendar" or (
@@ -1643,7 +1660,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
     """Build a short morning digest: today's calendar events, unread email count
     + top-N senders/subjects, active todos."""
     try:
-        from datetime import datetime as _dt, timedelta as _td
+        from datetime import timedelta as _td
         import json as _json
 
         from core.database import SessionLocal, CalendarEvent, CalendarCal, Note
@@ -1651,7 +1668,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         from sqlalchemy import and_, or_
 
         # ----- Calendar: today's events -----
-        today = _dt.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         tomorrow = today + _td(days=1)
         utc_today = _daily_brief_utc_boundary(today)
         utc_tomorrow = _daily_brief_utc_boundary(tomorrow)
@@ -1672,19 +1689,22 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
                         CalendarEvent.is_utc.is_(True),
                         CalendarEvent.all_day.is_not(True),
                         CalendarEvent.dtstart < utc_tomorrow,
-                        CalendarEvent.dtend > utc_today,
+                        or_(CalendarEvent.dtend > utc_today, CalendarEvent.rrule != ""),
                     ),
                     and_(
                         or_(CalendarEvent.is_utc.is_not(True), CalendarEvent.all_day.is_(True)),
                         CalendarEvent.dtstart < tomorrow,
-                        CalendarEvent.dtend > today,
+                        or_(CalendarEvent.dtend > today, CalendarEvent.rrule != ""),
                     ),
                 ),
                 CalendarEvent.status != "cancelled",
             )
             if owner:
                 ev_q = owner_filter(ev_q, CalendarCal, owner, include_shared=_allow_null)
-            events = ev_q.all()
+            events = []
+            for row in ev_q.all():
+                window = (utc_today, utc_tomorrow) if row.is_utc and not row.all_day else (today, tomorrow)
+                events.extend(_daily_brief_occurrences(row, *window))
             events.sort(key=_daily_brief_local_start)
             # ----- Notes: pinned + non-archived todos with at least one undone item -----
             n_q = db.query(Note).filter(Note.archived == False)  # noqa: E712
