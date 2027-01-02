@@ -1148,20 +1148,53 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     return result
 
 
-def _summary_is_untrusted(messages) -> bool:
-    """Derive only positive provenance from the observations being summarized."""
-    from src.background_tool_jobs import background_result_context
-    from src.tool_capabilities import messages_contain_external_untrusted_context
-    from src.tool_history import CONTEXT_SOURCES_KEY, project_tool_history
+def _summary_provenance(messages) -> tuple[bool, bool]:
+    """Return ``(untrusted, outside_text)`` derived from summarized observations.
 
-    if messages_contain_external_untrusted_context(project_tool_history(messages)):
-        return True
+    ``untrusted`` stays True whenever any tool result, saved memory, or untrusted
+    context was summarized (preserving guard-on protection). ``outside_text`` is
+    True unless every summarized source is strictly own/saved-memory context that
+    does not arm guard-off command/file prompts.
+    """
+    from src.background_tool_jobs import background_result_context
+    from src.tool_capabilities import (
+        ToolRunSecurityContext,
+        _asks_before_commands,
+        messages_contain_external_untrusted_context,
+    )
+    from src.tool_history import (
+        CONTEXT_SOURCES_KEY,
+        _compact_trace_gate_sources,
+        project_tool_history,
+    )
+
+    untrusted = False
+    outside_text = False
+    projected = project_tool_history(messages)
+    if messages_contain_external_untrusted_context(projected):
+        untrusted = True
+        sec = ToolRunSecurityContext()
+        sec.observe_messages(projected)
+        if sec.outside_text_seen_for_commands:
+            outside_text = True
+    if messages_contain_external_untrusted_context(messages):
+        untrusted = True
+        raw_sec = ToolRunSecurityContext()
+        raw_sec.observe_messages(messages)
+        if raw_sec.outside_text_seen_for_commands:
+            outside_text = True
+
     for message in messages:
         metadata = message.get("metadata") or {}
         trace = metadata.get("clean_v3_turn")
         if isinstance(trace, list):
             if messages_contain_external_untrusted_context(trace):
-                return True
+                untrusted = True
+                trace_sec = ToolRunSecurityContext()
+                trace_sec.observe_messages(trace)
+                if trace_sec.outside_text_seen_for_commands:
+                    outside_text = True
+            has_trace_tool_or_carried = False
             for part in trace:
                 if not isinstance(part, dict):
                     continue
@@ -1170,17 +1203,45 @@ def _summary_is_untrusted(messages) -> bool:
                     part.get("role") == "assistant" and isinstance(carried, list)
                     and any(isinstance(source, str) and source.strip() for source in carried)
                 ):
-                    return True
-        if (background_result_context(metadata) or metadata.get("replayed_gate_sources")
-                or metadata.get(CONTEXT_SOURCES_KEY)):
-            return True
-    return False
+                    untrusted = True
+                    has_trace_tool_or_carried = True
+            if has_trace_tool_or_carried and not outside_text:
+                used = _compact_trace_gate_sources(message)
+                if not used or any(_asks_before_commands(src) for src in used):
+                    outside_text = True
+        if background_result_context(metadata):
+            untrusted = True
+            outside_text = True
+        for key in ("replayed_gate_sources", CONTEXT_SOURCES_KEY):
+            raw_sources = metadata.get(key)
+            if raw_sources:
+                untrusted = True
+                if not isinstance(raw_sources, (list, tuple)):
+                    outside_text = True
+                else:
+                    cleaned = [s.strip() for s in raw_sources if isinstance(s, str) and s.strip()]
+                    if not cleaned or len(cleaned) != len(raw_sources) or any(
+                        _asks_before_commands(src) for src in cleaned
+                    ):
+                        outside_text = True
+    return untrusted, (outside_text if untrusted else False)
 
 
-def _summary_gate_metadata(untrusted: bool) -> dict:
+def _summary_is_untrusted(messages) -> bool:
+    """Derive only positive provenance from the observations being summarized."""
+    untrusted, _ = _summary_provenance(messages)
+    return untrusted
+
+
+def _summary_gate_metadata(untrusted: bool, *, outside_text: bool = True) -> dict:
     # Build these fields from scratch. No approval state or caller authority
     # travels with the summary, and removing the summary removes its marker.
-    return {"trusted": False, "source": "compacted tool context", "tool_gate_untrusted": True} if untrusted else {}
+    if not untrusted:
+        return {}
+    from src.tool_capabilities import COMPACTED_OWN_CONTEXT_SOURCE
+
+    source = "compacted tool context" if outside_text else COMPACTED_OWN_CONTEXT_SOURCE
+    return {"trusted": False, "source": source, "tool_gate_untrusted": True}
 
 
 def _required_compaction_indices(
@@ -1519,7 +1580,7 @@ async def maybe_compact(
     ):
         return messages, context_length, False
 
-    summary_untrusted = _summary_is_untrusted([*replaced, *older])
+    summary_untrusted, summary_outside_text = _summary_provenance([*replaced, *older])
     kept_system_msgs = [msg for msg in system_msgs if msg not in replaced]
     summary_msg = {
         "role": "system",
@@ -1527,7 +1588,7 @@ async def maybe_compact(
     }
 
     if summary_untrusted:
-        summary_msg["metadata"] = _summary_gate_metadata(True)
+        summary_msg["metadata"] = _summary_gate_metadata(True, outside_text=summary_outside_text)
     if safe_mode:
         summary_msg.setdefault("metadata", {}).update(
             compacted=True, untrusted_context=True, execution_authority=False,
@@ -1543,6 +1604,7 @@ async def maybe_compact(
             "split_point": split_point,
             "summary": summary,
             "summary_untrusted": summary_untrusted,
+            "summary_outside_text": summary_outside_text,
             "system_msg_count": len(system_msgs),
             "history_split_index": history_split_index,
             "replaced_summaries": len(replaced),
@@ -1563,6 +1625,7 @@ async def maybe_compact(
             summary,
             system_msg_count=len(system_msgs),
             summary_untrusted=summary_untrusted,
+            summary_outside_text=summary_outside_text,
             history_split_index=history_split_index,
             replaced_summaries=len(replaced),
             planned_state=planned_state,
@@ -1615,6 +1678,7 @@ def apply_compaction_state(
     call_kwargs: Dict[str, Any] = {
         "system_msg_count": system_msg_count if isinstance(system_msg_count, int) else 0,
         "summary_untrusted": state.get("summary_untrusted") is True,
+        "summary_outside_text": state.get("summary_outside_text") if isinstance(state.get("summary_outside_text"), bool) else None,
         "history_split_index": history_split_index if isinstance(history_split_index, int) else None,
         "nondestructive": nondestructive,
         "replaced_summaries": state.get("replaced_summaries", 0),
@@ -1642,6 +1706,7 @@ def _update_session_history(
     system_msg_count: int = 0,
     summary_untrusted: bool = False,
     *,
+    summary_outside_text: Optional[bool] = None,
     history_split_index: Optional[int] = None,
     replaced_summaries: int = 0,
     planned_state: Optional[Dict[str, Any]] = None,
@@ -1729,6 +1794,12 @@ def _update_session_history(
         if not summarized:
             return False
         summary = normalize_compaction_summary(summary)
+        summarized_untrusted, summarized_outside = _summary_provenance([records[i] for i in summarized])
+        effective_untrusted = summary_untrusted or summarized_untrusted
+        effective_outside = (
+            summarized_outside
+            or (summary_untrusted and summary_outside_text is not False)
+        )
         summary_msg = ChatMessage(
             role="system",
             content=f"[Conversation summary]\n{summary}",
@@ -1737,7 +1808,7 @@ def _update_session_history(
                 "summarized_count": len(summarized),
                 "untrusted_context": True,
                 "execution_authority": False,
-                **_summary_gate_metadata(summary_untrusted or _summary_is_untrusted([records[i] for i in summarized])),
+                **_summary_gate_metadata(effective_untrusted, outside_text=effective_outside),
             },
         )
         projected_history = history[:real_system_count] + [summary_msg] + [
@@ -1776,6 +1847,16 @@ def _update_session_history(
         if _msg_metadata(m).get("source") == "slash"
     ]
     summary = normalize_compaction_summary(summary)
+    summarized_untrusted, summarized_outside = _summary_provenance([
+        item.to_dict() if hasattr(item, "to_dict") else item
+        for item in [*earlier, *session.history[real_system_count:effective_split]]
+        if _msg_metadata(item).get("source") != "slash"
+    ])
+    effective_untrusted = summary_untrusted or summarized_untrusted
+    effective_outside = (
+        summarized_outside
+        or (summary_untrusted and summary_outside_text is not False)
+    )
     summary_msg = ChatMessage(
         role="system",
         content=f"[Conversation summary]\n{summary}",
@@ -1784,14 +1865,7 @@ def _update_session_history(
             "summarized_count": effective_split - real_system_count - len(excluded_prefix) + sum(
                 _msg_metadata(m).get("summarized_count") or 0 for m in earlier
             ),
-            **_summary_gate_metadata(
-                summary_untrusted
-                or _summary_is_untrusted([
-                    item.to_dict() if hasattr(item, "to_dict") else item
-                    for item in [*earlier, *session.history[real_system_count:effective_split]]
-                    if _msg_metadata(item).get("source") != "slash"
-                ])
-            ),
+            **_summary_gate_metadata(effective_untrusted, outside_text=effective_outside),
         },
     )
     new_history = system_prefix + [summary_msg] + excluded_prefix + recent_history

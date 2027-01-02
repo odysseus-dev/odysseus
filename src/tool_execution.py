@@ -2032,7 +2032,10 @@ async def execute_tool_block(
             decision = security_context.decision_for(operation.tool, operation.input)
         if not decision.allowed or decision.isolate_network:
             return blocked_tool_result(
-                transport, decision.reason or "This execution policy does not allow the browser.")
+                transport,
+                decision.reason or "This execution policy does not allow the browser.",
+                guard_enabled=(bool(getattr(decision, "guard_enabled", True)) if not decision.allowed else False),
+            )
         output = await _legacy_private_browser(
             operation, transport, progress_cb=progress_cb, session_id=session_id, owner=owner)
         # Like every other tool below: the page is outside content for the next call.
@@ -2330,6 +2333,7 @@ async def execute_tool_block(
             return blocked_tool_result(
                 getattr(block, "tool_type", None),
                 decision.reason or "Tool blocked by external-context policy.",
+                guard_enabled=bool(getattr(decision, "guard_enabled", True)),
             )
         isolate_network = isolate_network or bool(getattr(decision, "isolate_network", False))
     if not approval_claimed and not authority.permits(operation, allow_autonomy=allow_autonomy):

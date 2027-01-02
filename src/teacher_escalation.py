@@ -328,6 +328,7 @@ async def run_teacher_inline(
     delegated_credential: bool = False,
     external_origin_seen: Optional[bool] = None,
     inherited_sources: tuple[str, ...] = (),
+    replayed_outside_text: Optional[bool] = None,
     own_data_read: bool = False,
 ):
     """Yield the teacher's turn as SSE events, live in the student's chat stream."""
@@ -399,6 +400,7 @@ async def run_teacher_inline(
             external_untrusted_context_seen=external_untrusted_context_seen,
             external_origin_seen=external_origin_seen,
             inherited_sources=inherited_sources,
+            replayed_outside_text=replayed_outside_text,
             own_data_read=own_data_read,
             client_runtime_context=deepcopy(client_runtime_context),
             plan_mode=plan_mode,

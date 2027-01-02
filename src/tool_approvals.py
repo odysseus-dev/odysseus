@@ -126,6 +126,7 @@ def _binding_payload(
     continuation_query: Any,
     external_origin_seen: bool = True,
     external_sources: Any = (),
+    replayed_outside_text: Optional[bool] = None,
     private_read_after_outside: bool = False,
     effects: tuple[str, ...],
     result_integrity: str,
@@ -159,6 +160,11 @@ def _binding_payload(
         # A card without names counts as outside text.
         "external_sources": (list(external_sources or ("prior tool results",))
                              if external_untrusted_context_seen else []),
+        **(
+            {"replayed_outside_text": bool(replayed_outside_text)}
+            if replayed_outside_text is not None
+            else {}
+        ),
         "private_read_after_outside": (
             bool(external_untrusted_context_seen) and bool(private_read_after_outside)
         ),
@@ -249,6 +255,7 @@ class PendingToolApproval:
     external_origin_seen: bool = True
     # Names of the untrusted text that the run had seen when it asked.
     external_sources: tuple[str, ...] = ()
+    replayed_outside_text: Optional[bool] = None
     private_read_after_outside: bool = False
     # In-process presentation and evidence carried by this exact card.
     # This field does not contribute to any approval match or grant.
@@ -420,6 +427,7 @@ class ExactToolApproval:
             ),
             external_origin_seen=self.pending.external_origin_seen,
             external_sources=self.pending.external_sources,
+            replayed_outside_text=self.pending.replayed_outside_text,
             private_read_after_outside=self.pending.private_read_after_outside,
             selected_tools=self.pending.selected_tools,
             continuation_query=self.pending.continuation_query,
@@ -522,6 +530,7 @@ class ToolApprovalStore:
         capabilities: ToolCapabilities,
         external_origin_seen: bool = True,
         external_sources: Any = (),
+        replayed_outside_text: Optional[bool] = None,
         private_read_after_outside: bool = False,
         request_text: Any = "",
         request_authority: RequestAuthority | None = None,
@@ -643,6 +652,7 @@ class ToolApprovalStore:
             external_untrusted_context_seen=external_untrusted_context_seen,
             external_origin_seen=external_origin_seen,
             external_sources=external_sources,
+            replayed_outside_text=replayed_outside_text,
             private_read_after_outside=private_read_after_outside,
             selected_tools=selected_tools,
             continuation_query=continuation_query,
@@ -677,6 +687,11 @@ class ToolApprovalStore:
             ],
             external_origin_seen=payload["external_origin_seen"],
             external_sources=tuple(payload["external_sources"]),
+            replayed_outside_text=(
+                bool(payload["replayed_outside_text"])
+                if "replayed_outside_text" in payload
+                else None
+            ),
             private_read_after_outside=payload["private_read_after_outside"],
             effects=effects,
             result_integrity=result_integrity,
@@ -824,11 +839,20 @@ class ToolApprovalStore:
     ) -> tuple[bool, bool, tuple[str, ...], bool]:
         """``retire_for_session_with_sources``, also returning whether the
         retired run had read private data after outside text."""
+        return self.retire_for_session_with_full_provenance(owner=owner, session_id=session_id)[:4]
+
+    def retire_for_session_with_full_provenance(
+        self, *, owner: Any, session_id: Any,
+    ) -> tuple[bool, bool, tuple[str, ...], bool, Optional[bool]]:
+        """``retire_for_session_with_provenance``, also returning whether a
+        retired replayed turn carried outside text."""
+        from src.tool_capabilities import _REPLAYED_TURN_SOURCE
+
         now = time.time()
         normalized_owner = _normalized_owner(owner)
         normalized_session = str(session_id or "")
         if not normalized_session:
-            return False, False, (), False
+            return False, False, (), False, None
         with self._lock:
             self._purge_expired_locked(now)
             retired = [
@@ -842,11 +866,26 @@ class ToolApprovalStore:
             for pending in retired:
                 self._pending.pop(pending.approval_id, None)
         tainted = [pending for pending in retired if pending.external_untrusted_context_seen]
+        if not tainted:
+            replayed_outside: Optional[bool] = None
+        else:
+            replayed_outside = any(
+                pending.replayed_outside_text is True
+                or (
+                    pending.replayed_outside_text is None
+                    and any(
+                        str(src).strip().casefold() == _REPLAYED_TURN_SOURCE
+                        for src in pending.external_sources
+                    )
+                )
+                for pending in tainted
+            )
         return (
             bool(tainted),
             any(pending.external_origin_seen for pending in tainted),
             tuple(source for pending in tainted for source in pending.external_sources),
             any(pending.private_read_after_outside for pending in tainted),
+            replayed_outside,
         )
 
 
