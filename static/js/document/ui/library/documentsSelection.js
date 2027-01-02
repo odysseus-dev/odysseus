@@ -12,6 +12,7 @@ export function createDocumentsSelection(deps) {
     getApiBase,
     getDocsList,
     isArchivedView,
+    isClosed = () => false,
     renderGrid,
     fetchDocuments,
     importDocument,
@@ -71,6 +72,7 @@ export function createDocumentsSelection(deps) {
   }
 
   function exitSelectMode() {
+    if (isClosed()) return;
     _selectMode = false;
     _selectedIds.clear();
     const bulkBar = document.getElementById('doclib-bulk-bar');
@@ -157,6 +159,7 @@ export function createDocumentsSelection(deps) {
     }
 
     for (const id of deletedIds) {
+      if (isClosed()) break;
       const card = document.querySelector(`.doclib-card[data-doc-id="${CSS.escape(String(id))}"]`);
       if (card) card.classList.add('doclib-card-deleting');
     }

@@ -310,17 +310,12 @@ function _setupModalDrag(modal) {
 }
 
 export function openLibrary(opts) {
-  if (_libraryOpen) {
-    // Recover from stuck state: swipe-to-dismiss in ui.js adds .hidden without
-    // calling closeLibrary, so _libraryOpen can stay true when modal is gone.
-    const existing = document.getElementById('doclib-modal');
-    if (!existing || existing.classList.contains('hidden')) {
-      if (existing) existing.remove();
-      _libraryOpen = false;
-    } else {
-      return;
-    }
-  }
+  const existing = document.getElementById('doclib-modal');
+  if (_libraryOpen && existing && !existing.classList.contains('hidden')) return;
+  // A swipe may hide the modal without running its close handler. A quick
+  // reopen can also find a closing modal whose grid still has the same ID.
+  existing?.remove();
+  if (_libraryOpen) closeLibrary();
   _libraryOpen = true;
 
   const modal = document.createElement('div');

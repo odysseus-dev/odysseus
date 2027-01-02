@@ -477,6 +477,106 @@ describe('documentsSelection', () => {
   });
 });
 
+describe('Documents tab loading', () => {
+  async function setup(fetch) {
+    const { exports: mod, document: doc } = await loadLibraryModule('documentsView.js', {
+      globals: { fetch },
+      stubs: { '/static/js/spinner.js': { default: { createLoadingRow: () => makeFakeElement() } } },
+    });
+    const grid = doc._register('doclib-grid', doc.createElement('div'));
+    const view = mod.createDocumentsView({ getApiBase: () => '', esc: escHtml });
+    view.resetForOpen();
+    return { grid, view, doc };
+  }
+
+  const empty = { ok: true, json: async () => ({ documents: [], total: 0, languages: {}, session_count: 0 }) };
+
+  for (const status of [401, 503, 'offline']) {
+    it(`offers retry after ${status} and shows the empty state only after success`, async () => {
+      let calls = 0;
+      const { grid, view } = await setup(async () => {
+        if (++calls > 1) return empty;
+        if (status === 'offline') throw new Error('offline');
+        return { ok: false, status };
+      });
+      await view.fetchDocuments(false);
+      assert.doesNotMatch(grid.innerHTML, /No documents yet/);
+      const retry = grid.querySelector('.memory-toolbar-btn');
+      assert.equal(retry?.textContent, 'Retry');
+      retry.click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(calls, 2);
+      assert.match(grid.innerHTML, /No documents yet/);
+    });
+  }
+
+  it('ignores a response from a closed Library when a new view owns the grid', async () => {
+    let finish;
+    const { grid, view } = await setup(() => new Promise(resolve => { finish = resolve; }));
+    const pending = view.fetchDocuments(false);
+    view.cleanupOnClose();
+    grid.innerHTML = 'Reopened documents';
+    finish(empty);
+    await pending;
+    assert.equal(grid.innerHTML, 'Reopened documents');
+  });
+
+  it('does not let pagination replace an in-flight refresh', async () => {
+    let finish;
+    let calls = 0;
+    const { view } = await setup(() => {
+      if (++calls === 2) return new Promise(resolve => { finish = resolve; });
+      return empty;
+    });
+    await view.fetchDocuments(false);
+    const refresh = view.fetchDocuments(false);
+    await view.fetchDocuments(true);
+    finish(empty);
+    await refresh;
+    assert.equal(calls, 2);
+  });
+
+  it('does not display an empty library while a first load is pending', async () => {
+    let finish;
+    const { view, grid } = await setup(() => new Promise(resolve => { finish = resolve; }));
+    const pending = view.fetchDocuments(false);
+    view.selection.enterSelectMode();
+    assert.doesNotMatch(grid.innerHTML, /No documents yet/);
+    finish(empty);
+    await pending;
+    assert.match(grid.innerHTML, /No documents yet/);
+  });
+
+  it('keeps a late archive from resetting the reopened Library', async () => {
+    let finish;
+    const { view, grid, doc } = await setup(url => url.includes('/archive?')
+      ? new Promise(resolve => { finish = resolve; })
+      : empty);
+    view.selection.enterSelectMode();
+    view.selection.add('demo');
+    const pending = view.selection.bulkArchive();
+    view.cleanupOnClose();
+    const selectAll = doc._register('doclib-select-all', doc.createElement('input'));
+    selectAll.checked = true;
+    grid.innerHTML = 'Reopened documents';
+    finish({ ok: true });
+    await pending;
+    assert.equal(grid.innerHTML, 'Reopened documents');
+    assert.equal(selectAll.checked, true);
+  });
+
+  it('ignores a stale failure after a successful refresh', async () => {
+    let finish;
+    const { grid, view } = await setup(() => finish ? empty : new Promise(resolve => { finish = resolve; }));
+    const first = view.fetchDocuments(false);
+    await view.fetchDocuments(false);
+    finish({ ok: false, status: 503 });
+    await first;
+    assert.match(grid.innerHTML, /No documents yet/);
+    assert.equal(grid.querySelector('.memory-toolbar-btn'), null);
+  });
+});
+
 describe('documentsView search highlighting & counters', () => {
   it('escapes HTML before applying multi-term search highlight marks', async () => {
     const { exports: mod } = await loadLibraryModule('documentsView.js');
