@@ -21,7 +21,7 @@
  *   defaultId?: string,
  *   compact?: boolean,
  * }} opts
- * @returns {{ dock: HTMLDivElement, show: (id: string) => void, readonly activeId: string|null }}
+ * @returns {{ dock: HTMLDivElement, show: (id: string) => void, mount: () => void, readonly activeId: string|null }}
  */
 export function buildDock({ entries = [], persistKey = 'ge-dock-active', defaultId = null, compact = false, onCloseGroup = null, signal } = {}) {
   const dock = document.createElement('div');
@@ -54,6 +54,15 @@ export function buildDock({ entries = [], persistKey = 'ge-dock-active', default
       : fallback;
     activeByGroup.set(group.name, pick);
   });
+
+  // The phone sheet and the desktop dock share the same panel elements, so the
+  // one in use takes them.
+  const mount = () => {
+    for (const { id, element } of entries) {
+      const panel = dock.querySelector(`.ge-dock-panel[data-panel="${id}"]`);
+      if (element && panel && element.parentElement !== panel) panel.appendChild(element);
+    }
+  };
 
   let activeId = null;
   const persist = () => {
@@ -159,7 +168,7 @@ export function buildDock({ entries = [], persistKey = 'ge-dock-active', default
     select.addEventListener('change', () => applyFlat(select.value));
     const initial = defaultId || entries[0]?.id || null;
     if (initial) { select.value = initial; applyFlat(initial); }
-    return { dock, show, get activeId() { return activeId; } };
+    return { dock, show, mount, get activeId() { return activeId; } };
   }
 
   // Stacked mode: one `.ge-dock-group` per panel group, with a drag
@@ -435,6 +444,7 @@ export function buildDock({ entries = [], persistKey = 'ge-dock-active', default
   return {
     dock,
     show,
+    mount,
     get activeId() { return activeId; },
   };
 }

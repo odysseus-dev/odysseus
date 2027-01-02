@@ -1723,6 +1723,7 @@ export function createLayerPanelRenderer(deps) {
         copy.locks = normalizeLayerLocks(layer.locks);
         copy.clipped = !!layer.clipped;
         copy.blendMode = layer.blendMode || 'source-over';
+        copy.blendIf = layer.blendIf ? { ...layer.blendIf } : null;
         copy.kind = layer.kind || 'raster';
         copy.text = layer.text ? JSON.parse(JSON.stringify(layer.text)) : null;
         copy.shape = layer.shape ? JSON.parse(JSON.stringify(layer.shape)) : null;

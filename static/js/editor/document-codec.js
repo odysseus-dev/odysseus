@@ -5,6 +5,7 @@
  * Keeping a second hand-written layer shape is how masks and adjustments were
  * previously dropped when a document was reopened.
  */
+import { normalizeBlendIf } from './blend-if.js';
 import { normalizeAdjustmentData } from './adjustment-layer.js';
 import { normalizeEffect } from './effects.js';
 import { normalizeMaskDensity, normalizeMaskFeather } from './mask-utils.js';
@@ -397,6 +398,7 @@ export function prepareEditorDocument(raw) {
       },
       clipped: !!source.clipped,
       blendMode,
+      blendIf: normalizeBlendIf(source.blendIf),
       kind: textIsValid ? 'text' : (shapeIsValid ? 'shape' : (placedIsValid ? 'placed' : (adjustmentIsValid ? 'adjustment' : 'raster'))),
       text: textIsValid ? source.text : null,
       shape: shapeIsValid ? source.shape : null,
@@ -694,6 +696,7 @@ export function serializeEditorDocument(state, extras = {}) {
       clipped: !!layer.clipped,
       isBase: !!layer.isBase,
       blendMode: layer.blendMode || 'source-over',
+      blendIf: normalizeBlendIf(layer.blendIf),
       kind: layer.kind || 'raster',
       text: cloneDocumentValue(layer.text, null),
       shape: cloneDocumentValue(layer.shape, null),

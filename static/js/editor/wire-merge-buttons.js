@@ -64,6 +64,7 @@ export function mergeLayerDownAtIndex(idx, renderLayer = null) {
   lower.opacity = 1;
   lower.visible = true;
   lower.blendMode = 'source-over';
+  lower.blendIf = null;
   state.layerOffsets.set(lower.id, { x: 0, y: 0 });
   _markBakedRaster(lower);
   state.layers.splice(idx, 1);
@@ -90,6 +91,7 @@ export function mergeLayersByIds(ids, renderLayer = null) {
   base.opacity = 1;
   base.visible = true;
   base.blendMode = 'source-over';
+  base.blendIf = null;
   state.layerOffsets.set(base.id, { x: 0, y: 0 });
   _markBakedRaster(base);
   for (const layer of state.layers) {
@@ -141,6 +143,7 @@ export function wireMergeButtons({ saveState, createLayer, renderLayerPanel, com
     base.opacity = 1;
     base.visible = true;
     base.blendMode = 'source-over';
+    base.blendIf = null;
     state.layerOffsets.set(base.id, { x: 0, y: 0 });
     _markBakedRaster(base);
     // Free offset entries for the discarded layers; keep base.

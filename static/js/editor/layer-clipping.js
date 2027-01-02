@@ -1,6 +1,6 @@
 /** Alpha clipping for flat layer stacks and isolated groups. */
 
-import { blendDraw } from './blend-modes.js';
+import { drawBlendedLayer } from './blend-if.js';
 
 function scopeByLayer(editorState) {
   const scopes = new Map();
@@ -65,7 +65,7 @@ export function drawLayerStack(target, editorState, layers, renderLayer, renderA
   const drawNormal = layer => {
     if (!layer.visible) return;
     const offset = editorState.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-    blendDraw(target, renderLayer(layer), layer.blendMode, layer.opacity, offset.x, offset.y);
+    drawBlendedLayer(target, renderLayer(layer), layer, offset.x, offset.y);
   };
   for (const layer of layers) {
     if (layer.kind === 'adjustment' && renderAdjustment) {
@@ -90,7 +90,7 @@ export function drawLayerStack(target, editorState, layers, renderLayer, renderA
     const baseOffset = editorState.layerOffsets.get(base.id) || { x: 0, y: 0 };
     scratchCtx.drawImage(renderLayer(base), baseOffset.x, baseOffset.y);
     scratchCtx.globalCompositeOperation = 'source-over';
-    blendDraw(target, scratch, layer.blendMode, layer.opacity, 0, 0);
+    drawBlendedLayer(target, scratch, layer);
   }
   target.globalAlpha = 1;
   target.globalCompositeOperation = 'source-over';
@@ -104,7 +104,7 @@ export async function drawLayerStackAsync(target, editorState, layers, renderLay
     const offset = editorState.layerOffsets.get(layer.id) || { x: 0, y: 0 };
     const rendered = await renderLayer(layer);
     if (!shouldContinue() || !rendered) return;
-    blendDraw(target, rendered, layer.blendMode, layer.opacity, offset.x, offset.y);
+    drawBlendedLayer(target, rendered, layer, offset.x, offset.y);
   };
   for (const layer of layers) {
     if (!shouldContinue()) return;
@@ -133,7 +133,7 @@ export async function drawLayerStackAsync(target, editorState, layers, renderLay
     const baseOffset = editorState.layerOffsets.get(base.id) || { x: 0, y: 0 };
     scratchCtx.drawImage(renderedBase, baseOffset.x, baseOffset.y);
     scratchCtx.globalCompositeOperation = 'source-over';
-    blendDraw(target, scratch, layer.blendMode, layer.opacity, 0, 0);
+    drawBlendedLayer(target, scratch, layer);
   }
   target.globalAlpha = 1;
   target.globalCompositeOperation = 'source-over';

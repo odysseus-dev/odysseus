@@ -153,6 +153,7 @@ import { wireCanvasEvents } from './editor/canvas-events.js?v=20261231release104
 import { buildRightPanel } from './editor/build/right-panel.js';
 import * as panelVisibility from './editor/panel-visibility.js';
 import { createColorPanels } from './editor/panels/panels.js';
+import { normalizeBlendIf } from './editor/blend-if.js';
 import { createStudioPanels } from './editor/panels/studio-panels.js';
 import { createActionsPanel } from './editor/actions-panel.js';
 import { wireSliderUx } from './editor/slider-ux.js';
@@ -1713,8 +1714,13 @@ function _buildEditor(container) {
     requestRender: () => composite(),
     applyGradient: () => _applyFullGradient(),
   });
-  // Let the module-level _renderLayerPanel keep these panels fresh (histogram et al).
-  _setSidePanelRefresh(() => colorPanels.refresh());
+  // One undo step for a whole drag of a slider, not one for every move.
+  let panelEdit = '';
+  const savePanelEdit = (label) => {
+    if (panelEdit === label) return;
+    panelEdit = label;
+    _saveState(label);
+  };
   const studioPanels = createStudioPanels({
     state,
     onSelectLayer: (id) => {
@@ -1741,12 +1747,22 @@ function _buildEditor(container) {
     setLayerOpacity: (value) => {
       const layer = activeLayer();
       if (!layer) return;
-      _saveState('Layer opacity');
+      savePanelEdit('Layer opacity');
       layer.opacity = value;
       composite();
       _renderLayerPanel();
     },
+    setBlendIf: (value) => {
+      const layer = activeLayer();
+      if (!layer) return;
+      savePanelEdit('Blend If');
+      layer.blendIf = normalizeBlendIf(value);
+      composite();
+    },
+    endEdit: () => { panelEdit = ''; },
   });
+  // Let the module-level _renderLayerPanel keep these panels fresh.
+  _setSidePanelRefresh(() => { colorPanels.refresh(); studioPanels.refresh(); });
   const actionsPanel = createActionsPanel({
     signal,
     showToast: (message) => uiModule?.showToast?.(message),
@@ -1758,7 +1774,7 @@ function _buildEditor(container) {
       composite();
     },
   });
-  const { rightPanel, controls, mobilePanels, layerPanel, dock } = buildRightPanel({
+  const { rightPanel, controls, mobilePanels, mobileDock, layerPanel, dock } = buildRightPanel({
     signal,
     controlsHTML: _controlsHTML,
     layerPanelHTML: _layerPanelHTML,
@@ -1875,6 +1891,7 @@ function _buildEditor(container) {
       // Right panel dock mode
       rightPanel?.classList.add('ge-right-panel--dock');
       if (dock?.dock) dock.dock.style.display = '';
+      dock?.mount();
       if (mobilePanels) mobilePanels.style.display = 'none';
       const panelsBtn = layerPanel?.querySelector('.ge-layers-panels-btn');
       if (panelsBtn) panelsBtn.style.display = 'none';
@@ -1895,7 +1912,13 @@ function _buildEditor(container) {
       // Right panel mobile sheet mode
       rightPanel?.classList.remove('ge-right-panel--dock');
       if (dock?.dock) dock.dock.style.display = 'none';
-      if (mobilePanels) mobilePanels.style.display = '';
+      if (mobilePanels) {
+        mobilePanels.style.display = '';
+        // The layers sheet slides with a transform, which would carry a fixed
+        // child off the screen.
+        if (mobilePanels.parentElement !== container) container.appendChild(mobilePanels);
+      }
+      mobileDock?.mount();
       const panelsBtn = layerPanel?.querySelector('.ge-layers-panels-btn');
       if (panelsBtn) panelsBtn.style.display = '';
 

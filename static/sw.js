@@ -412,6 +412,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/draft-restore.js',
   '/static/js/editor/adjustment-layer.js',
   '/static/js/editor/adjustment-layers.js',
+  '/static/js/editor/blend-if.js',
   '/static/js/editor/blend-modes.js',
   '/static/js/editor/adjustments-worker.js',
   '/static/js/editor/thumbnail-worker.js',

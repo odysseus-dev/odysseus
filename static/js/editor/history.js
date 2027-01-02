@@ -19,6 +19,7 @@ import {
 import { normalizeTextData as _normalizeTextData } from './text-layer.js';
 import { normalizeShapeData as _normalizeShapeData } from './shape-layer.js';
 import { createPlacedData as _createPlacedData, renderPlacedLayer as _renderPlacedLayer } from './placed-layer.js';
+import { normalizeBlendIf as _normalizeBlendIf } from './blend-if.js';
 import { normalizeLayerLocks as _normalizeLayerLocks, normalizeLayerGroups as _normalizeLayerGroups } from './layer-groups.js';
 import { normalizeLayerClipping as _normalizeLayerClipping } from './layer-clipping.js';
 import { getActiveMaskLayer as _getActiveMaskLayer } from './layer-model.js';
@@ -163,6 +164,7 @@ export function createHistory({
           locks: _normalizeLayerLocks(l.locks),
           clipped: !!l.clipped,
           blendMode: l.blendMode || 'source-over',
+          blendIf: _normalizeBlendIf(l.blendIf),
           kind: l.kind || 'raster',
           text: _cloneDocumentValue(l.text, null),
           shape: _cloneDocumentValue(l.shape, null),
@@ -311,6 +313,7 @@ export function createHistory({
       layer.locks = _normalizeLayerLocks(s.locks);
       layer.clipped = !!s.clipped;
       layer.blendMode = s.blendMode || 'source-over';
+      layer.blendIf = _normalizeBlendIf(s.blendIf);
       layer.kind = s.kind || 'raster';
       layer.text = layer.kind === 'text' ? _normalizeTextData(s.text) : null;
       layer.shape = layer.kind === 'shape' ? _normalizeShapeData(s.shape) : null;

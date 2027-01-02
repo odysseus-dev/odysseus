@@ -4,6 +4,8 @@
  * panel is decoupled — live edits are delegated back through the
  * callbacks passed in, so this module owns no editor state.
  */
+import { blendIfValues } from '../blend-if.js';
+import { updateRangeFill } from '../control-kit.js';
 import { WARP_STYLES, EDITOR_TEXT_FONTS, availableEditorFonts } from '../text-layer.js';
 
 const FONTS = availableEditorFonts().length ? availableEditorFonts() : EDITOR_TEXT_FONTS.slice();
@@ -124,6 +126,8 @@ export function createStudioPanels({
   updateText = () => {},
   getTextLayer = () => null,
   setLayerOpacity = () => {},
+  setBlendIf = () => {},
+  endEdit = () => {},
 } = {}) {
   if (!state) throw new Error('createStudioPanels requires editor state');
 
@@ -148,7 +152,36 @@ export function createStudioPanels({
       if (target) { target.value = propBlend.value; target.dispatchEvent(new Event('change', { bubbles: true })); }
     });
   }
-  propBody.append(propName, propKind, row('Opacity', propOpacity), row('Blend', propBlend));
+  const propBlendIf = document.createElement('details');
+  propBlendIf.className = 'ge-blend-if';
+  propBlendIf.appendChild(el('summary', null, 'Blend If'));
+  const blendIfInputs = {};
+  for (const [heading, sliders] of [
+    ['This layer', [['layerDark', 'Hide darker than', 255], ['layerBright', 'Hide brighter than', 255]]],
+    ['Layers below', [['belowDark', 'Hide over darker than', 255], ['belowBright', 'Hide over brighter than', 255]]],
+    ['Edge', [['soft', 'Softness', 128]]],
+  ]) {
+    propBlendIf.appendChild(el('div', 'ge-blend-if-heading', heading));
+    for (const [key, label, max] of sliders) {
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '0';
+      input.max = String(max);
+      input.dataset.blendIf = key;
+      input.setAttribute('aria-label', `${heading}: ${label}`);
+      input.addEventListener('input', () => setBlendIf(
+        Object.fromEntries(Object.entries(blendIfInputs).map(([name, slider]) => [name, Number(slider.value)]))));
+      input.addEventListener('change', endEdit);
+      blendIfInputs[key] = input;
+      propBlendIf.appendChild(row(label, input));
+    }
+  }
+  const blendIfReset = el('button', 'ge-btn ge-btn-sm', 'Reset');
+  blendIfReset.type = 'button';
+  blendIfReset.addEventListener('click', () => { setBlendIf(null); endEdit(); refreshProperties(); });
+  propBlendIf.appendChild(blendIfReset);
+  propOpacity.addEventListener('change', endEdit);
+  propBody.append(propName, propKind, row('Opacity', propOpacity), row('Blend', propBlend), propBlendIf);
   const properties = panel('properties', '', propBody);
 
   // ---- Character / Paragraph -------------------------------------------
@@ -245,13 +278,20 @@ export function createStudioPanels({
     propKind.querySelector('[data-prop="kind"]').textContent = layer ? (layer.kind || 'raster') : '—';
     const opacity = layer && Number.isFinite(layer.opacity) ? layer.opacity : 1;
     propOpacity.value = String(Math.round(opacity * 100));
+    updateRangeFill(propOpacity);
     const target = document.getElementById('ge-layer-blend');
     if (target) propBlend.value = target.value;
+    const limits = blendIfValues(layer?.blendIf);
+    for (const [key, input] of Object.entries(blendIfInputs)) {
+      input.value = String(limits[key]);
+      updateRangeFill(input);
+      input.disabled = !layer;
+    }
   }
 
   function refreshCharacter() {
     const layer = getTextLayer();
-    if (!layer || !layer.text) return;
+    if (!layer || !layer.text || charBody.contains(document.activeElement)) return;
     const text = layer.text;
     charFont.value = text.fontFamily || 'Arial';
     charSize.value = String(text.fontSize ?? 48);

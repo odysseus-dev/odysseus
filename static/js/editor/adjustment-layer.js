@@ -2,7 +2,7 @@
 import { applyAdjustment } from './fx/pixel-pass.js';
 import { defaultAdjParams } from './layer-helpers.js';
 import { renderWithLayerMasks } from './composite-helpers.js';
-import { blendDraw } from './blend-modes.js';
+import { drawBlendedLayer } from './blend-if.js';
 
 const TYPES = new Set([
   'brightness-contrast',
@@ -122,8 +122,7 @@ export function drawAdjustmentLayer(target, editorState, layer, clippingBase, re
     adjusted = clipped;
   }
 
-  const opacity = Number.isFinite(layer.opacity) ? layer.opacity : 1;
-  blendDraw(target, adjusted, layer.blendMode, opacity, 0, 0);
+  drawBlendedLayer(target, adjusted, layer);
   return true;
 }
 
@@ -164,8 +163,7 @@ export async function drawAdjustmentLayerAsync(target, editorState, layer, clipp
     clippedCtx.globalCompositeOperation = 'source-over';
     adjusted = clipped;
   }
-  const opacity = Number.isFinite(layer.opacity) ? layer.opacity : 1;
-  blendDraw(target, adjusted, layer.blendMode, opacity, 0, 0);
+  drawBlendedLayer(target, adjusted, layer);
   return true;
 }
 

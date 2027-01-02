@@ -104,7 +104,7 @@ function decorateNumber(el) {
   }
 }
 
-function updateRangeFill(el) {
+export function updateRangeFill(el) {
   const min = Number(el.min);
   const max = Number(el.max);
   const value = Number(el.value);

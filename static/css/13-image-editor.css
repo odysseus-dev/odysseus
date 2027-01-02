@@ -5051,6 +5051,11 @@ body.ge-editor-open textarea.ge-direct-text-editor {
   background: color-mix(in srgb, var(--red) 18%, var(--bg));
   color: var(--red);
 }
+.ge-panel-body .ge-blend-if { margin: 0; padding: 0; border: 0; background: none; }
+.ge-blend-if > summary,
+.ge-blend-if > summary:hover { padding: 8px 0; border: 0; background: none; color: inherit; font-size: 11px; }
+.ge-panel-body .ge-blend-if-heading { margin: 8px 0 4px; padding: 0; font-size: 10px; opacity: 0.7; }
+.ge-blend-if .ge-btn { margin-top: 8px; }
 .ge-export-quality[hidden] { display: none; }
 .ge-export-dimensions {
   display: grid;
