@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Dict, Optional
 
+from src.date_facts import day_before_clock
 from src.tools._common import _parse_tool_args
 from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -69,6 +70,10 @@ def calendar_result_for_model(result: Dict) -> Dict:
             output["reminder"] = f"Rings {rings:%A %Y-%m-%d %H:%M}, {when}."
             output["response"] = output["response"].replace(f" with reminder {_before(minutes)}", "")
     return output
+
+
+def _stored(value: datetime, is_utc) -> str:
+    return value.isoformat() + ("Z" if is_utc else "")
 
 
 def _before(minutes: int) -> str:
@@ -328,7 +333,7 @@ async def do_manage_calendar(
             return True
         return bool(re.search(r"\b(remind|reminder|alarm)\b", str(raw_args.get("description") or ""), re.I))
 
-    def _reminder_minutes(raw_args) -> Optional[int]:
+    def _reminder_minutes(raw_args, start: str = "") -> Optional[int]:
         raw = _first_present_arg(
             raw_args,
             "reminder_minutes",
@@ -347,19 +352,34 @@ async def do_manage_calendar(
         if raw is True:
             return 10
         if isinstance(raw, (int, float)):
-            return max(0, int(raw))
+            return abs(int(raw))
         text = str(raw).strip().lower()
         if text in {"none", "no", "off", "false"}:
             return None
+        clock = day_before_clock(text[:200].replace("1 day before", "the day before"))
+        if clock and start:
+            begins = datetime.fromisoformat(_user_clock(start))
+            rings = datetime.fromisoformat(f"{begins.date() - timedelta(days=1)}T{clock}")
+            return int((begins - rings).total_seconds() // 60)
         m = re.search(r"(?<!\d)(\d+)\s*(?:minutes?|mins?|m)\b", text)
         if m:
             return max(0, int(m.group(1)))
         m = re.search(r"(?<!\d)(\d+)\s*(?:hours?|hrs?|h)\b", text)
         if m:
             return max(0, int(m.group(1)) * 60)
+        m = re.search(r"(?<!\d)(\d{1,3}|an?|the)\s?(day|week)s?\b", text)
+        if m:
+            return (int(m[1]) if m[1].isdigit() else 1) * (1440 if m[2] == "day" else 10080)
         if text.isdigit():
             return max(0, int(text))
         return None
+
+    def _unreadable_reminder(raw_args, minutes) -> str:
+        raw = _first_present_arg(raw_args, "reminder_minutes", "remind_before_minutes", "alarm_minutes", "reminder", "alarm")
+        if minutes is not None or not isinstance(raw, str) or raw.strip().lower() in {"", "none", "no", "off", "false"}:
+            return ""
+        return (f"Could not read the reminder {raw[:80]!r}, so no reminder was set or changed. Give reminder_minutes as a number, "
+                "or reminder as 'the day before at 18:00'. Use reminder='off' only to remove it.")
 
     def _event_description(raw_args, minutes_before: Optional[int]) -> str:
         desc = str(raw_args.get("description", "") or "")
@@ -558,15 +578,28 @@ async def do_manage_calendar(
                     # A repeating event is stored once. Work out its dates as the Calendar does.
                     found.append(_expand_rrule(ev, start, end, db=db, owner=owner))
             in_range = sum(map(len, found))
+            later = None
             if query_raw:
                 needle = str(query_raw).strip().lower()
                 # The range already covers a date; no title contains one.
                 if needle and not re.fullmatch(r"[\d\s:.,/t+z-]+", needle):
+                    fields = ("summary", "description", "location", "event_type")
                     found = [
                         dates for dates in found
-                        if dates and any(needle in (dates[0][field] or "").lower()
-                                         for field in ("summary", "description", "location", "event_type"))
+                        if dates and any(needle in (dates[0][field] or "").lower() for field in fields)
                     ]
+                    if not found:
+                        # "Before the car service" is often searched for in this week only.
+                        year_on = end_dt + timedelta(days=365)
+                        later = min((
+                            date for ev in _event_query().filter(
+                                CalendarEvent.dtstart < year_on,
+                                or_(CalendarEvent.dtstart >= end_dt, CalendarEvent.rrule != ""),
+                                CalendarEvent.status != "cancelled",
+                            ).all()
+                            if any(needle in (getattr(ev, field) or "").lower() for field in fields)
+                            for date in _expand_rrule(ev, end_dt, year_on, db=db, owner=owner)[:1]
+                        ), key=lambda date: date["dtstart"], default=None)
             events = [ev for dates in found for ev in dates]
             for ev in events:
                 # update_event and delete_event change the whole series.
@@ -575,6 +608,9 @@ async def do_manage_calendar(
                 response_text = f"No events between {_user_day(start_dt)} and {_user_day(end_dt)}."
                 if in_range:
                     response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
+                if later:
+                    when = later["dtstart"] if later.get("all_day") else _user_clock(later["dtstart"])
+                    response_text += f" The next event that matches is after that range: {when}: {later['summary']}."
             else:
                 def row(ev):
                     when_str = (f"{ev['dtstart']} (all day)" if ev.get("all_day")
@@ -743,7 +779,7 @@ async def do_manage_calendar(
                     db.commit()
                 reminder_note_id = None
                 reminder_skipped_reason = None
-                minutes_before = _reminder_minutes(args) if repair_existing else None
+                minutes_before = _reminder_minutes(args, _stored(dtstart, dtstart_is_utc and not all_day)) if repair_existing else None
                 if minutes_before is not None:
                     reminder_note_id, reminder_skipped_reason = _create_calendar_reminder(
                         existing.summary or summary,
@@ -782,7 +818,8 @@ async def do_manage_calendar(
             event_type = (args.get("event_type") or args.get("tag")
                           or args.get("category") or args.get("type") or "") or None
             importance = args.get("importance") or "normal"
-            minutes_before = _reminder_minutes(args)
+            minutes_before = _reminder_minutes(args, _stored(dtstart, dtstart_is_utc and not all_day))
+            unreadable = _unreadable_reminder(args, minutes_before)
 
             event_description = _event_description(args, minutes_before)
             event_location = args.get("location", "") or ""
@@ -830,7 +867,7 @@ async def do_manage_calendar(
                 await _push_caldav_event_after_commit(owner, uid, "create")
             tag_blurb = f" [{event_type}]" if event_type else ""
             if minutes_before is None:
-                reminder_blurb = ""
+                reminder_blurb = f" without reminder. {unreadable}" if unreadable else ""
             elif reminder_note_id:
                 reminder_blurb = f" with reminder {_before(minutes_before)}"
             else:
@@ -960,8 +997,11 @@ async def do_manage_calendar(
             reminder_skipped_reason = None
             minutes_before = None
             if _has_reminder_request(args):
+                minutes_before = _reminder_minutes(args, _stored(ev.dtstart, ev.is_utc and not ev.all_day))
+                if problem := _unreadable_reminder(args, minutes_before):
+                    db.rollback()
+                    return {"error": problem, "exit_code": 1}
                 _delete_calendar_reminders_for_event(db, owner, ev)
-                minutes_before = _reminder_minutes(args)
                 if minutes_before is None:
                     reminder_text = "; reminder removed"
                 else:

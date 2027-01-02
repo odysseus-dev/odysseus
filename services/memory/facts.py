@@ -410,3 +410,11 @@ def related(text: str, entries: Iterable[Mapping], limit: int) -> list[Mapping]:
             ranked.append((shared / len(own), entry.get("timestamp") or 0, entry))
     ranked.sort(key=lambda item: item[:2], reverse=True)
     return [entry for _, _, entry in ranked[:limit]]
+
+
+_LEARNED_REQUEST = re.compile(r"user (?:wants|would like|asked for|needs) (?:an?|the|to be) .*\b(?:remind\w*|alarm)\b", re.I)
+
+
+def learned_request(entry: dict) -> bool:
+    """Whether a chat was learned from wrongly: "User wants a daily water reminder" gets set up again later."""
+    return entry.get("source") == "auto" and bool(_LEARNED_REQUEST.match(str(entry.get("text") or "")))
