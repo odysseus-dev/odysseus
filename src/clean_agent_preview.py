@@ -2966,20 +2966,80 @@ def document_suggestions_event(result, *, failed=False):
     }
 
 
-def preview_http_timeout(*, native_workspace_enabled=False):
-    """Allow long multimodal generations without weakening interactive turns."""
-    default_read = 600.0 if native_workspace_enabled else 90.0
+def _parse_first_token_timeout_env():
+    """Parse ODYSSEUS_FIRST_TOKEN_TIMEOUT as a finite float, or return None."""
     raw = os.getenv('ODYSSEUS_FIRST_TOKEN_TIMEOUT', '').strip()
-    if raw:
-        try:
-            value = float(raw)
-        except ValueError:
-            value = None
-        if value is not None and math.isfinite(value):
-            if value <= 0:
-                return httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
-            return httpx.Timeout(value, connect=10.0)
-    return httpx.Timeout(default_read, connect=10.0)
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def _is_local_preview_endpoint(endpoint_url):
+    """Return True only for local or managed private-network endpoints."""
+    if not endpoint_url:
+        return False
+    from src.llm_core import _is_managed_stream_endpoint
+    return bool(_is_managed_stream_endpoint(str(endpoint_url)))
+
+
+def preview_http_timeout(*, native_workspace_enabled=False, endpoint_url=None, is_warm_up=False):
+    """Return finite HTTP timeouts keeping write, pool, native, remote, and warm-up independent."""
+    from src.llm_core import LLMConfig
+    base = 600.0 if native_workspace_enabled else 90.0
+    is_local = _is_local_preview_endpoint(endpoint_url)
+    stream_ceiling = max(base, float(LLMConfig.STREAM_TIMEOUT))
+    if not is_local:
+        read = base
+    elif is_warm_up or native_workspace_enabled:
+        read = stream_ceiling
+    else:
+        env_val = _parse_first_token_timeout_env()
+        read = max(stream_ceiling, env_val) if (env_val is not None and env_val > 0) else stream_ceiling
+    return httpx.Timeout(connect=10.0, read=read, write=base, pool=base)
+
+
+def preview_first_token_timeout(*, endpoint_url=None, native_workspace_enabled=False, is_warm_up=False):
+    """Return the pre-first-event deadline in seconds for interactive local Ajax turns."""
+    if native_workspace_enabled or is_warm_up or not _is_local_preview_endpoint(endpoint_url):
+        return None
+    env_val = _parse_first_token_timeout_env()
+    if env_val is not None and env_val > 0:
+        return env_val
+    return None
+
+
+def preview_timeout_error_detail(exc, *, endpoint_url=None, native_workspace_enabled=False):
+    """Return user-facing 504 detail matching the timeout subclass and active configuration."""
+    if isinstance(exc, httpx.ConnectTimeout):
+        return 'Could not connect to the model server in time. Check that the server is running and reachable, then try again.'
+    if isinstance(exc, httpx.WriteTimeout):
+        return 'Timed out sending the request to the model server. The prompt or attachments may be too large or the connection stalled; try again.'
+    if isinstance(exc, httpx.PoolTimeout):
+        return 'Too many concurrent requests are waiting for a connection to the model server. Wait a moment and try again.'
+    if isinstance(exc, httpx.ReadTimeout):
+        env_val = _parse_first_token_timeout_env()
+        is_local = _is_local_preview_endpoint(endpoint_url)
+        if is_local and not native_workspace_enabled and env_val is not None and env_val > 0:
+            return (
+                'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+                'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
+            )
+        if is_local and not native_workspace_enabled and env_val is None:
+            return (
+                'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+                'Wait a moment and try again, or set a higher ODYSSEUS_FIRST_TOKEN_TIMEOUT.'
+            )
+        return (
+            'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+            'Wait a moment and try again.'
+        )
+    return 'The request to the model server timed out. Wait a moment and try again.'
 
 
 def preview_http_limits():
@@ -6962,31 +7022,69 @@ async def preview_model_response(
             await asyncio.sleep(0.1)
 
 
-async def preview_lines_until_finish(response, finish_event=None):
+@asynccontextmanager
+async def _enter_with_deadline(cm, deadline):
+    """Enter an async context manager within a monotonic deadline, raising ReadTimeout on expiry."""
+    if deadline is None:
+        async with cm as value:
+            yield value
+        return
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise httpx.ReadTimeout('upstream emitted no first stream event')
+    try:
+        value = await asyncio.wait_for(cm.__aenter__(), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        raise httpx.ReadTimeout('upstream emitted no first stream event') from exc
+    try:
+        yield value
+    except BaseException as exc:
+        if not await cm.__aexit__(type(exc), exc, exc.__traceback__):
+            raise
+    else:
+        await cm.__aexit__(None, None, None)
+
+
+async def preview_lines_until_finish(response, finish_event=None, first_event_deadline=None):
     """Stop reading a later editor model pass as soon as Finish is requested."""
-    if finish_event is None:
+    if finish_event is None and first_event_deadline is None:
         async for line in response.aiter_lines():
             yield line
         return
     iterator = response.aiter_lines().__aiter__()
-    finish_task = asyncio.create_task(finish_event.wait())
+    finish_task = asyncio.create_task(finish_event.wait()) if finish_event is not None else None
+    waiting_for_first_event = first_event_deadline is not None
     try:
         while True:
-            if finish_task.done():
+            if finish_task is not None and finish_task.done():
                 return
+            wait_timeout = None
+            if waiting_for_first_event:
+                wait_timeout = first_event_deadline - time.monotonic()
+                if wait_timeout <= 0:
+                    raise httpx.ReadTimeout('upstream emitted no first stream event')
             read_task = asyncio.create_task(iterator.__anext__())
-            done, _ = await asyncio.wait({read_task, finish_task}, return_when=asyncio.FIRST_COMPLETED)
-            if finish_task in done:
+            tasks = {read_task, finish_task} if finish_task is not None else {read_task}
+            done, _ = await asyncio.wait(tasks, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED)
+            if finish_task is not None and finish_task in done:
                 read_task.cancel()
                 await asyncio.gather(read_task, return_exceptions=True)
                 return
+            if not done:
+                read_task.cancel()
+                await asyncio.gather(read_task, return_exceptions=True)
+                raise httpx.ReadTimeout('upstream emitted no first stream event')
             try:
-                yield read_task.result()
+                line = read_task.result()
             except StopAsyncIteration:
                 return
+            if waiting_for_first_event and line.startswith('data: '):
+                waiting_for_first_event = False
+            yield line
     finally:
-        finish_task.cancel()
-        await asyncio.gather(finish_task, return_exceptions=True)
+        if finish_task is not None:
+            finish_task.cancel()
+            await asyncio.gather(finish_task, return_exceptions=True)
 
 
 from src.agent_runtime.authority import MISSING_AUTHORITY, with_request_authority
@@ -7591,6 +7689,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         async with httpx.AsyncClient(
             timeout=preview_http_timeout(
                 native_workspace_enabled=native_workspace_enabled,
+                endpoint_url=endpoint_url,
+                is_warm_up=bool(warming_up.get()),
             ),
             limits=preview_http_limits(),
             verify=llm_verify(),
@@ -8390,10 +8490,31 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     return
                 await wait_for_warm_up(endpoint_url, model, request)
                 opens_panel = panel_args and any(schema is panel_tool for schema in round_offered)
-                async with (_ReadyToolCall('ui_control', panel_args) if opens_panel else preview_model_response(
-                    client, endpoint_url, headers, request, context_recovery,
-                    omit_max_tokens=omit_max_tokens_this_round,
-                )) as response:
+                first_token_budget = (
+                    None if opens_panel
+                    else preview_first_token_timeout(
+                        endpoint_url=endpoint_url,
+                        native_workspace_enabled=native_workspace_enabled,
+                        is_warm_up=False,
+                    )
+                )
+                first_token_deadline = (
+                    time.monotonic() + first_token_budget
+                    if first_token_budget is not None
+                    else None
+                )
+                model_cm = (
+                    _ReadyToolCall('ui_control', panel_args)
+                    if opens_panel
+                    else _enter_with_deadline(
+                        preview_model_response(
+                            client, endpoint_url, headers, request, context_recovery,
+                            omit_max_tokens=omit_max_tokens_this_round,
+                        ),
+                        first_token_deadline,
+                    )
+                )
+                async with model_cm as response:
                     # vLLM without a reasoning parser sends Ajax's thinking as text, tagged only at its end.
                     untagged_thinking = (
                         progressive_thinking and is_ajax_model(model)
@@ -8405,7 +8526,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         agent_runs.get_finish_event(session_id)
                         if active_editor_target and successful_write else None
                     )
-                    async for line in preview_lines_until_finish(response, finish_event):
+                    async for line in preview_lines_until_finish(
+                        response, finish_event, first_event_deadline=first_token_deadline,
+                    ):
                         if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                             finish_during_stream = True
                             break
@@ -11238,9 +11361,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         return
     except httpx.TimeoutException as exc:
         logging.getLogger(__name__).warning('Clean v3 provider request timed out: %s', type(exc).__name__)
-        detail = (
-            'The model did not reply in time. It may still be busy reading a long prompt or loading. '
-            'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
+        detail = preview_timeout_error_detail(
+            exc,
+            endpoint_url=endpoint_url,
+            native_workspace_enabled=native_workspace_enabled,
         )
         yield f'event: error\ndata: {json.dumps({"status": 504, "error": detail, "error_category": "provider_timeout"})}\n\n'
         return

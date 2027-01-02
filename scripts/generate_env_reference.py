@@ -441,9 +441,12 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_FIRST_TOKEN_TIMEOUT": (
         "Model routing and providers", USER,
-        "Seconds a local endpoint may stay silent before the first streamed token. By default 60 "
-        "plus time for a long prompt, up to the stream timeout. A server that reports reading "
-        "progress gets the full allowance again after each step. `0` turns the limit off."
+        "Seconds a local endpoint may stay silent before the first streamed event. In `src/llm_core.py`, "
+        "defaults to 60 plus prompt-size allowance up to the stream timeout and resets on `prompt_progress`. "
+        "In `src/clean_agent_preview.py`, applies only as a pre-first-event deadline on local interactive "
+        "Ajax turns, raises the local read ceiling when set above the stream timeout, and leaves connect, "
+        "write, pool, warm-up, remote, and native-workspace timeouts unchanged. `0` turns off the "
+        "pre-first-event limit while keeping the finite stream read timeout."
     ),
     "ODYSSEUS_MISTRAL_REASONING_EFFORT": (
         "Model routing and providers", USER,
