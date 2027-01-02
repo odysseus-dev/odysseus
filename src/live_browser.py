@@ -147,6 +147,13 @@ def _stealth_env(env: dict[str, str]) -> None:
         env["AGENT_BROWSER_ARGS"] = (extra + "," if extra else "") + _AUTOMATION_FLAG
 
 
+def _chromium_env(env: dict[str, str]) -> None:
+    program = browser_tool.chromium(browser_tool.find())
+    if program:
+        env["AGENT_BROWSER_EXECUTABLE_PATH"] = program
+        env.setdefault("AGENT_BROWSER_USER_AGENT", re.sub(r"Chrome/\d+", f"Chrome/{browser_tool.CHROMIUM_VERSION.split('.')[0]}", _STEALTH_UA))
+
+
 def _proxy_env(env: dict[str, str], proxy_url: str) -> None:
     """Send every request of the browser through the address check."""
     env["AGENT_BROWSER_PROXY"] = proxy_url
@@ -387,6 +394,7 @@ class LiveBrowser:
         env.setdefault("AGENT_BROWSER_STREAM_QUALITY", "70")
         env.setdefault("AGENT_BROWSER_STREAM_MAX_WIDTH", "1600")
         env.setdefault("AGENT_BROWSER_STREAM_MAX_HEIGHT", "1000")
+        _chromium_env(env)
         _stealth_env(env)
         _audio_env(env)
         _proxy_env(env, self._proxy.url if self._proxy is not None else CLOSED_PROXY)
