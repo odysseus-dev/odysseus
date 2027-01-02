@@ -117,7 +117,10 @@ YES_AND_ASK = ["Yes, and what happens if I delete the others?", "yes. What happe
                "Oui, et que se passe-t-il si je supprime les autres ?",
                "Yes, and what happens to my old reports if I delete it?", "Yes please. What happens if I delete the others?",
                "Yes! What happens if I delete the others?", "Yeah and what happens if I delete the others?",
-               "Oui s'il te plaît, et que se passe-t-il si je supprime les autres ?"]
+               "Oui s'il te plaît, et que se passe-t-il si je supprime les autres ?",
+               "Yes. And what happens if I delete the others?", "Yes, and also, what happens if I delete the others?",
+               "Yes, and tell me what happens if I delete the others", "Yes, and if I delete the others, what happens?",
+               "Yes, and what happens if I delete the first one too?"]
 OFFERS = ["Your backup task runs every Sunday. Do you want me to delete it?", "Should I delete the backup task?",
           "Are you sure you want to delete it? It can't be restored.", "Voulez-vous que je supprime la tâche de sauvegarde ?",
           "Dois-je supprimer la tâche ?"]
@@ -164,7 +167,23 @@ def test_a_yes_to_ajax_question_is_an_order_even_with_another_question(text):
                                   "Yes. But what happens if I delete it?",
                                   "Yes and no, what happens if I delete it?",
                                   "Oui ? Que deviennent mes rapports si je la supprime ?",
-                                  "Oui, que se passe-t-il si je la supprime ?"])
+                                  "Oui, que se passe-t-il si je la supprime ?",
+                                  "Yes. Hold on, what happens to my old reports if I delete it?",
+                                  "Yes, and don't do it yet, what happens if I delete it?",
+                                  "Yes, and don’t do it yet, what happens if I delete it?",
+                                  "Yes, and before you do, what happens if I delete it?",
+                                  "Yes. First, what happens if I delete it?",
+                                  "Yes. Actually, what happens if I delete it?",
+                                  "Yes!? What happens if I delete it?",
+                                  "Yes. One second, what happens if I delete it?",
+                                  "Yes. Let me think. What happens if I delete it?",
+                                  "Yes. What? What happens if I delete it?",
+                                  "Yes, and what happens if I delete it? Don't do it yet.",
+                                  "Yes. What happens if I delete it? Tell me first.",
+                                  "Oui. D'abord, que se passe-t-il si je la supprime ?",
+                                  "Oui. Attends, que se passe-t-il si je la supprime ?",
+                                  "Oui, et avant de le faire, que se passe-t-il si je la supprime ?",
+                                  "Oui, et que se passe-t-il si je la supprime ? Ne la supprime pas encore."])
 def test_a_question_back_is_not_a_yes(text):
     assert delete_question_error(*DELETES[0], user_text=text, previous_reply=OFFERS[0]) == DELETE_ONLY_ASKED_ABOUT
 
@@ -188,6 +207,6 @@ def test_other_calls_are_left_alone(tool, args):
 
 def test_a_very_long_message_is_checked_quickly():
     started = time.monotonic()
-    for part in ("should i ", "if i ", "can you ", "how to ", "a, ", "si je ", "when you ", "et si tu ", "before ", "ask me if "):
-        delete_question_error(*DELETES[0], user_text=part * 5000)
+    for part in ("should i ", "if i ", "can you ", "how to ", "a, ", "si je ", "when you ", "et si tu ", "before ", "ask me if ", "yes. "):
+        delete_question_error(*DELETES[0], user_text=part * 5000, previous_reply=OFFERS[0])
     assert time.monotonic() - started < 5

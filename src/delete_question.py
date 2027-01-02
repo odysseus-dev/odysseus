@@ -68,13 +68,18 @@ _ASKS_AJAX = re.compile(
     r"(?:(?:me|juste)\s+)?(?:le\s+faire|faire\s+(?:ça|cela)|(?:t'en|vous\s+en)\s+(?:charger|occuper))\b"
     r"|\b(?:great|nice|good|ok(?:ay)?|helpful|grateful|glad|appreciate(?:\s+it)?)\s+if\s+you\b"
     rf"|^\W*et\s+si\s+(?:tu|vous)\s+(?:[\w'-]+\s+){{0,3}}?{_DELETE}[^,?]*\?\s*$", re.I)
-# "Do you want me to delete it?" from Ajax. The yes counts when it ends there or goes on with "and". "Yes? What
-# happens…", "Yes, what happens…", "Yes I get that, but…" and "Yes. But what happens…" are not a yes yet.
+# "Do you want me to delete it?" from Ajax. The yes counts only when the question about deleting follows directly:
+# "Yes, and what happens…", "Yes. What happens…". "Yes? What…", "Yes, what…" and "Yes. Hold on, what…" are not a yes yet.
 _OFFERS = re.compile(r"\b(?:delete|remove|erase|cancel|trash|discard|get\s+rid\s+of|supprim(?:e|er)|effacer?|enl[eè]ver?|retirer?)\b.*\?", re.I)
 _YES = re.compile(
     r"\W*(?:yes|yeah|yep|oui|ouais)(?:,?\s+(?:please|thanks|thank\s+you|merci|stp|svp|s'il\s+(?:te|vous)\s+pla[iî]t))?"
-    r"(?:\s*(?:$|\n|[!;]|\.(?!\.))|\s*,?\s*(?:and|et)\b)"
-    r"(?!\W*(?:but|wait|not?|mais|attends|attendez|non|pas)\b)", re.I)
+    r"(?:\s*(?:!+|[\n;]|\.(?!\.))\s*(?:(?:and|et)\s+)?|\s*,?\s*(?:and|et)\s+)(?:(?:also|aussi)\b,?\s*)?"
+    r"(?=(?:what|how|will|would|do|does|is|are|if|when|tell\s+me|que|quoi|quel(?:le)?s?|comment|est-ce|ce\s+qui|si|quand|dis-moi|dites-moi)\b"
+    r"|qu')", re.I)
+# Said anywhere, these take the yes back: "Yes, and what happens if I delete it? Don't do it yet."
+_HOLDS_BACK = re.compile(
+    r"\b(?:hold\s+on|hang\s+on|wait|not\s+yet|before|first(?=\s*(?:[,.;!?]|$))|actually|(?<!if\si\s)(?:don't|do\s+not)"
+    r"|attends|attendez|pas\s+(?:encore|tout\s+de\s+suite|maintenant)|avant|d'abord|en\s+fait|ne\s+(?:la|le|les)\s+\w+\s+pas)\b", re.I)
 _SENTENCE = re.compile(r"[^.;!?\n]+[.;!?]*")
 # "How do I find and delete it" is one question, so a bare "and" starts a new clause only after the deletion.
 _CLAUSE = re.compile(r"(,\s*(?:(?:and|then|et|puis)\s+)?|\s+(?:then|but|so|puis|mais|donc|alors)\s+|\s+(?:and|et)\s+)", re.I)
@@ -102,12 +107,17 @@ def _offers_to_delete(reply):
                for sentence in _SENTENCE.findall(routing_surface(reply)))
 
 
+def _says_yes(surface):
+    yes = _YES.match(surface)
+    return bool(yes and _asks(_SENTENCE.match(surface, yes.end()).group()) and not _HOLDS_BACK.search(surface))
+
+
 def only_asks_about_deleting(text, previous_reply=""):
     """True when the message asks about deleting something and asks for no deletion."""
     surface = routing_surface(text)
     sentences = _SENTENCE.findall(surface)
     return (any(map(_asks, sentences)) and not any(map(_orders, sentences))
-            and not (_YES.match(surface) and _offers_to_delete(previous_reply)))
+            and not (_says_yes(surface) and _offers_to_delete(previous_reply)))
 
 
 def reply_before(history, text):
