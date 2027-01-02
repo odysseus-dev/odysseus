@@ -106,8 +106,11 @@ class ExecutionProfile:
             history = conversation(SimpleNamespace(history=[m for m in prior if m not in memories]),
                                            [*memories, *current], owner=owner)
             if context_budget:
+                from src.model_context import estimate_tokens
+
+                remaining_budget = max(1, context_budget - estimate_tokens([prefix]))
                 history = nondestructive_context_projection(
-                    history, context_budget=context_budget,
+                    history, context_budget=remaining_budget,
                     max_tokens=options.get('max_tokens', 768),
                 )
         else:

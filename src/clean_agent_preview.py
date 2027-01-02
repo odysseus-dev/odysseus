@@ -7338,8 +7338,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         provenance_owner=str(getattr(active_request_authority(), 'owner', '') or ''),
         provenance_workspace=str(getattr(active_request_authority(), 'workspace', '') or ''),
     )
-    observe_conversation(security, messages, history_session)
     security.observe_messages(saved_context)
+    observe_conversation(security, messages, history_session)
     # Text added for this turn only. A file can be in the message without a workspace copy.
     context_notes = [note for note in (
         editor_context, email_context,
