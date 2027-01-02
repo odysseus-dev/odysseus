@@ -93,7 +93,7 @@ def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id
     import email.utils  # noqa: F401  (registers email.utils)
 
     out = {
-        "to": "", "to_name": "", "orig_to": "", "orig_cc": "", "orig_date": "",
+        "to": "", "to_name": "", "reply_to": "", "orig_to": "", "orig_cc": "", "orig_date": "",
         "subject": "", "in_reply_to": fallback_message_id,
         "references": fallback_message_id,
     }
@@ -115,6 +115,7 @@ def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id
         from_name, from_addr = _email_mod.utils.parseaddr(sender)
         out["to"] = from_addr or sender
         out["to_name"] = from_name
+        out["reply_to"] = decode_address_header(m.get("Reply-To", ""), decode_header)
         out["orig_to"] = decode_address_header(m.get("To", ""), decode_header)
         out["orig_cc"] = decode_address_header(m.get("Cc", ""), decode_header)
         out["orig_date"] = (m.get("Date") or "").strip()

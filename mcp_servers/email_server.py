@@ -2577,6 +2577,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         attachments = _list_attachments_from_msg(msg)
 
         sender_name, sender_addr = email.utils.parseaddr(sender)
+        reply_to = _decode_address_header(msg.get("Reply-To", ""))
 
         return {
             "uid": uid.decode() if isinstance(uid, bytes) else str(uid),
@@ -2587,6 +2588,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
             "subject": subject,
             "from": sender_name or sender_addr,
             "from_address": sender_addr,
+            "reply_to": "" if email.utils.parseaddr(reply_to)[1].lower() == sender_addr.lower() else reply_to,
             "date": date_str,
             "body": body[:8000],
             "attachments": attachments,
@@ -3072,6 +3074,26 @@ def _create_email_draft_document(
         db.close()
 
 
+def _reply_recipients(orig, reply_all=False, account=None):
+    """To and Cc of a reply: Reply-To or else the sender, and for a reply to all everyone but this account."""
+    cfg = _load_config(account)
+    seen = {(cfg.get(key) or "").strip().lower() for key in ("imap_user", "from_address")}
+
+    def others(*headers):
+        found = []
+        for header in headers:
+            for _, addr in email.utils.getaddresses([str(orig.get(header, ""))]):
+                if addr and addr.lower() not in seen:
+                    seen.add(addr.lower())
+                    found.append(addr)
+        return ", ".join(found)
+
+    _, sender_addr = email.utils.parseaddr(_decode_address_header(orig.get("From", "")))
+    to_addrs = others("Reply-To") or sender_addr
+    seen.add(to_addrs.lower())
+    return to_addrs, (others("To", "Cc") or None) if reply_all else None
+
+
 def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None, title=None):
     """Create a threaded Odysseus reply draft document. Does not send."""
     fixture = _fixture_read_email(uid=uid, folder=folder, account=account)
@@ -3132,25 +3154,7 @@ def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=No
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_address_header(orig.get("From", ""))
-    _, sender_addr = email.utils.parseaddr(sender)
-    to_addrs = sender_addr
-
-    cc = None
-    if reply_all:
-        cc_addrs = []
-        cfg = _load_config(account)
-        own_addrs = {
-            (cfg.get("imap_user") or "").strip().lower(),
-            (cfg.get("from_address") or "").strip().lower(),
-        }
-        for header_name in ("To", "Cc"):
-            for _, addr in email.utils.getaddresses([orig.get(header_name, "")]):
-                addr_l = (addr or "").strip().lower()
-                if addr and addr != sender_addr and addr_l not in own_addrs:
-                    cc_addrs.append(addr)
-        if cc_addrs:
-            cc = ", ".join(dict.fromkeys(cc_addrs))
+    to_addrs, cc = _reply_recipients(orig, reply_all, account)
 
     return _create_email_draft_document(
         to=to_addrs,
@@ -3304,19 +3308,7 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_address_header(orig.get("From", ""))
-    _, sender_addr = email.utils.parseaddr(sender)
-    to_addrs = sender_addr
-
-    cc = None
-    if reply_all:
-        cc_addrs = []
-        for header_name in ("To", "Cc"):
-            for _, addr in email.utils.getaddresses([orig.get(header_name, "")]):
-                if addr and addr != sender_addr:
-                    cc_addrs.append(addr)
-        if cc_addrs:
-            cc = ", ".join(cc_addrs)
+    to_addrs, cc = _reply_recipients(orig, reply_all, account)
 
     return _send_email(
         to=to_addrs,
@@ -4575,6 +4567,8 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
                 f"**Account:** {result.get('account', 'default')} ({result.get('account_email', '')})\n"
                 f"**Message-ID:** {result['message_id']}\n"
             )
+            if result.get('reply_to'):
+                text += f"**Reply-To:** {result['reply_to']}\n"
             if result.get('attachments'):
                 text += f"\n**Attachments ({len(result['attachments'])}):**\n"
                 for a in result['attachments']:

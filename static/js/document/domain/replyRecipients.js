@@ -28,3 +28,10 @@ export function buildReplyAllCc(data, mine) {
     .filter((addr) => !me.has(extractEmail(addr)))
     .join(', ');
 }
+
+// Who a reply goes to: the address the sender asked for in Reply-To, else the
+// sender. Contact forms, mailing lists and help desks send from an address
+// that nobody reads.
+export function replyToAddress(data, mine) {
+  return buildReplyAllCc({ to: data && data.reply_to }, mine) || (data && data.from_address) || '';
+}

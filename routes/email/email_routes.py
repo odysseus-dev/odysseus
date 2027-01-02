@@ -86,7 +86,7 @@ from .email_pollers import _start_poller
 logger = logging.getLogger(__name__)
 
 ODYSSEUS_MAIL_ORIGIN = "odysseus-ui"
-EMAIL_READ_ATTACHMENT_VERSION = 2
+EMAIL_READ_ATTACHMENT_VERSION = 3
 _GOOGLE_OAUTH_IMAP_HOST = "imap.gmail.com"
 _GOOGLE_OAUTH_SMTP_HOST = "smtp.gmail.com"
 # Image types the inline-image route may render as a document in this origin.
@@ -4754,6 +4754,7 @@ def setup_email_routes():
                 "subject": subject,
                 "from_name": sender_name or sender_addr,
                 "from_address": sender_addr,
+                "reply_to": _decode_address_header(msg.get("Reply-To", "")),
                 "to": to,
                 "cc": cc,
                 "date": parsed_date.isoformat() if parsed_date else "",
