@@ -135,25 +135,31 @@ def save_stored_hf_token(token: str, *, state_path: Path | str | None = None) ->
         raise HTTPException(400, "A token is required — this endpoint stores or replaces, it does not clear")
     _validate_token(value)
 
-    state: dict = {}
-    if path.exists():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except Exception as e:
-            raise HTTPException(500, f"Cannot read cookbook state — token not saved ({e})") from e
-        if not isinstance(loaded, dict):
-            raise HTTPException(500, "Cannot read cookbook state — token not saved (state is not an object)")
-        state = loaded
+    from core.log_safety import safe_error_message
+    from core.optional_json import OptionalJSONError, read_optional_json, write_optional_json
+
+    try:
+        state = read_optional_json(path, store="cookbook")
+    except (OptionalJSONError, OSError, ValueError) as e:
+        raise HTTPException(
+            500,
+            safe_error_message("Cannot read cookbook state; token not saved", e, logger=logger),
+        ) from None
 
     env = state.get("env")
-    if not isinstance(env, dict):
+    if env is None:
         env = {}
         state["env"] = env
     from src.secret_storage import encrypt
     env["hfToken"] = encrypt(value)
 
-    from core.atomic_io import atomic_write_json
-    atomic_write_json(str(path), state, indent=2)
+    try:
+        write_optional_json(path, state, store="cookbook", indent=2, mode=0o600)
+    except (OptionalJSONError, OSError, ValueError) as e:
+        raise HTTPException(
+            500,
+            safe_error_message("Cannot write cookbook state; token not saved", e, logger=logger),
+        ) from None
     return value
 
 

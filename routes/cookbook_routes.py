@@ -510,9 +510,10 @@ def setup_cookbook_routes() -> APIRouter:
             return
         # UI records/session strings are not process authority. Local tool
         # launches require a one-use capability from their admitted producer.
-        path = request.url.path
+        from core.middleware import get_application_route_path
+        path = get_application_route_path(request.scope).rstrip("/") or "/"
         from routes.shell_routes import _require_admin
-        if path in {"/api/cookbook/kill-pid", "/api/cookbook/state", "/api/cookbook/ssh-key"}:
+        if path in {"/api/cookbook/kill-pid", "/api/cookbook/state", "/api/cookbook/ssh-key", "/api/cookbook/hf-token"}:
             _require_admin(request)
         if path in {"/api/model/download", "/api/model/serve"}:
             payload = await request.json()
@@ -3213,7 +3214,7 @@ def setup_cookbook_routes() -> APIRouter:
         if storage_state == on_disk:
             return {"ok": True, "preserved": len(preserved), "unchanged": True}
         from core.optional_json import write_optional_json
-        write_optional_json(_cookbook_state_path, storage_state, store="cookbook", indent=2)
+        write_optional_json(_cookbook_state_path, storage_state, store="cookbook", indent=2, mode=0o600)
         try:
             mtime = _cookbook_state_path.stat().st_mtime
             _state_get_cache.update({
@@ -3228,6 +3229,27 @@ def setup_cookbook_routes() -> APIRouter:
     @store_transaction(lambda: _cookbook_state_path)
     def _store_hf_token(token):
         save_stored_hf_token(token, state_path=_cookbook_state_path)
+        from core.optional_json import OptionalJSONError, read_optional_json
+        try:
+            on_disk = read_optional_json(_cookbook_state_path, store="cookbook")
+        except (OptionalJSONError, OSError, ValueError) as e:
+            _state_get_cache.update({"ts": 0.0, "mtime": 0.0, "value": None})
+            from core.log_safety import safe_error_message
+            raise HTTPException(
+                500,
+                safe_error_message("Cannot verify saved cookbook state", e, logger=logger),
+            ) from None
+        saved = _state_for_client(on_disk)
+        try:
+            mtime = _cookbook_state_path.stat().st_mtime
+            _state_get_cache.update({
+                "ts": time.monotonic(),
+                "mtime": mtime,
+                "value": saved,
+            })
+        except Exception:
+            _state_get_cache.update({"ts": 0.0, "mtime": 0.0, "value": None})
+        return saved
 
     class CookbookHfTokenRequest(BaseModel):
         token: str = ""
@@ -3248,17 +3270,10 @@ def setup_cookbook_routes() -> APIRouter:
         and the reply reports what is now stored rather than what was typed.
         """
         require_admin(request)
-        await asyncio.to_thread(_store_hf_token, req.token)
-        # Answer from what is on disk now, not by echoing the request: the reply
-        # is the same projection GET /state serves, so the field renders the
-        # server's own configured flag and mask. Refreshing the GET /state cache
-        # with that projection is what the state POST does for the same reason.
-        saved = _state_for_client(json.loads(_cookbook_state_path.read_text(encoding="utf-8")))
-        _state_get_cache.update({
-            "ts": time.monotonic(),
-            "mtime": _cookbook_state_path.stat().st_mtime,
-            "value": saved,
-        })
+        # Answer from what is on disk now (read and cached under the store
+        # transaction), not by echoing the request, so the field renders the
+        # server's own configured flag and mask and GET /state stays consistent.
+        saved = await asyncio.to_thread(_store_hf_token, req.token)
         env = saved.get("env") or {}
         return {
             "ok": True,
