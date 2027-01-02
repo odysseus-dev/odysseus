@@ -403,6 +403,7 @@ def live_results(tmp_path_factory):
         **os.environ,
         "AUTH_ENABLED": "true",
         "LOCALHOST_BYPASS": "false",
+        "ODYSSEUS_BROWSER_AUTO_INSTALL": "0",
         "ODYSSEUS_DATA_DIR": str(data),
         "DATABASE_URL": f"sqlite:///{data}/app.db",
         "BACKGROUND_TASK_FOREGROUND_GATE": "true",

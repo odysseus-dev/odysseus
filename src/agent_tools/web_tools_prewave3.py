@@ -1665,7 +1665,8 @@ class PrivateBrowserTool:
         if action == "open":
             url = str(args.get("url") or "").strip()
             if not url:
-                return [], None, "private_browser open: url is required"
+                # Without an address this means the page that is open now.
+                return [*prefix, "snapshot"], None, None
             return [*prefix, "open", url], None, None
         if action == "read":
             target = str(args.get("selector") or args.get("target") or "").strip()
@@ -1729,6 +1730,9 @@ class PrivateBrowserTool:
         if action in {"click", "press"}:
             target = str((action == "press" and args.get("key")) or args.get("selector") or args.get("target")
                          or args.get("key") or "").strip()
+            label = str(args.get("text") or args.get("value") or "").strip()
+            if action == "click" and not target and label:
+                return [*prefix, "find", "text", label, "click"], None, None
             if not target:
                 return [], None, f"private_browser {action}: selector/target/key is required"
             if action == "click":
@@ -1768,6 +1772,9 @@ class PrivateBrowserTool:
                             *prefix, "find", "role", role, "click", "--name", text,
                         ], None, None
                     return [*prefix, "find", "text", text, "click"], None, None
+                # "Sign in" is what the page shows, not a CSS selector.
+                if re.fullmatch(r"[^@#.\[\]/>:=*~+]+", target) and (" " in target or target[0].isupper()):
+                    return [*prefix, "find", "text", target, "click"], None, None
             return [*prefix, action, target], None, None
         if action == "fill":
             selector = str(args.get("selector") or args.get("target") or "").strip()
