@@ -107,6 +107,7 @@ from core.constants import (
 )
 from core.database import SessionLocal, ApiToken, hv2_bootstrap_ownership
 from core.middleware import (
+    InProcessCredential,
     RejectCrossSiteWritesMiddleware,
     SecurityHeadersMiddleware,
     get_application_route_path,
@@ -564,6 +565,18 @@ if AUTH_ENABLED:
                 return await call_next(request)
             if _is_auth_exempt(path):
                 request.state.skipped_login = True
+                return await call_next(request)
+            # A call from inside this server for one user, such as a Telegram
+            # message. wrap() has already set the state of an API token.
+            in_process = request.scope.get(InProcessCredential.SCOPE_KEY)
+            if isinstance(in_process, InProcessCredential):
+                auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
+                created = auth_mgr.get_user_created_stamp(in_process.owner)
+                if created is None or created != in_process.owner_created:
+                    return JSONResponse(status_code=401, content={"error": "Account is inactive or pending deletion"})
+                decision = authorize_api_token_request(request.method, request.scope, in_process.scopes)
+                if not decision.allowed:
+                    return JSONResponse(status_code=403, content={"error": decision.error})
                 return await call_next(request)
             # In-process internal-tool token bypass. Used by the agent
             # tool layer when it HTTP-loopbacks to admin-gated routes
@@ -1122,6 +1135,11 @@ app.include_router(setup_webhook_routes(webhook_manager, auth_manager, session_m
 from routes.api_token_routes import setup_api_token_routes
 app.include_router(setup_api_token_routes())
 
+from routes.telegram_routes import setup_telegram_routes
+from src.telegram.service import TelegramService
+telegram_service = TelegramService(app=app, session_manager=session_manager, auth_manager=auth_manager)
+app.include_router(setup_telegram_routes(telegram_service, auth_manager))
+
 logger.info("Webhook & API token routes initialized")
 
 # Notes (Google Keep-style notes/todos)
@@ -1554,6 +1572,8 @@ async def _startup_event():
     _startup_tasks.append(app.state.background_tool_delivery_task)
     if upload_cleanup_func:
         upload_cleanup_task = asyncio.create_task(upload_cleanup_func())
+    # Does nothing unless an administrator turned Telegram on.
+    await telegram_service.start()
     # Always-on monitor that auto-continues the agent when a background bash
     # job (#!bg) finishes — re-invokes the turn with the job output.
     try:
@@ -1853,6 +1873,11 @@ async def _shutdown_application(application):
     except Exception as e:
         completed = False
         logger.warning(f"Webhook manager shutdown error: {e}")
+    try:
+        completed = await shutdown.close_resource(telegram_service.stop()) and completed
+    except Exception as e:
+        completed = False
+        logger.warning("Telegram shutdown error: %s", type(e).__name__)
     # Disconnect all MCP servers
     try:
         completed = await shutdown.close_resource(mcp_manager.disconnect_all()) and completed

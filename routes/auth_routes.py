@@ -725,6 +725,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
 
         try:
+            from src.telegram import store as telegram_store
+            telegram_store.rename_owner(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename Telegram link %s -> %s: %s", old_username, new_username, type(e).__name__)
+
+        try:
             domain_store = getattr(request.app.state, "domain_vector_store", None)
             if domain_store is None:
                 from src.domain_vector import get_domain_vector_store
@@ -1233,6 +1239,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             except Exception as exc:
                 logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("uploads")
+
+            try:
+                from src.telegram import store as telegram_store
+                telegram_store.remove_owner(target_owner)
+            except Exception as exc:
+                logger.error("Failed to remove Telegram link of deleted user %s: %s", target_owner, type(exc).__name__)
+                failed_stages.append("telegram")
 
             try:
                 app_state = getattr(getattr(request, "app", None), "state", None)

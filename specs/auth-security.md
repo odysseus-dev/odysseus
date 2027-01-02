@@ -96,6 +96,8 @@ Admin token CRUD is cookie/admin gated. Update/delete operations check token own
 
 Agent tools call admin-gated HTTP routes through an in-process loopback. `core.middleware.INTERNAL_TOOL_TOKEN` owns the random per-process secret. `app.py` only accepts this bypass from direct loopback clients without proxy-forwarding headers.
 
+`core.middleware.InProcessCredential` is a separate credential for server code that acts for a user without a browser, currently the Telegram bot. It is a Python object in the ASGI scope, so no HTTP request can present it. The auth middleware checks that the account still exists with the same creation stamp and then treats the request as an API token with only the listed scopes. See [telegram.md](telegram.md).
+
 `src.tool_security` owns non-admin tool blocking. Non-admin users must not reach admin tools through agent mode, MCP tools, or loopback calls.
 
 `src.tool_security.owner_is_admin_or_single_user()` treats explicit `AUTH_ENABLED=false` as intentional single-user mode even when an auth store already exists, while keeping pre-setup auth-enabled callers non-admin.

@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1235-browser-chat';
+const CACHE_NAME = 'odysseus-v1236-telegram';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -244,6 +244,7 @@ const PRECACHE = [
   '/static/js/settings/peek.js',
   '/static/js/settings/registry.js',
   '/static/js/settings/reminders.js',
+  '/static/js/settings/telegram.js',
   '/static/js/settings/researchModel.js',
   '/static/js/settings/search.js',
   '/static/js/settings/searchProviders.js',
