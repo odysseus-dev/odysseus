@@ -160,13 +160,29 @@ def test_tools_api_requires_human_admin_for_policy_changes(store, monkeypatch, i
 
 @pytest.mark.parametrize("tool, off, link, button", [
     ("search", ["web_search", "web_fetch"], True, "Web search"),
+    ("web search", ["web_search"], True, "Web search"),
+    ("websearch", [], False, "Web search"),
+    ("web-search", ["web_fetch"], True, "Web search"),
     ("web_search", [], False, "Web search"),
+    ("web_fetch", [], False, "Web search"),
+    ("web_fetch", ["web_fetch"], True, "Web search"),
+    ("private_browser", [], False, "Web search"),
+    ("get_weather", [], False, "Web search"),
+    ("youtube_tool", [], False, "Web search"),
     ("browser", [], False, "Web search"),
+    ("builtin_browser", [], False, None),
+    ("builtin_browser", ["builtin_browser"], True, None),
     ("shell", ["bash"], True, "Shell access"),
     ("shell", [], False, "Shell access"),
+    ("shell access", ["bash"], True, "Shell access"),
+    ("shell-access", [], False, "Shell access"),
     ("memory", ["manage_memory"], True, None),
     ("calendar", ["bash"], False, None),
+    ("vault_get", [], False, None),
+    ("send_email", ["mcp__email__send_email"], True, None),
+    ("mcp__email__send_email", ["send_email"], True, None),
     ("research", [], False, None),
+    ("research", ["web_search"], True, None),
 ])
 def test_toggle_tool_on_changes_nothing_and_says_where(store, tool, off, link, button):
     store["disabled_tools"] = list(off)
@@ -180,7 +196,17 @@ def test_toggle_tool_on_changes_nothing_and_says_where(store, tool, off, link, b
     assert result["exit_code"] == (1 if link or button else 0)
 
 
-@pytest.mark.parametrize("state", [{}, {"state": ""}, {"state": "enable"}, {"state": None}])
+@pytest.mark.parametrize("unknown", ["nonexistent_magic_tool", "mcp__", "mcp__fake"])
+def test_toggle_tool_on_rejects_unknown_tool_name(store, unknown):
+    store["disabled_tools"] = ["web_search"]
+    result = _call({"action": "toggle_tool", "tool": unknown, "state": "on"})
+    assert result["exit_code"] == 1
+    assert "unknown tool" in result["error"].lower()
+    assert "nothing was changed" in result["error"].lower()
+    assert store["disabled_tools"] == ["web_search"]
+
+
+@pytest.mark.parametrize("state", [{}, {"state": ""}, {"state": "enable"}, {"state": None}, {"state": True}, {"state": False}])
 def test_toggle_tool_needs_a_state(store, state):
     before = list(store["disabled_tools"])
     result = _call({"action": "toggle_tool", "tool": "calendar", **state})
@@ -188,14 +214,68 @@ def test_toggle_tool_needs_a_state(store, state):
     assert store["disabled_tools"] == before
 
 
+@pytest.mark.parametrize("bad_state", ["on", "ON", "enable", True, False, 123])
+def test_disable_tool_rejects_conflicting_state(store, bad_state):
+    before = list(store["disabled_tools"])
+    result = _call({"action": "disable_tool", "tool": "calendar", "state": bad_state})
+    assert result["exit_code"] == 1
+    assert "nothing was changed" in result["error"].lower()
+    assert store["disabled_tools"] == before
+
+
 @pytest.mark.parametrize("call", [
-    {"action": "toggle_tool", "state": "off"}, {"action": "toggle_tool", "state": " OFF "}, {"action": "disable_tool"},
+    {"action": "toggle_tool", "state": "off"},
+    {"action": "toggle_tool", "state": " OFF "},
+    {"action": "disable_tool"},
+    {"action": "disable_tool", "state": "off"},
 ])
 def test_a_tool_can_still_be_turned_off(store, call):
     before = list(store["disabled_tools"])
     result = _call({**call, "tool": "calendar"})
     assert result["exit_code"] == 0, result
     assert store["disabled_tools"] == before + ["manage_calendar"]
+
+
+def test_toggle_tool_under_held_native_authority(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    import core.database
+    import src.database
+    from core.database import Base
+    from src.agent_runtime.tool_policy_authority import initialize_tool_policy
+
+    db_path = tmp_path / "authority.db"
+    settings_path = tmp_path / "settings.json"
+    eng = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(eng)
+    orig_core_engine = core.database.engine
+    orig_src_engine = src.database.engine
+    orig_core_session = core.database.SessionLocal
+    orig_src_session = src.database.SessionLocal
+    monkeypatch.setenv("ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED", "1")
+    monkeypatch.setattr(settings_mod, "SETTINGS_FILE", str(settings_path))
+    initialize_tool_policy(eng, settings_path=settings_path)
+    monkeypatch.setattr(core.database, "engine", eng)
+    monkeypatch.setattr(src.database, "engine", eng)
+    bound_session = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    monkeypatch.setattr(core.database, "SessionLocal", bound_session)
+    monkeypatch.setattr(src.database, "SessionLocal", bound_session)
+    try:
+        off_res = _call({"action": "toggle_tool", "tool": "web search", "state": "off"})
+        assert off_res["exit_code"] == 0, off_res
+        assert {"web_search", "web_fetch"} <= set(settings_mod.get_setting("disabled_tools", []))
+
+        on_res = _call({"action": "toggle_tool", "tool": "web search", "state": "on"})
+        assert on_res["exit_code"] == 1
+        assert "(#settings-tools--builtin-tools)" in on_res["error"]
+        assert "Web search button at the message box" in on_res["error"]
+        assert {"web_search", "web_fetch"} <= set(settings_mod.get_setting("disabled_tools", []))
+    finally:
+        core.database.engine = orig_core_engine
+        src.database.engine = orig_src_engine
+        core.database.SessionLocal = orig_core_session
+        src.database.SessionLocal = orig_src_session
+        eng.dispose()
 
 
 def test_schema_no_longer_advertises_enable_tool():
