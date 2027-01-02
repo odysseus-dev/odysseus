@@ -55,6 +55,14 @@ class SkillImportError(ValueError):
     pass
 
 
+class _GitHubApiError(SkillImportError):
+    """GitHub HTTP status failure (e.g. 404 or rate limit), distinct from safety errors."""
+
+
+class _GitHubResolutionError(SkillImportError):
+    """DNS resolution failure, distinct from blocked-address safety errors."""
+
+
 # Windows opens a device for these names in any folder and with any extension.
 _WINDOWS_DEVICE_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
@@ -148,11 +156,15 @@ def _resolve_and_check_url(url: str) -> List[ipaddress._BaseAddress]:
         resolver=_recording_resolver,
     )
     if not ok:
+        if reason.startswith("host does not resolve"):
+            raise _GitHubResolutionError(f"outbound URL blocked: {reason}")
         raise SkillImportError(f"outbound URL blocked: {reason}")
 
     pinned_ips = _validated_ips(resolved_ips)
     if not pinned_ips:
-        raise SkillImportError("outbound URL blocked: host did not resolve to a usable address")
+        raise _GitHubResolutionError(
+            "outbound URL blocked: host did not resolve to a usable address"
+        )
     return pinned_ips
 
 
@@ -392,7 +404,7 @@ def _api_contents_url(src: ResolvedSource, rel_path: str = "") -> str:
     return f"{base}?ref={quote(src.ref, safe='')}"
 
 
-def _github_response_error(response: httpx.Response) -> SkillImportError:
+def _github_response_error(response: httpx.Response) -> _GitHubApiError:
     """Turn a failed GitHub HTTP response into a user-visible import error."""
     status = response.status_code
     detail = ""
@@ -405,15 +417,15 @@ def _github_response_error(response: httpx.Response) -> SkillImportError:
 
     low = detail.lower()
     if status == 403 and "rate limit" in low:
-        return SkillImportError(
+        return _GitHubApiError(
             "GitHub API rate limit exceeded — try again in a bit"
             + (f" ({detail})" if detail else "")
         )
     if status == 404:
-        return SkillImportError("path not found on GitHub")
+        return _GitHubApiError("path not found on GitHub")
     if detail:
-        return SkillImportError(f"GitHub request failed ({status}): {detail}")
-    return SkillImportError(f"GitHub request failed ({status})")
+        return _GitHubApiError(f"GitHub request failed ({status}): {detail}")
+    return _GitHubApiError(f"GitHub request failed ({status})")
 
 
 def _fetch_bytes(url: str) -> bytes:
@@ -461,6 +473,8 @@ def _list_github_dir(src: ResolvedSource, rel_dir: str, out: Dict[str, str], *, 
             _list_github_dir(src, rel, out, depth=depth + 1)
             total = sum(len(v.encode("utf-8")) for v in out.values())
             continue
+        if rel in out:
+            continue
         dl = ent.get("download_url")
         if not dl:
             continue
@@ -472,52 +486,98 @@ def _list_github_dir(src: ResolvedSource, rel_dir: str, out: Dict[str, str], *, 
         out[rel] = text
 
 
+def _is_skill_md_name(rel: str) -> bool:
+    return rel.rsplit("/", 1)[-1].lower() == "skill.md"
+
+
+def _strip_bundle_prefix(files: Dict[str, str], prefix: str) -> Dict[str, str]:
+    """Re-root bundle paths by stripping the requested source-folder prefix."""
+    clean = _safe_relpath(prefix) if prefix else ""
+    if not clean:
+        return dict(files)
+    needle = f"{clean}/"
+    out: Dict[str, str] = {}
+    for rel, content in files.items():
+        stripped = rel[len(needle):] if rel.startswith(needle) else rel
+        out[_safe_relpath(stripped)] = content
+    return out
+
+
 def fetch_skill_bundle(url: str) -> Tuple[Dict[str, str], ResolvedSource]:
     """Download SKILL.md and sibling text assets. Returns relative_path → content."""
     src = parse_skill_source(url)
     files: Dict[str, str] = {}
 
     path = _safe_relpath(src.path) if src.path else ""
-    if path.lower().endswith("skill.md"):
+    if _is_skill_md_name(path):
         files[path] = _fetch_text(_raw_url(src, path))
         parent = "/".join(path.split("/")[:-1])
         if parent:
+            siblings: Dict[str, str] = {}
             try:
-                _list_github_dir(src, parent, files)
-            except SkillImportError:
+                _list_github_dir(src, parent, siblings)
+            except (_GitHubApiError, _GitHubResolutionError, httpx.HTTPError):
                 pass
-        return files, src
+            else:
+                files.update(siblings)
+        return _strip_bundle_prefix(files, parent), src
+
+    root_skill_rel = f"{path}/SKILL.md" if path else "SKILL.md"
+    try:
+        root_skill_text = _fetch_text(_raw_url(src, root_skill_rel))
+    except (_GitHubApiError, httpx.HTTPError):
+        root_skill_text = None
+    if root_skill_text is not None:
+        files[root_skill_rel] = root_skill_text
+        _list_github_dir(src, path, files)
+        return _strip_bundle_prefix(files, path), src
 
     if path:
-        try:
-            _fetch_text(_raw_url(src, f"{path}/SKILL.md"))
-            _list_github_dir(src, path, files)
-            return files, src
-        except Exception:
-            pass
-        try:
-            text = _fetch_text(_raw_url(src, path))
-            if path.lower().endswith(".md"):
+        if path.lower().endswith(".md"):
+            try:
+                text = _fetch_text(_raw_url(src, path))
+            except (_GitHubApiError, httpx.HTTPError):
+                pass
+            else:
                 files[path] = text
-                return files, src
-        except Exception:
-            pass
+                parent = "/".join(path.split("/")[:-1])
+                return _strip_bundle_prefix(files, parent), src
         _list_github_dir(src, path, files)
+        files = _strip_bundle_prefix(files, path)
     else:
         _list_github_dir(src, "", files)
 
-    if not any(p.lower().endswith("skill.md") for p in files):
-        # Flat repo root with SKILL.md only
-        try:
-            files["SKILL.md"] = _fetch_text(_raw_url(src, "SKILL.md"))
-        except Exception as e:
+    if not any(p.lower() == "skill.md" for p in files):
+        nested_folders = sorted({
+            p.rsplit("/", 1)[0]
+            for p in files
+            if "/" in p and _is_skill_md_name(p)
+        })
+        if nested_folders:
+            shown = ", ".join(nested_folders[:5])
+            extra = (
+                f" (+{len(nested_folders) - 5} more)"
+                if len(nested_folders) > 5
+                else ""
+            )
             raise SkillImportError(
-                "No SKILL.md found — link to a skill folder or SKILL.md on GitHub"
-            ) from e
+                f"No SKILL.md at this folder's root; found nested skill "
+                f"folders such as {shown}{extra} — link directly to a "
+                f"specific skill folder or its SKILL.md on GitHub"
+            )
+        raise SkillImportError(
+            "No SKILL.md found — link to a skill folder or SKILL.md on GitHub"
+        )
     return files, src
 
 
 def pick_skill_md(files: Dict[str, str]) -> Tuple[str, str]:
+    for rel, content in files.items():
+        if rel.lower() == "skill.md":
+            return rel, content
+    for rel, content in files.items():
+        if _is_skill_md_name(rel):
+            return rel, content
     for rel, content in files.items():
         if rel.lower().endswith("skill.md"):
             return rel, content

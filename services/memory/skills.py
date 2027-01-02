@@ -207,9 +207,13 @@ class SkillsManager:
     def _iter_skill_files(self) -> Iterable[str]:
         if not os.path.isdir(self.skills_root):
             return
-        for root, _dirs, files in os.walk(self.skills_root, followlinks=False):
-            if "SKILL.md" in files:
+        for root, dirs, files in os.walk(self.skills_root, followlinks=False):
+            if root != self.skills_root and "SKILL.md" in files:
                 yield os.path.join(root, "SKILL.md")
+                # Only prune below <category>/<name>/ skill roots; a stray
+                # SKILL.md directly under a category dir must not hide skills.
+                if os.path.dirname(root) != self.skills_root:
+                    dirs.clear()
 
     def _read_skill(self, path: str) -> Optional[Skill]:
         try:
@@ -488,13 +492,16 @@ class SkillsManager:
         skill_dir = self._skill_dir(cat, nm)
         # Check every path before writing, so a refused bundle leaves nothing behind.
         targets = [
-            (bundle_destination(skill_dir, rel), content)
+            (_safe_relpath(rel), bundle_destination(skill_dir, rel), content)
             for rel, content in files.items()
         ]
         os.makedirs(skill_dir, exist_ok=True)
 
         # Preserve bundle layout (templates/, references/, etc.) under the skill dir.
-        for dest, content in targets:
+        # Skip root SKILL.md / skill.md since the normalized SKILL.md is written below.
+        for norm_rel, dest, content in targets:
+            if norm_rel.lower() == "skill.md":
+                continue
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             atomic_write_text(dest, content)
 
