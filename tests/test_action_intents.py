@@ -87,6 +87,79 @@ def test_workspace_agent_requests_promote_to_shell_workspace():
         assert intent.category == "workspace"
 
 
+@pytest.mark.parametrize("prompt", [
+    "My flight leaves from terminal 2.",
+    "Terminal: 2, Gate: A.",
+    "Terminal: North.",
+    "Run from the terminal to your gate.",
+    "In the terminal, free WiFi is available.",
+    "I'm waiting in the terminal.",
+    "What is terminal velocity?",
+    "Terminal ID 0012 is printed on my card receipt.",
+    "Terminal free wifi at the airport?",
+    "From the terminal, find a train to the city center.",
+    "Do not use the terminal.",
+    "How do I open the terminal?",
+    "Where is the bus terminal?",
+    "Which terminals are connected?",
+    "List restaurants in terminal 2.",
+    "Can you show me where to eat in terminal 2?",
+    "Use terminal 2 for departures.",
+    "Check flight status in terminal 2.",
+    "Check flight status in the terminal.",
+])
+def test_incidental_terminal_mentions_stay_in_chat(prompt):
+    assert not classify_tool_intent(prompt).needs_tools
+
+
+@pytest.mark.parametrize("prompt", [
+    "Use the terminal to show disk usage.",
+    "Can you please open a new terminal?",
+    "Use the terminal to check memory usage.",
+    "Use the terminal to check server status.",
+    "Use the terminal to list memory usage.",
+    "Check memory usage in the terminal.",
+    "Can you check disk usage in the terminal?",
+    "Run the server tests in the terminal.",
+    "Check free memory in the terminal.",
+    "List installed packages in the terminal.",
+    "Can you open the terminal please?",
+    "Use the terminal tool to check disk usage.",
+    "Open a terminal window.",
+    "Run uptime in the terminal.",
+    "Run in the terminal: pwd",
+    "Run in terminal: pwd",
+    "Run ./configure in the terminal.",
+    "Run python3.12 --version in the terminal.",
+    "In the terminal, check disk usage.",
+    "Using the terminal, show disk usage.",
+    "In the terminal, please execute uptime.",
+    "Run the terminal command pwd.",
+    "Run this terminal command: pwd",
+    "Execute this terminal command: ls -la",
+    "Run the following terminal commands: pwd, ls",
+    "Hi! Use the terminal to check uptime.",
+    "Just use the terminal.",
+    "Which Python version do I have? Use the terminal.",
+    "Yes, use the terminal.",
+    "I need you to run uptime in the terminal.",
+    "Open up a terminal and run uptime.",
+    "Launch htop in a terminal.",
+    "Show my IP address using the terminal.",
+    "Start the dev server in a terminal.",
+    "Terminal: npm install",
+    "Terminal: python3.12 --version",
+    "In the terminal, ls src",
+    "List files in the terminal.",
+    "Run npm install inside the terminal.",
+    "Terminal: pwd",
+    "Terminal: echo hello",
+])
+def test_terminal_requests_keep_workspace_tools(prompt):
+    assert classify_tool_intent(prompt).category == "workspace"
+    assert requested_capabilities(prompt) == {"shell_files"}
+
+
 def test_page_references_are_not_mistaken_for_named_computers():
     for prompt in (
         "What heading is visible on that page?",

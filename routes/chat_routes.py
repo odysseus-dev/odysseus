@@ -126,7 +126,7 @@ from src.turn_contract import (
     FAMILY_TOOLS, bind_turn_contract, preserve_bound_editor_selected_tools,
     requested_capabilities, resolve_turn_contract,
     requests_independent_web_source, requires_external_web_verification,
-    selected_tools_for_request,
+    selected_tools_for_request, self_contained_answer,
 )
 
 logger = logging.getLogger(__name__)
@@ -3296,7 +3296,10 @@ def setup_chat_routes(
         if chat_mode == "chat" and _tool_intent and _tool_intent.needs_tools:
             chat_mode = "agent"
             auto_escalated = True
-            if _workspace_agent_intent:
+            # The browser used to send terminal turns as Agent with its Bash
+            # setting intact, even when a different workspace hint also matched.
+            # Match the browser's ASCII word boundaries even in mixed scripts.
+            if _workspace_agent_intent and not re.search(r"\bterminal\b", message, re.I | re.ASCII):
                 allow_bash = "true"
             logger.info(
                 "chat→agent auto-escalation: category=%s reason=%s",
@@ -4251,7 +4254,9 @@ def setup_chat_routes(
             disabled_tools.discard("web_fetch")
         # Nobody/incognito mode: deny tools that would expose the user's
         # persistent memory, past chats, or other identity-linked data.
-        if incognito:
+        # Ajax's warm-up is hidden too, but it stops once the tools are read and
+        # runs none of them: it has to read the list a normal chat is sent.
+        if incognito and not (warm_up and is_ajax_model(sess.model)):
             disabled_tools.update({
                 "manage_memory",      # persistent memory store
                 "search_chats",       # past chat history
@@ -4356,14 +4361,28 @@ def setup_chat_routes(
             disabled_tools=disabled_tools,
             last_user_message=message,
         )
-        # Ajax sends the entire tool catalog even for a bare greeting without a router.
-        greeting_only = (
+        skip_turn_tools = _explicitly_denies_tool_use(message)
+        if (
             is_ajax_model(sess.model) and not warm_up and not tool_approval_continuation
             and not att_ids and not active_doc and not active_email_ctx and not do_research
             and not image_generation_session and not plan_mode
-            and re.fullmatch(r"(?:hi+|hey+|hello+|sup|hiya|howdy|yo+)[.!? ]*", message.strip(), re.I) is not None
-        )
-        skip_turn_tools = greeting_only or _explicitly_denies_tool_use(message)
+        ):
+            from src import spec_router
+
+            # Without a router even a simple answer otherwise carries the whole catalog.
+            skip_turn_tools = skip_turn_tools or bool(
+                re.fullmatch(r"(?:hi+|hey+|hello+|sup|hiya|howdy|yo+)[.!? ]*", message.strip(), re.I)
+                or (
+                    chat_mode == "agent" and _use_turn_contract and not compare_mode
+                    and not _photo_editor_active and not editor_session and not ctx.uploaded_files
+                    and not ctx.preprocessed.attachment_meta and not selected_notes_context
+                    and not note_edit_scope and not search_context and not _workspace_agent_intent
+                    and not _explicit_web_intent and not _explicit_browser_intent
+                    and not (_tool_intent and _tool_intent.needs_tools)
+                    and _turn_capabilities <= {"unknown"} and self_contained_answer(message, _turn_history)
+                    and not selected_tools_for_request(message) and not spec_router.enabled()
+                )
+            )
         if skip_turn_tools:
             tool_policy = replace(tool_policy, block_all_tool_calls=True)
         if str(_user or "").startswith("sft_"):

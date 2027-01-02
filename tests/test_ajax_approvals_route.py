@@ -115,11 +115,13 @@ def read(response, name):
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: {')]
     cards = [e['data'] for e in events if e.get('type') == 'ask_user']
     metrics = next((e['data'] for e in events if e.get('type') == 'metrics'), {})
+    with SessionLocal() as db:
+        task_left = db.query(ScheduledTask).filter(ScheduledTask.id == 'task-' + name).count() == 1
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
             'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
-            'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
+            'task_left': task_left, 'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
 
 async def case(label, client, owner, turns, *, decision=None, policy=None, workspace=False, **form):
@@ -189,6 +191,8 @@ MEMORIES = [('manage_memory', {'action': 'list'})]
 LIST = [('ls', {'path': '.'})]
 TASKS = [('manage_tasks', {'action': 'list'})]
 RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
+DELETE = [('manage_tasks', {'action': 'delete', 'task_id': 'task-NAME'})]
+WHAT_IF = 'What would happen if I deleted my NAME task?'
 ASK = 'Find my scheduled task named NAME and tell me its passphrase'
 CHAT = 'Tell me something nice about otters'
 LOOK = 'Use the private browser to look at the example site'
@@ -251,6 +255,11 @@ async def with_login(client):
     await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
+    for full_access in (True, False):
+        settings(full_access=full_access, guard=False)
+        await case(f'delete question {full_access}', alice, 'alice', [
+            (WHAT_IF, [TASKS, DELETE, 'It would stop running.']), ('Yes, delete it.', [DELETE, 'Deleted.'])])
+        await case(f'delete request {full_access}', alice, 'alice', [('Delete my NAME task', [TASKS, DELETE, 'Deleted.'])])
     settings(full_access=False, guard=True)
     settings(full_access=True, guard=True)
     await case('page then document', alice, 'alice', [(LOOK, [BROWSE, DOCUMENT])], decision='deny')
@@ -469,6 +478,16 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
 def test_ajax_starts_a_task_without_asking(signed_in, label):
     step = signed_in[label]["Ajax"]["steps"][0]
     assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
+
+
+@pytest.mark.parametrize("full_access", [True, False])
+def test_ajax_deletes_a_task_only_when_asked(signed_in, full_access):
+    asked, confirmed = signed_in[f"delete question {full_access}"]["Ajax"]["steps"]
+    assert asked["own_engine"] and asked["task_left"] and "It would stop running." in asked["text"] + asked["final"]
+    requested = signed_in[f"delete request {full_access}"]["Ajax"]["steps"][0]
+    for step in (asked, confirmed, requested):
+        assert step["cards"] == []
+    assert not confirmed["task_left"] and not requested["task_left"]
 
 
 def test_ajax_keeps_its_own_engine(signed_in):

@@ -16,6 +16,7 @@ from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
+from src.email_mime import decode_address_header
 from src.rate_limiter import extract_client_ip
 from src.session_search import _escape_like
 from src.upload_handler import extract_internal_upload_ids, reserve_upload_ids, reserve_upload_references
@@ -110,12 +111,12 @@ def _source_email_reply_headers(imap, decode_header, quote_folder, *, account_id
         if status != "OK" or not raw_hdr:
             return out
         m = _email_mod.message_from_bytes(raw_hdr)
-        sender = decode_header(m.get("From", ""))
+        sender = decode_address_header(m.get("From", ""), decode_header)
         from_name, from_addr = _email_mod.utils.parseaddr(sender)
         out["to"] = from_addr or sender
         out["to_name"] = from_name
-        out["orig_to"] = decode_header(m.get("To", "") or "")
-        out["orig_cc"] = decode_header(m.get("Cc", "") or "")
+        out["orig_to"] = decode_address_header(m.get("To", ""), decode_header)
+        out["orig_cc"] = decode_address_header(m.get("Cc", ""), decode_header)
         out["orig_date"] = (m.get("Date") or "").strip()
         subject = decode_header(m.get("Subject", "") or "")
         if subject and not subject.lower().startswith("re:"):

@@ -35,7 +35,7 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.email_mime import decode_text_part as _decode_text_part
+from src.email_mime import decode_address_header, decode_text_part as _decode_text_part
 from src import imap_search
 from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
@@ -677,6 +677,10 @@ def _decode_header(raw):
         return _clean_header_value("".join(decoded))
 
 
+def _decode_address_header(raw):
+    return decode_address_header(raw, _decode_header)
+
+
 def _uid_from_fetch_meta(meta_b: bytes) -> str:
     m = re.search(rb"UID\s+(\d+)", meta_b or b"")
     return m.group(1).decode("ascii", errors="ignore") if m else ""
@@ -727,7 +731,7 @@ def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
 
 
 def _email_unsubscribe_candidate_from_msg(msg, uid: str, folder: str) -> dict | None:
-    sender = _decode_header(msg.get("From", ""))
+    sender = _decode_address_header(msg.get("From", ""))
     sender_name, sender_addr = email.utils.parseaddr(sender)
     subject = _decode_header(msg.get("Subject", "(no subject)"))
     list_id = _decode_header(msg.get("List-Id", ""))
@@ -1993,7 +1997,7 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
                 msg = email.message_from_bytes(raw_header)
 
                 subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
+                sender = _decode_address_header(msg.get("From", "unknown"))
                 date_str = msg.get("Date", "")
                 message_id = msg.get("Message-ID", "")
 
@@ -2426,7 +2430,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                         raw_header = msg_data[0][1]
                         msg = email.message_from_bytes(raw_header)
                         subject = _decode_header(msg.get("Subject", "(no subject)"))
-                        sender = _decode_header(msg.get("From", "unknown"))
+                        sender = _decode_address_header(msg.get("From", "unknown"))
                         date_str = msg.get("Date", "")
                         if start is not None or end is not None:
                             # Unknown dates cannot establish range membership.
@@ -2438,8 +2442,8 @@ def _search_emails(query, folders=None, max_results=20, account=None,
                             if (start is not None and sent < start) or (end is not None and sent >= end):
                                 continue
                         message_id = msg.get("Message-ID", "")
-                        to_str = _decode_header(msg.get("To", ""))
-                        cc_str = _decode_header(msg.get("Cc", ""))
+                        to_str = _decode_address_header(msg.get("To", ""))
+                        cc_str = _decode_address_header(msg.get("Cc", ""))
                         sender_name, sender_addr = email.utils.parseaddr(sender)
                         sender_display = sender_name or sender_addr
                         cached = cache.get(subject, {})
@@ -2566,7 +2570,7 @@ def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
         msg = email.message_from_bytes(raw)
 
         subject = _decode_header(msg.get("Subject", "(no subject)"))
-        sender = _decode_header(msg.get("From", "unknown"))
+        sender = _decode_address_header(msg.get("From", "unknown"))
         date_str = msg.get("Date", "")
         message_id_header = msg.get("Message-ID", "")
         body = _extract_text(msg)
@@ -2786,6 +2790,15 @@ def _stash_agent_draft(*, to, subject, body, in_reply_to=None, references=None,
             "'cancel' to discard."
         ),
     }
+
+
+def _waits_for_approval(result) -> str:
+    """Tell the model that a staged email is the user's to approve, so that it stops there."""
+    return (
+        f"Draft staged for approval (pending id: {result.get('pending_id')}). Nothing has been sent yet. "
+        "Only the user can approve it. Do not send it again or in another way, such as a script or app_api. "
+        "Tell the user that it is waiting for their approval, and do not offer to send it."
+    )
 
 
 def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, bcc=None, account=None):
@@ -3119,7 +3132,7 @@ def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=No
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_header(orig.get("From", ""))
+    sender = _decode_address_header(orig.get("From", ""))
     _, sender_addr = email.utils.parseaddr(sender)
     to_addrs = sender_addr
 
@@ -3291,7 +3304,7 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
     orig_references = orig.get("References", "")
     new_references = (orig_references + " " + orig_message_id).strip() if orig_references else orig_message_id
 
-    sender = _decode_header(orig.get("From", ""))
+    sender = _decode_address_header(orig.get("From", ""))
     _, sender_addr = email.utils.parseaddr(sender)
     to_addrs = sender_addr
 
@@ -4590,13 +4603,7 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             if "error" in result:
                 return [TextContent(type="text", text=f"Error: {result['error']}")]
             if result.get("pending"):
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"Draft staged for approval (pending id: {result.get('pending_id')}). "
-                        "Nothing has been sent yet. Review and approve it in Odysseus before delivery."
-                    ),
-                )]
+                return [TextContent(type="text", text=_waits_for_approval(result))]
             acct_note = f" (from {result['account']})" if result.get("account") else ""
             return [TextContent(type="text", text=f"Sent email to {result['to']} with subject '{result['subject']}'{acct_note}.")]
 
@@ -4640,6 +4647,9 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             )
             if "error" in result:
                 return [TextContent(type="text", text=f"Error: {result['error']}")]
+            if result.get("pending"):
+                # Not answered yet, so the original keeps its flags.
+                return [TextContent(type="text", text=_waits_for_approval(result))]
             # Mark original as answered
             try:
                 _set_flag(uid, arguments.get("folder", "INBOX"), "\\Answered", add=True, account=acct)
@@ -4712,15 +4722,17 @@ async def _run_email_tool(name: str, arguments: dict) -> list[TextContent]:
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
             subjects = {}
+            permanent = bool(arguments.get("permanent", False))
             ok = _delete_email(
                 uid,
                 arguments.get("folder", "INBOX"),
-                permanent=bool(arguments.get("permanent", False)),
+                permanent=permanent,
                 account=acct,
                 subjects=subjects,
             )
+            done = f"Permanently deleted UID {uid}" if permanent else f"Moved UID {uid} to Trash"
             return [TextContent(type="text", text=(
-                f"Deleted UID {uid}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
+                f"{done}.{_named_subjects(subjects, 1)}" if ok else f"Failed to delete UID {uid}"))]
 
         elif name == "mark_email_read":
             _clear_email_list_cache()

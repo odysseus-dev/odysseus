@@ -2206,12 +2206,12 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'task') {
-    import('./tasks.js?v=20261231release104').then(mod => {
+    import('./tasks.js?v=20270102taskzone1').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'skill') {
-    import('./skills.js?v=20270101simplemenu2').then(mod => {
+    import('./skills.js?v=20270102hftoken1').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
       if (open) open(id);
     }).catch(() => {});
@@ -4050,7 +4050,12 @@ export function addMessage(role, content, modelName, metadata) {
       );
       b.innerHTML = sourcesPrefix + thinkHtml + findingsSuffix;
 		    } else {
-		      b.innerHTML = sourcesPrefix + _renderAssistantBody(text, role === 'assistant' ? metadata : null) + findingsSuffix;
+		      // Reasoning detection is for model output. A user can start a message with
+		      // "I need" or "Let me check" and must still see it as written.
+		      const renderedBody = role === 'user'
+		        ? _linkifyEmailReferencesInHtml(markdownModule.mdToHtml(text))
+		        : _renderAssistantBody(text, role === 'assistant' ? metadata : null);
+		      b.innerHTML = sourcesPrefix + renderedBody + findingsSuffix;
 		    }
 	    b.dataset.raw = rawText;
 
@@ -4091,7 +4096,7 @@ export function addMessage(role, content, modelName, metadata) {
         tag.title = 'Select this text again';
         tag.textContent = `Doc edit: ${lineRef}`;
         const instruction = document.createElement('span');
-        markdownModule.replaceWithSanitizedHtml(instruction, markdownModule.processWithThinking(instrText));
+        markdownModule.replaceWithSanitizedHtml(instruction, markdownModule.mdToHtml(instrText));
         b.replaceChildren(tag, document.createTextNode(' '), instruction);
       }
 
@@ -4275,6 +4280,9 @@ export function addMessage(role, content, modelName, metadata) {
       const hasSearchChrome = !!metadata?.quick_lookup || metadata?.source === 'slash';
       if (!hasSearchChrome) wrap.appendChild(createMsgFooter(wrap));
       if (metadata && !hasSearchChrome) displayMetrics(wrap, metadata);
+      if (!hasSearchChrome && Array.isArray(metadata?.followups) && metadata.followups.length) {
+        wrap.insertAdjacentHTML('beforeend', buildFollowups(metadata.followups));
+      }
     } else {
       // Add timestamp to user header (like AI messages)
       r.appendChild(roleTimestamp(metadata?.timestamp));

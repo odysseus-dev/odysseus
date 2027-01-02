@@ -16,7 +16,7 @@ def test_app_version_is_valid_release_semver_and_harness_version_intact():
     from core.constants import APP_BUILD_VERSION, APP_VERSION
     from src.constants import APP_VERSION as SRC_APP_VERSION
 
-    assert APP_VERSION == "1.0.7"
+    assert APP_VERSION == "1.0.9"
     assert SRC_APP_VERSION == APP_VERSION
     assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", APP_BUILD_VERSION)
@@ -49,11 +49,11 @@ def test_docker_publish_workflow_release_tags_and_main_isolation():
         cwd=ROOT,
         text=True,
     ).strip()
-    assert extracted == "1.0.7"
+    assert extracted == "1.0.9"
 
     # Execute the exact shell tag-derivation rule for both release and prerelease APP_VERSION values.
     script = """
-    for v in "1.0.7" "1.0.7-dev.s2"; do
+    for v in "1.0.9" "1.0.9-dev.s2"; do
       short="abcdef1"
       if [[ "$v" == *-* ]]; then
         dev_pin="${v}.${short}"
@@ -65,8 +65,8 @@ def test_docker_publish_workflow_release_tags_and_main_isolation():
     """
     out = subprocess.check_output(["bash", "-c", script], text=True).strip().splitlines()
     assert out == [
-        "1.0.7 => 1.0.7-dev.abcdef1",
-        "1.0.7-dev.s2 => 1.0.7-dev.s2.abcdef1",
+        "1.0.9 => 1.0.9-dev.abcdef1",
+        "1.0.9-dev.s2 => 1.0.9-dev.s2.abcdef1",
     ]
 
 

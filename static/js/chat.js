@@ -11,7 +11,7 @@ import uiModule from './ui.js?v=20261231release104';
 import sessionModule from './sessions.js';
 import chatRenderer, {
   renderToolIcon, toolDisplayInfo, linkifyEmailReferences, _toolHasEmailResults,
-} from './chatRenderer.js?v=20270101simplemenu2';
+} from './chatRenderer.js?v=20270102userprose1';
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261231release104';
 import { addAITTSButton } from './tts-ai.js?v=20261231release104';
@@ -3128,7 +3128,7 @@ import { invalidateSettings } from './appConfig.js';
 	      // "system", "app", "change", or "review" occur in ordinary web and
 	      // personal-tool questions. Workspace intent can select Agent mode,
 	      // but shell authority still comes from the visible Bash toggle.
-	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|shell|terminal|tmux|pytest|git|docker|container|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
+	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|shell|tmux|pytest|git|docker|container|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
 	      const workspaceAgentIntent = !isIncognito && !_explanatoryQuestion && (_directCodingIntent || _explicitWorkspaceTarget);
 	      if (isPlanMode || _pendingApprovedPlan) {
 	        isAgentMode = true;
@@ -3148,13 +3148,13 @@ import { invalidateSettings } from './appConfig.js';
 	        fd.append('approved_plan', _pendingApprovedPlan.slice(0, 8192));
 	        _pendingApprovedPlan = '';
 	      }
-	      if (el('web-toggle').checked) {
-	        if (!isAgentMode) {
-	          fd.append('use_web', 'true');
-        }
-      }
-      if (isAgentMode) {
+      // Leave "terminal" to the server. Keep the Agent web permission
+      // for these turns without pre-searching a possible command.
+      const _deferredTerminalIntent = !isIncognito && !_explanatoryQuestion && /\bterminal\b/i.test(_messageText);
+      if (isAgentMode || _deferredTerminalIntent) {
         fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false');
+      } else if (el('web-toggle').checked) {
+        fd.append('use_web', 'true');
       }
 	      if (!approvalForSend && el('research-toggle').checked) {
 	        fd.append('use_research', 'true');
@@ -3213,7 +3213,7 @@ import { invalidateSettings } from './appConfig.js';
 	      _isAgent = (_tState.mode || 'chat') === 'agent' || !!_tState.plan_mode || workspaceAgentIntent;
 
       // Timeout: 6 min for research and agent mode, 3 min otherwise
-      const timeoutMs = el('research-toggle').checked || _isAgent ? RESEARCH_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+      const timeoutMs = el('research-toggle').checked || _isAgent || _deferredTerminalIntent ? RESEARCH_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
       timeoutId = setTimeout(() => {
         if (!abortCtrl.signal.aborted) {
           timedOut = true;
@@ -3281,7 +3281,7 @@ import { invalidateSettings } from './appConfig.js';
 
       let loadingText = 'Initializing...';
 
-      if (el('web-toggle').checked && !_isAgent) {
+      if (fd.get('use_web') === 'true') {
         const _searchLabel = searchModule ? searchModule.getProviderLabel() : 'web';
         loadingText = `Searching via ${_searchLabel}...<br>
                        <span style="font-size: 0.9em; opacity: 0.8;">
@@ -3311,7 +3311,7 @@ import { invalidateSettings } from './appConfig.js';
       spinner.start();
       
       // Update spinner message based on mode
-      if (el('web-toggle').checked && !_isAgent) {
+      if (fd.get('use_web') === 'true') {
         spinner.updateMessage('Searching web with ' + (searchModule ? searchModule.getProviderLabel() : 'SearXNG'));
         setTimeout(() => spinner.updateMessage('Processing results'), 1500);
       } else if (el('research-toggle').checked) {
@@ -8816,7 +8816,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20270101simplemenu2').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20270102hftoken1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8825,7 +8825,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20270101simplemenu2').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20270102hftoken1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;

@@ -288,6 +288,18 @@ def test_remote_failure_after_send_may_have_changed_state(store, monkeypatch):
     assert assessment.execution is fx.ExecutionOutcome.INTERRUPTED and assessment.unresolved_impact
 
 
+@pytest.mark.parametrize("tool, claims", [("web_fetch", 0), ("pdf_extract", 0), ("api_call", 1)])
+def test_a_page_that_cannot_be_read_leaves_nothing_unresolved(store, monkeypatch, tool, claims):
+    content = json.dumps({"url": "https://weather.example/tokyo"})
+    remote = ExternalResource("native", "endpoint", "server", tool, "inc-1")
+    bound = BoundBackendOperation(remote, "request", "alice", "thread", tool, content)
+    journal = journal_for(store)
+    act(journal, monkeypatch, adapters.DispatchCapture(backend=bound), tool,
+        result={"error": "HTTP 403", "exit_code": 1})
+    assert len(journal.effects.history().claims) == claims
+    assert any(item.unresolved_impact for item in journal.effects.assessments()) == bool(claims)
+
+
 # -- browser session metadata only --------------------------------------------
 
 def session(monkeypatch, incarnation_seed="1"):
