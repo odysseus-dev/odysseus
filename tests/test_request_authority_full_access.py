@@ -641,7 +641,8 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     *(([source], "bash", "ls", True) for source in (
         "web_search", "read_file", "bash", "tool result: web_fetch",
         "current chat uploaded files", "active email reader", "active editor document")),
-    (["skills", "saved memory: minimal context"], "bash", "ls", False),
+    (["skills", "saved memory: pinned context", "saved memory: retrieved context"], "bash", "ls", False),
+    (["saved memory: retrieved context", "web_fetch"], "bash", "ls", True),
     (["manage_notes", "manage_tasks"], "bash", "ls", False),
     (["get_workspace", "write_file", "tool result: edit_file"], "write_file", "{}", False),
     (["write_file", "read_file"], "write_file", "{}", True),

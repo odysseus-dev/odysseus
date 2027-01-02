@@ -224,6 +224,10 @@ async def with_login(client):
     await case('full access', alice, 'alice', [(SAVE, [WRITE]), (SAVE, [WRITE])], workspace=True)
     await case('full access note then write', alice, 'alice', [('Add a note NAME', [NOTE]), (SAVE, [WRITE])],
                workspace=True)
+    remembered = await alice.post('/api/memory/add', json={'text': 'The user likes green tea'})
+    assert remembered.status_code == 200, remembered.text
+    TEA = 'Write the file NAME.txt about my green tea'
+    await case('full access memory', alice, 'alice', [(TEA, [WRITE]), (TEA, [WRITE])], workspace=True, no_memory='false')
     await case('full access page then note', alice, 'alice', [(LOOK + ', then add a note NAME', [BROWSE, NOTE])])
     settings(full_access=False, guard=True)
     await case('ask allow', alice, 'alice', [(CHAT, [DOCUMENT])], decision='approve')
@@ -460,8 +464,9 @@ def test_ajax_keeps_its_own_engine(signed_in):
 
 
 @pytest.mark.parametrize("model", MODELS)
-def test_full_access_without_outside_text_does_not_ask(signed_in, model):
-    for step in signed_in["full access"][model]["steps"]:
+@pytest.mark.parametrize("label", ["full access", "full access memory"])
+def test_full_access_without_outside_text_does_not_ask(signed_in, label, model):
+    for step in signed_in[label][model]["steps"]:
         assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}
 
 
