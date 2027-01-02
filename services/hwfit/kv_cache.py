@@ -49,6 +49,40 @@ def bytes_per_token(layout: Mapping[str, Any] | None, active_params_b: float = 0
     return max(0.0, active_params_b) * _TYPICAL_BYTES_PER_BILLION * width / 2
 
 
+_NON_KV_LAYER_TYPES = frozenset({
+    "linear_attention",
+    "mamba",
+    "mamba2",
+    "ssm",
+    "gated_deltanet",
+    "deltanet",
+    "recurrent",
+    "rwkv",
+    "conv",
+    "short_conv",
+    "noop",
+})
+
+
+def _kv_layers_from_config(config: Mapping[str, Any], layers: int) -> int:
+    """Count layers that allocate per-token KV cache in a Hugging Face config.
+
+    Hybrid architectures (e.g. Qwen3.5/Qwen3-Next Gated DeltaNet, Jamba,
+    Granite 4) mix attention layers with fixed-state recurrent/SSM layers that
+    do not grow KV memory with context length.
+    """
+    layer_types = config.get("layer_types")
+    if isinstance(layer_types, list) and layer_types and all(isinstance(t, str) for t in layer_types):
+        kv_layers = sum(1 for t in layer_types if t.strip().lower() not in _NON_KV_LAYER_TYPES)
+        return kv_layers
+    period = _positive(config.get("attn_layer_period"))
+    if period and period <= layers:
+        offset = config.get("attn_layer_offset")
+        start = offset if type(offset) is int and 0 <= offset < period else 0
+        return len(range(start, layers, period))
+    return layers
+
+
 def layout_from_config(config: Any) -> dict[str, int]:
     """Attention layout and trained context from a Hugging Face ``config.json``."""
     if not isinstance(config, Mapping):
@@ -61,6 +95,7 @@ def layout_from_config(config: Any) -> dict[str, int]:
     if context:
         layout["context_length"] = context
     layers = _positive(config.get("num_hidden_layers"))
+    kv_layers = _kv_layers_from_config(config, layers) if layers else 0
     heads = _positive(config.get("num_attention_heads"))
     if _positive(config.get("kv_lora_rank")):
         # Multi-head latent attention (DeepSeek) stores one compressed vector.
@@ -70,8 +105,8 @@ def layout_from_config(config: Any) -> dict[str, int]:
         head_dim = _positive(config.get("head_dim")) or (
             _positive(config.get("hidden_size")) // heads if heads else 0)
         per_layer = 2 * kv_heads * head_dim
-    if layers and per_layer:
-        layout["kv_values_per_token"] = layers * per_layer
+    if kv_layers and per_layer:
+        layout["kv_values_per_token"] = kv_layers * per_layer
     return layout
 
 
@@ -148,6 +183,17 @@ def layout_from_gguf(stream: BinaryIO) -> dict[str, int]:
     if context:
         layout["context_length"] = context
     layers = _positive(fields.get("block_count"))
+    kv_lora_rank = _positive(fields.get("attention.kv_lora_rank"))
+    if layers and kv_lora_rank:
+        # DeepSeek MLA GGUFs store one compressed latent vector plus RoPE keys per layer.
+        rope_dim = _positive(fields.get("rope.dimension_count"))
+        if not rope_dim:
+            key_len = _positive(fields.get("attention.key_length"))
+            val_len = _positive(fields.get("attention.value_length"))
+            if key_len > val_len > 0:
+                rope_dim = key_len - val_len
+        layout["kv_values_per_token"] = layers * (kv_lora_rank + rope_dim)
+        return layout
     heads = fields.get("attention.head_count")
     kv_heads = fields.get("attention.head_count_kv", heads)
     # Hybrid models list the heads of each layer, with zero where there are none.
