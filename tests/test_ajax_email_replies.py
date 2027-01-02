@@ -47,10 +47,14 @@ def _earlier(tool="search_emails", result=FOUND, said="Find the latest offers", 
             {"role": "assistant", "content": answer, "metadata": {"clean_v3_turn": turn}}]
 
 
-def _chat(monkeypatch, said, steps=(), history=None, confirm=True, result=None):
-    """Play one turn. Returns the offered tools, the calls that ran and all events as text."""
+def _chat(monkeypatch, said, steps=(), history=None, confirm=True, failed=None, result=None, requests=None):
+    """Play one turn. Returns the offered tools, the calls that ran and all events as text.
+
+    ``failed`` is what the email server says to every send, ``result`` what every call returns.
+    """
     endpoint = "http://model.invalid/v1/chat/completions"
-    script, requests, executed = list(steps), [], []
+    script, executed = list(steps), []
+    requests = [] if requests is None else requests
 
     @asynccontextmanager
     async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
@@ -77,7 +81,13 @@ def _chat(monkeypatch, said, steps=(), history=None, confirm=True, result=None):
 
     async def execute(block, *args, **kwargs):
         executed.append((block.tool_type, json.loads(block.content)))
-        return block.tool_type, result or {"stdout": "Done", "exit_code": 0}
+        if result:
+            return block.tool_type, result
+        tool = preview.canonical(block.tool_type)
+        sent = {"reply_to_email": "Replied to UID 41: 'Re: Offers'", "send_email": "Sent email to deals@example.com"}
+        if failed and tool in sent:
+            return block.tool_type, {"error": failed, "exit_code": 1}
+        return block.tool_type, {"stdout": sent.get(tool, "Done"), "exit_code": 0}
 
     import src.settings as settings
     stored = settings.get_setting
@@ -188,6 +198,22 @@ def test_naming_a_new_email_is_not_asking_for_one(said):
     assert not asks_for_separate_email(said)
 
 
+@pytest.mark.parametrize("again", [
+    REPLY_AGAIN, NEW_SEND, ("reply_to_email", {"uid": "42", "body": "Thanks"}),
+    ("send_email", {"to": "anna@example.com", "subject": "Offers", "body": "Look"})])
+def test_nothing_more_is_sent_after_a_reply_with_an_unknown_result(monkeypatch, again):
+    lost = "Error: The email may have been sent: Connection unexpectedly closed."
+    _, ran, text = _chat(monkeypatch, "Reply to that email saying thanks", [REPLY, again], confirm=False, failed=lost)
+    assert ran == [("reply_to_email", "41")]
+    assert "may already have arrived" in text and "Check its arguments" not in text
+
+
+def test_a_reply_that_certainly_was_not_sent_can_be_sent_again(monkeypatch):
+    refused = "Error: The email was not sent: Connection refused"
+    _, ran, text = _chat(monkeypatch, "Reply to that email saying thanks", [REPLY, REPLY_AGAIN], confirm=False, failed=refused)
+    assert ran == [("reply_to_email", "41")] * 2 and "may already have arrived" not in text
+
+
 def test_without_confirmation_a_draft_can_be_sent_but_nothing_goes_out_twice(monkeypatch):
     said = "Reply to that email saying thanks"
     assert len(_chat(monkeypatch, said, [DRAFT, REPLY], confirm=False)[1]) == 2
@@ -217,3 +243,15 @@ def test_ajax_answers_after_a_delete_failed_instead_of_trying_everything(monkeyp
     refused = [line for line in text.splitlines() if line.startswith('data: {"type": "tool_output"') and AFTER_FAILED_MOVE in line]
     assert len(refused) == 2
     assert "Your reply is ready." in text
+
+
+@pytest.mark.parametrize("error, told, not_told", [
+    ("Error: Failed to move the email: this mailbox has no Trash folder.", "still where it was", "not known"),
+    ("Error: timed out", "the result is not known", "still where it was"),
+])
+def test_ajax_is_told_what_is_known_about_the_failed_delete(monkeypatch, error, told, not_told):
+    requests = []
+    tries = [("delete_email", {"uid": "41"}), ("archive_email", {"uid": "41"}), ("archive_email", {"uid": "41"})]
+    _chat(monkeypatch, "Delete that email", tries, result={"error": error, "exit_code": 1}, requests=requests)
+    last = json.dumps(requests[-1]["messages"])
+    assert told in last and not_told not in last

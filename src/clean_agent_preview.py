@@ -38,6 +38,7 @@ from src.tls_overrides import llm_verify
 from src.ajax_loop import command_has_mutation_effect, workspace_artifact_is_usable
 from core.models import Session
 from src.agent_runtime.authority import active_request_authority
+from src.agent_runtime.journal import note_refused_call
 from src.agent_runtime.runtime_selection import unattended_native_runtime
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
 from src.tool_execution import execute_tool_block
@@ -48,6 +49,7 @@ from src.tool_schemas import (
 )
 from src.tool_types import ToolBlock
 from src.email_targets import AFTER_FAILED_MOVE, SelectionReview
+from backend.agent.mail_outcomes import SEND_AFTER_UNKNOWN, SEND_TOOLS, MailState, mail_outcome
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -136,6 +138,7 @@ _PUBLIC_PREVIEW_TOOL_ERRORS = {message: message for message in (
     'Unresolved video target: this ID was not supplied by the user or observed in a successful tool result. Do not guess it from the title. Open/read the referenced browser link or call youtube_tool latest_channel_video for the observed channel, then use its returned ID.',
     'inspect_media exports only extract video stills and require an explicit timestamp plus output_path for every item. First inspect the video to find the timestamp; use write_file or python to author a diagram or other new artifact.',
     'web_fetch requires url or urls. query only filters a supplied page; it is not a search or writing request.',
+    SEND_AFTER_UNKNOWN,
     COMMANDS_OFF_HELP,
     EMAIL_ALREADY_WRITTEN,
     EMAIL_ALREADY_SENT,
@@ -5917,13 +5920,15 @@ def record_written_email(tool, args, written, history=()):
             written['reply', senders.pop()] = _email_kind(tool)
 
 
-def denied_response(changed=False):
+def denied_response(changed=False, uncertain=False):
+    if uncertain:
+        return 'The last step did not run.'
     if changed:
         return 'The last step did not run. The changes before it were made.'
     return 'That did not run, so nothing was changed.'
 
 
-def streamed_denial_answer(content, changed=False):
+def streamed_denial_answer(content, changed=False, uncertain=False):
     """Keep a substantive answer already streamed before a denied tool call."""
     text = str(content or '').strip()
     if (len(text) < 120
@@ -5932,7 +5937,7 @@ def streamed_denial_answer(content, changed=False):
         return ''
     if not text.rstrip().endswith(('.', '!', '?', ':', '”', '"', ')')):
         text = text.rstrip() + '.'
-    return text.rstrip() + ('' if changed else '\n\nNo changes were made.')
+    return text.rstrip() + ('' if changed or uncertain else '\n\nNo changes were made.')
 
 
 WORKSPACE_REQUIRED_REFUSAL = (
@@ -7473,6 +7478,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         )
     context_recovery = {'budget_limit': context_resolution.budget_limit}
     successful_write = False
+    # Mail changes that ran, and whether one of them has no known result.
+    mail_change_ran = mail_uncertain = send_uncertain = False
     written_emails = {}
     editor_batch_pending = False
     editor_suggested_finds = []
@@ -9379,6 +9386,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and claims_completion(content)
                         and not reports_on_a_task(direct_user_text, content)
                         and not successful_write
+                        # The completion gate states what happened to the mail. Asking
+                        # for the change again could send or move it twice.
+                        and not mail_change_ran
                         # File and shell work is not a write to the user's records.
                         and not ajax_file_work
                         and not (
@@ -9539,12 +9549,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # Ajax gets the error of the blocked call and carries on with the rest.
                 if batch_policy_denied and not is_ajax_model(model):
                     history.pop()
-                    preserved = streamed_denial_answer(content, successful_write)
+                    preserved = streamed_denial_answer(content, successful_write, mail_uncertain)
                     if preserved:
                         history.append({'role': 'assistant', 'content': preserved})
                         yield event({'type': 'final_response', 'content': preserved})
                         break
-                    refusal = denied_response(successful_write)
+                    refusal = denied_response(successful_write, mail_uncertain)
                     history.append({'role': 'assistant', 'content': refusal})
                     yield event({'type': 'final_response', 'content': refusal})
                     break
@@ -9726,6 +9736,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             if changes_after_failed_move:
                                 force_no_tools_next_round = True
                                 round_recovery_messages.append(
+                                    'It is not known whether the email was deleted or archived, and nothing you tried '
+                                    'after that was done. Answer now: name the email, say that the result is not '
+                                    'known, and ask the user to check the mailbox first.' if mail_uncertain else
                                     'The email could not be deleted or archived, and nothing you tried after that '
                                     'was done either: that email is not archived, moved, marked or deleted. Answer '
                                     'now: name the email, say it is still where it was, and give the reason from the '
@@ -9856,6 +9869,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             private_browser_success_repeat_limit(args)
                             if tool_type == 'private_browser' else 1
                         )
+                        if send_uncertain and canonical(name) in SEND_TOOLS:
+                            # Without tools it cannot look for another way to send it.
+                            force_no_tools_next_round = True
+                            raise ValueError(SEND_AFTER_UNKNOWN)
                         if is_ajax_model(model) and email_written_twice(
                                 name, args, written_emails, direct_user_text):
                             force_no_tools_next_round = True
@@ -10200,6 +10217,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if isinstance(result, dict) and result.get('policy') == 'external_untrusted_context':
                             terminal_guard_block = True
                         capability = capabilities_for_action(block.tool_type, block.content)
+                        mail = None if policy_denied else mail_outcome(
+                            block.tool_type, args,
+                            str(result.get('stdout') or result.get('error') or result.get('stderr') or ''),
+                            succeeded=result.get('exit_code', 0) == 0 and not result.get('error'))
+                        if mail is not None and mail.operation != 'draft':
+                            mail_change_ran = True
+                            mail_uncertain |= mail.state is MailState.UNKNOWN
+                            send_uncertain |= mail.operation == 'send' and mail.state is MailState.UNKNOWN
                         if (
                             not policy_denied
                             and result.get('exit_code', 0) == 0
@@ -10733,6 +10758,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'content': result.get('content', ''),
                             'version': result.get('version', 1),
                         })
+                    if not execution_attempted:
+                        note_refused_call(actual_tool, args if isinstance(args, dict) else arguments,
+                                          result.get('error') or '')
                     tool_event = {'type': 'tool_output', 'tool': actual_tool, 'command': arguments,
                                   'output': output,
                                   'exit_code': result.get('exit_code', 1 if failed else 0),
@@ -11202,7 +11230,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'round': round_number,
                     })
                 if terminal_denial:
-                    streamed_answer = streamed_denial_answer(content, successful_write)
+                    streamed_answer = streamed_denial_answer(content, successful_write, mail_uncertain)
                     if streamed_answer:
                         history.append({'role': 'assistant', 'content': streamed_answer})
                         yield event({'type': 'final_response', 'content': streamed_answer})
@@ -11211,10 +11239,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         refusal = (
                             'The prompt-injection guard is on, so I could not read that source. '
                             'Turn it off in Settings → Tools → Agent → Prompt-injection guard, '
-                            'then ask again. No changes were made.'
+                            'then ask again.' + ('' if successful_write or mail_uncertain else ' No changes were made.')
                         )
                     else:
-                        refusal = denied_response(successful_write)
+                        refusal = denied_response(successful_write, mail_uncertain)
                     history.append({'role': 'assistant', 'content': refusal})
                     yield event({'type': 'final_response', 'content': refusal})
                     break

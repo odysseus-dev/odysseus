@@ -65,6 +65,7 @@ def _ledger(journal: ActionJournal, requirements) -> EvidenceLedger:
     """The single evidence view used for the decision and the prose filter."""
     events = journal.evidence_events()
     ledger = EvidenceLedger.from_tool_events(events, requirements)
+    ledger.record_refused_calls(journal.refused_calls)
     from .authority import active_request_authority
 
     authority = active_request_authority()
@@ -188,7 +189,8 @@ def _execution_required(ledger: EvidenceLedger) -> bool:
     # A routing signal prevents an empty turn from claiming success. It does
     # not impose a new artifact/verifier contract on a settled tool response.
     return (_execution_obligation(ledger.requirements)
-            or (ledger.requirements.action_requested and not ledger.completed_operations()))
+            or (ledger.requirements.action_requested and not ledger.completed_operations()
+                and not ledger.mail.something_done))
 
 
 def _supported_prose(text: str, ledger: EvidenceLedger,
@@ -199,7 +201,8 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
     an acknowledgement, not a confirmation. When the turn's confirmed commits
     can stand for it, the statement is replaced once by the server's receipt
     text for those commits instead of being reported as unsupported. The
-    third result names the records stated that way.
+    third result names the records stated that way. A statement about mail that
+    the email server's results do not show is replaced by those results.
     """
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
     execution_required = _execution_required(ledger)
@@ -210,12 +213,28 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
     replaced = False
     confirmed = {}
     conversational = not ledger.events and not terminal_claims
+    mail = ledger.mail.for_claims(scoped for _, scoped in _unquoted_statements(text))
+    mail_facts = mail.facts() if mail and ledger.only_mail_effects() else ''
+    # A bare "Done." next to a correct report of the same change needs no second one.
+    mail_stated = bool(mail_facts) and not mail.notices() and any(
+        mail.verdict(scoped) for _, scoped in _unquoted_statements(text))
     for statement, scoped in _unquoted_statements(text):
         why = ''
         acknowledged = ()
+        mail_wrong = bool(mail_facts) and mail.verdict(scoped) is False
         for claim, scope, original in _current_run_claims(scoped, statement, execution_required=terminal_claims,
                                                           conversational=conversational):
             paths = tuple(match.group().rstrip('.') for match in _CLAIM_PATH.finditer(scope))
+            if mail_facts and claim == 'mutation' and mail.describes_received(scope):
+                continue
+            if mail_facts and not mail_wrong and claim in {'terminal', 'mutation', 'execution'}:
+                shown = mail.verdict(scope)
+                if shown:
+                    continue
+                if shown is False or claim == 'terminal':
+                    mail_wrong = True
+            if mail_wrong:
+                break
             if claim == 'metric':
                 why = 'test counts, coverage or exhaustive correctness were not established by execution evidence'
             elif claim == 'test':
@@ -253,7 +272,12 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
                 why = incomplete or 'no successful execution supports completion'
             if why:
                 break
-        if why:
+        if mail_wrong:
+            replaced = True
+            if not mail_stated:
+                mail_stated = True
+                kept.append(statement[:len(statement) - len(statement.lstrip())] + mail_facts)
+        elif why:
             removed = removed or why
         elif acknowledged:
             replaced = True
@@ -271,6 +295,8 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
         else:
             kept.append(statement)
     prose = ''.join(kept).strip() if removed or replaced else text
+    if mail_stated and not removed and not mail.something_done:
+        removed = mail_facts
     return prose, removed, set(confirmed)
 
 
@@ -303,7 +329,7 @@ def _disclose(answer: str, ledger: EvidenceLedger) -> str:
 
 def _disclosure(answer: str, ledger: EvidenceLedger) -> str:
     """Build the complete server-owned disclosure independently of prose length."""
-    summary = ' '.join(ledger.effect_disclosures())
+    summary = ' '.join(fact for fact in ledger.effect_disclosures() if fact not in answer)
     if not summary:
         return ''
     return ('\n\n' + summary) if answer.strip() else summary
@@ -325,6 +351,10 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
     execution_required = _execution_required(ledger)
     prose, removed, stated = _supported_prose(text, ledger, decision)
+    mail = ledger.mail.for_claims(scoped for _, scoped in _unquoted_statements(text))
+    if removed and not incomplete and mail and removed == mail.facts():
+        # The mail results already stand where the unsupported statement was.
+        return prose, removed
     effects = _verified_effects(ledger, stated) if removed else ''
     if incomplete or (removed and execution_required and decision.status in {CompletionStatus.UNVERIFIED, CompletionStatus.AWAITING_USER}):
         reason = incomplete or removed
@@ -367,8 +397,14 @@ NO_TOOL_USED = '*Ajax did not use a tool for this reply, so please check that it
 
 
 def _ajax_answer(text: str, ledger: EvidenceLedger, claim: str) -> str:
-    """Ajax's answer as Ajax wrote it. Only a claim in a turn where no tool worked gets a line to the user."""
+    """Ajax's answer as Ajax wrote it. A line follows when no tool worked, or when the mail results say otherwise."""
     answer = re.split(r'</think>\s*', text, flags=re.I)[-1]
+    mail = ledger.mail.for_claims(scoped for _, scoped in _unquoted_statements(answer))
+    contradicted = bool(mail) and ledger.only_mail_effects() and any(
+        mail.verdict(scoped) is False for _, scoped in _unquoted_statements(answer))
+    results = mail.facts() if contradicted else ' '.join(mail.notices())
+    if results:
+        return answer.rstrip() + ('' if results in answer else '\n\n' + results)
     if claim and answer.strip() and not ledger.ran_a_tool():
         return answer.rstrip() + '\n\n' + NO_TOOL_USED
     return answer
@@ -439,6 +475,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         # explicit, vetted runtime workspace may be read for artifact versions.
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
         from backend.agent.capabilities import explanatory_request, explicit_execution_request, explicit_manager_write
+        from backend.agent.mail_outcomes import mail_request
         from src.action_intents import classify_tool_intent
 
         contract = bound.get('turn_contract')
@@ -447,8 +484,9 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                                 or explicit_execution_request(trusted_instruction)
                                 or (not explanatory_request(trusted_instruction)
                                     and classify_tool_intent(trusted_instruction).needs_tools))
+        mail_kind = mail_request(trusted_instruction)
         requirements = replace(requirements, workspace_root=trusted_workspace or '',
-                               action_requested=action_requested)
+                               action_requested=action_requested, mail_request=mail_kind)
         # The user's literal commands are fixed by the instruction alone; nothing
         # the inner stream declares later can add or remove them.
         user_commands = (requirements.required_commands, requirements.unresolved_commands)
@@ -529,7 +567,8 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                             requirements = requirements_from_runtime_context({'completion_requirements': declared})
                             requirements = replace(
                                 requirements, workspace_root=trusted_workspace or '',
-                                action_requested=action_requested, required_commands=user_commands[0], unresolved_commands=user_commands[1],
+                                action_requested=action_requested, mail_request=mail_kind,
+                                required_commands=user_commands[0], unresolved_commands=user_commands[1],
                                 verifier_required=requirements.verifier_required or bool(user_commands[0]))
                             journal.completion_requirements = requirements
                             # New obligations affect future receipts only. Never
@@ -619,6 +658,8 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                 safe_answer, _ = completion_answer(draft, ledger, presentation_decision)
             if not safe_answer.strip() and not awaiting and not provider_error:
                 safe_answer = 'The model ended without a visible answer.'
+                if ledger.mail:
+                    safe_answer = ledger.mail.facts() + '\n\n' + safe_answer
                 if ledger.resource_commits:
                     safe_answer = resource_confirmation(ledger.resource_commits) + '\n\n' + safe_answer
                 if decision.can_complete:

@@ -102,8 +102,6 @@ _SEPARATE_EMAIL = re.compile(
     r"(?:another|an?\s+(?:\w+,?\s+){0,2}?(?:new|separate|second|different))\s+(?:\w+\s+){0,2}?(?:e-?mail|mail|message|draft|one)\b", re.I)
 _DESCRIBED_SENDER = re.compile(r' from ("(?:[^"\\]|\\.)*")$')
 _ADDRESS = re.compile(r'[^\s<>(),;"]+@[^\s<>(),;"]+')
-# The app adds these lines below an answer.
-_OUTCOME_NOTE = re.compile(r"External operation\b.*")
 
 
 @dataclass(frozen=True)
@@ -403,8 +401,11 @@ def _request(user_text, previous_answer):
     words = re.findall(r"[^\W\d_]+", user_text.casefold())
     if not _YES.match(user_text.strip()) or not _YES_WORDS.issuperset(words):
         return user_text
+    # Loaded here because mail_outcomes needs capabilities, which may itself be loading this module.
+    from backend.agent.mail_outcomes import is_outcome_note
+
     lines = str(previous_answer or '').strip().splitlines()
-    while lines and (not lines[-1].strip() or _OUTCOME_NOTE.match(lines[-1].strip())):
+    while lines and (not lines[-1].strip() or is_outcome_note(lines[-1])):
         lines.pop()
     text = '\n'.join(lines).replace('*', '')
     plan = ' '.join(part.strip() for part in _SENTENCE_END.split(text)[-2:])
