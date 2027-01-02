@@ -19,8 +19,10 @@ produced nothing. These run without a live LLM or DB (same stub pattern as
 tests/test_deep_research_date_context.py).
 """
 import asyncio
+from unittest.mock import AsyncMock
 
 from src.deep_research import DeepResearcher
+from src.research_navigator import ResearchAction
 
 
 def _researcher():
@@ -84,3 +86,18 @@ def test_synthesis_failure_keeps_previous_report():
     prev = "existing report body"
     out = asyncio.run(r._synthesize("q", _FINDINGS, prev))
     assert out == prev  # unchanged, not emptied
+
+
+def test_fast_fact_followup_reports_new_finding_first():
+    r = DeepResearcher(llm_endpoint="http://local.test", llm_model="Qwen3.5-4B-Q4_K_M")
+    prior = [{"url": f"https://example.org/{i}", "summary": f"Historical event {i}"} for i in range(4)]
+    current = {"url": "https://example.org/census", "summary": "Population was 250000."}
+    r._plan_research_actions = AsyncMock(return_value=[ResearchAction("web_search", {"query": "population"})])
+    r._execute_research_actions = AsyncMock(return_value=[current])
+
+    report = asyncio.run(r.research("What is the population?", prior_report="City history", prior_findings=prior))
+
+    assert current["summary"] in report
+    assert report.index(current["summary"]) < report.index("Historical event 0")
+    assert report.count("Historical event") == 3
+    assert r.findings == prior + [current]
