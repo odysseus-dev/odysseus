@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
     ("/env/bin/python /env/bin/vllm serve org/model --port 8000", "vLLM"),
     ("python scripts/mlx_vlm_server.py --model org/model", "MLX"),
     ("/usr/local/bin/ollama serve", "Ollama"),
+    ("/s/python/bin/python3 -m serve.server --engine strata --config /s/compact.json --port 8080", "Strata"),
+    (r'"C:\s\python\python.exe" C:\s\serve\server.py --engine strata --config C:\s\compact.json', "Strata"),
+    ("/s/bin/strata launch --family qwen --port 8080", ""),
     ("ssh host vllm serve org/model --port 8000", ""),
     ("-zsh -c vllm serve org/model", ""),
     ("VLLM::EngineCore", ""),
@@ -45,8 +48,10 @@ def test_an_adapter_is_named_instead_of_its_base_model():
 
 def test_names_come_from_the_command_without_other_arguments():
     assert probe.started_as("llama-server -m /m/a.gguf --alias Mine --api-key secret") == "Mine"
-    assert probe.started_as("llama-server -m /m/a.gguf --api-key secret") == "a.gguf"
+    assert probe.started_as("llama-server -m model.gguf --api-key secret") == "model.gguf"
     assert probe.started_as("vllm serve --api-key secret") == ""
+    assert probe.started_as("python -m vllm.entrypoints.openai.api_server --model org/Model-8B --api-key secret") == "Model-8B"
+    assert probe.started_as("python3 -m serve.server --engine strata --config /s/compact.json") == ""
 
 
 @pytest.mark.parametrize("status, engine, state", [

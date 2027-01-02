@@ -2902,7 +2902,7 @@ function initEndpointForm() {
         const data = await res.json();
         const items = data.items || [];
         if (!items.length) {
-          msg.textContent = 'No model servers found. Make sure vLLM, llama.cpp, SGLang, or Ollama is running. Docker users may need Ollama bound to a trusted reachable interface.';
+          msg.textContent = 'No model servers found. Make sure vLLM, llama.cpp, SGLang, Ollama, or Strata is running. Docker users may need Ollama bound to a trusted reachable interface.';
           msg.className = 'admin-error';
         } else {
           // Auto-add each discovered endpoint. Server dedupes on base_url
@@ -2910,7 +2910,7 @@ function initEndpointForm() {
           // Map fingerprinted provider IDs to friendly display names.
           const _PROVIDER_DISPLAY = {
             llamacpp: 'llama.cpp', lmstudio: 'LM Studio', vllm: 'vLLM',
-            ollama: 'Ollama',
+            ollama: 'Ollama', strata: 'Strata',
           };
           let added = 0;
           let skipped = 0;

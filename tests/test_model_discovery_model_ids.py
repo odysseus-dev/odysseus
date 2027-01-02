@@ -24,6 +24,25 @@ def test_discovery_keeps_valid_models_beside_invalid_ids(monkeypatch, wrapped, i
     assert result['provider'] == 'fixture'
 
 
+def test_strata_is_not_taken_for_llama_cpp(monkeypatch):
+    """Strata answers /props like llama-server does."""
+    answers = {
+        '/v1/models': {'object': 'list', 'data': [{'id': 'qwen4-35b-a3b-compact', 'object': 'model', 'owned_by': 'strata'}]},
+        '/props': {'default_generation_settings': {'n_ctx': 65536}, 'total_slots': 8},
+    }
+
+    class Response:
+        def __init__(self, url):
+            self.answer = answers.get(url.removeprefix('http://fixture:8080'))
+            self.is_success = self.answer is not None
+        def json(self):return self.answer
+
+    monkeypatch.setattr('src.model_discovery.httpx.get', lambda url, **_kwargs: Response(url))
+    assert ModelDiscovery('fixture')._check_port('fixture', 8080)['provider'] == 'strata'
+    answers['/v1/models']['data'][0]['owned_by'] = 'llamacpp'
+    assert ModelDiscovery('fixture')._check_port('fixture', 8080)['provider'] == 'llamacpp'
+
+
 @pytest.mark.parametrize('payload', [{'data': [{'id': 42}]}, [{'id': ['bad']}], {'data': []}])
 def test_discovery_with_no_valid_ids_stays_unavailable(monkeypatch, payload):
     class Response:

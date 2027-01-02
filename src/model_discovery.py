@@ -198,13 +198,15 @@ class ModelDiscovery:
                 if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]
             ]
             if ids:
+                # Strata answers /props like llama.cpp, but names itself in its model list.
+                strata = any(isinstance(m, dict) and m.get("owned_by") == "strata" for m in items)
                 return {
                     "host": host,
                     "port": port,
                     "url": f"http://{host}:{port}{self.openai_compat_path}",
                     "models": ids,
                     "models_display": [i.lstrip("/") for i in ids],
-                    "provider": self._fingerprint_provider(host, port),
+                    "provider": "strata" if strata else self._fingerprint_provider(host, port),
                 }
         except Exception:
             pass
