@@ -517,6 +517,33 @@ def test_usage_accumulator_reports_generation_only_and_wall_tok_per_sec():
     assert metrics['generation_time'] == 1.0
 
 
+def test_usage_accumulator_times_a_round_that_only_streams_a_tool_call():
+    from src.agent_runtime.provider_stream import UsageAccumulator, UsageObservation
+
+    acc = UsageAccumulator()
+    # 500 tokens of tool call, streamed for 5 seconds and released in one piece.
+    acc.note_delta(15.0, started_at=10.0)
+    acc.observe(UsageObservation(model='m', input_tokens=100, output_tokens=500))
+    acc.begin_round()
+    acc.note_delta(16.0)
+    acc.note_delta(16.25)
+    acc.observe(UsageObservation(model='m', input_tokens=700, output_tokens=25))
+
+    metrics = acc.speed_metrics(elapsed=6.5)
+    assert metrics['generation_time'] == 5.25
+    assert metrics['tokens_per_second'] == 100.0
+
+
+def test_usage_accumulator_counts_text_before_a_tool_call_once():
+    from src.agent_runtime.provider_stream import UsageAccumulator
+
+    acc = UsageAccumulator()
+    acc.note_delta(10.0)
+    acc.note_delta(11.0)
+    acc.note_delta(14.0, started_at=11.5)
+    assert acc.gen_elapsed == 4.0
+
+
 @pytest.mark.parametrize('claim', ['I updated config.py.', 'I updated `./config.py` successfully.',
                                   'I updated "config.py".'])
 def test_slice2_matching_mutation_supports_artifact_claim(claim):

@@ -101,6 +101,7 @@ class CandidateRound:
     text: str = ''
     reasoning: str = ''
     calls: list[dict] = field(default_factory=list)
+    calls_started_at: float | None = None
     usage: list[dict] = field(default_factory=list)
     done: bool = False
     error: str | None = None
@@ -155,6 +156,7 @@ class CandidateRound:
                 raise RunValidationError('Invalid native tool batch release')
             self.native_seen = True
             self.calls = data['calls']
+            self.calls_started_at = data.get('started_at')
         elif event.kind is StreamEventKind.USAGE:
             self.usage.append(data)
             if isinstance(data.get('data'), dict):

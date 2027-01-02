@@ -3870,9 +3870,15 @@ def _native_stream_calls_valid(calls):
     return True
 
 
-def _tool_calls_event(calls):
-    """The finished round's calls. A batch with an unreadable call is released empty, never in part."""
-    return f'data: {json.dumps({"type": "tool_calls", "calls": calls if _native_stream_calls_valid(calls) else []})}\n\n'
+def _tool_calls_event(calls, started_at=None):
+    """The finished round's calls. A batch with an unreadable call is released empty, never in part.
+
+    ``started_at`` is the ``time.perf_counter()`` of their first streamed fragment.
+    """
+    payload = {"type": "tool_calls", "calls": calls if _native_stream_calls_valid(calls) else []}
+    if started_at is not None:
+        payload["started_at"] = started_at
+    return f'data: {json.dumps(payload)}\n\n'
 
 
 _OPENAI_SUCCESSFUL_FINISH_REASONS = frozenset({"stop", "tool_calls", "function_call"})
@@ -4959,6 +4965,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _anth_model_announced = False
         # Track tool_use blocks: {index: {id, name, arguments_json}}
         _anth_tool_blocks: Dict[int, Dict] = {}
+        _anth_tools_started_at = None
         _anth_open_blocks = set()
         _anth_block_idx = -1
         _anth_block_type = ""
@@ -4988,6 +4995,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             cb = j.get("content_block") or {}
                             _anth_block_type = cb.get("type", "text")
                             if _anth_block_type == "tool_use":
+                                if _anth_tools_started_at is None:
+                                    _anth_tools_started_at = time.perf_counter()
                                 _anth_tool_blocks[_anth_block_idx] = {
                                     "id": cb.get("id") or f"call_{_anth_block_idx}",
                                     "name": cb.get("name") or "",
@@ -5088,7 +5097,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                         "name": tb["name"],
                                         "arguments": tb["arguments"],
                                     })
-                                yield _tool_calls_event(calls)
+                                yield _tool_calls_event(calls, _anth_tools_started_at)
                             normalized_usage = _normalize_usage_counts(
                                 _anth_input_tokens,
                                 _anth_output_tokens,
@@ -5138,6 +5147,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     # ── OpenAI-compatible streaming ──
     # Accumulate native tool_calls across streaming chunks
     _tc_acc: Dict[int, Dict] = {}  # index -> {id, name, arguments}
+    _tc_started_at = None
     _termination = OpenAIStreamTermination()
     # Some OpenAI-compatible servers attach cumulative usage to output
     # deltas. Only the last output snapshot can describe the complete round.
@@ -5155,7 +5165,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         """Build the tool_calls event string if any were accumulated."""
         if not _tc_acc:
             return None
-        return _tool_calls_event([_tc_acc[i] for i in sorted(_tc_acc)])
+        return _tool_calls_event([_tc_acc[i] for i in sorted(_tc_acc)], _tc_started_at)
 
     def _format_routed_content(parts: List[Tuple[str, bool]]) -> List[str]:
         events = []
@@ -5449,6 +5459,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     for tc in delta.get("tool_calls") or []:
                                         if tc is None:
                                             continue
+                                        if _tc_started_at is None:
+                                            _tc_started_at = time.perf_counter()
                                         func = tc.get("function") or {}
                                         raw_idx = tc.get("index")
                                         if raw_idx is None:

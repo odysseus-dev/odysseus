@@ -1629,7 +1629,7 @@ async def stream_execution(options, profile):
                                                         hide_text_calls=bool(round_schemas)):
                                 yield chunk
                             if (len(result.text), len(result.reasoning), len(result.calls)) != _prev_gen:
-                                state.usage.note_delta(perf_counter())
+                                state.usage.note_delta(perf_counter(), started_at=result.calls_started_at)
                         provider.generation_failed = bool(result.error)
                         if finish is not None and finish.is_set() and not result.error:
                             finished_editor = True
