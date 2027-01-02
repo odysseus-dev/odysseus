@@ -7376,7 +7376,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 (Note.title.like('ody-multinote-%') | (Note.label == 'ody-multinote-fixture')),
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
-    add_clock(history, tools_off_note)
+    event_note = ''
+    if _full_access_contract.permits('manage_calendar'):
+        from src.event_facts import event_fact
+        try:
+            event_note = await event_fact(direct_user_text, owner)
+        except Exception:
+            logging.getLogger(__name__).exception('calendar lookup of a named event failed')
+    add_clock(history, ']\n[Context: '.join(filter(None, (tools_off_note, event_note))))
     initial_length = len(history)
     reviewed_selections = []
     round_reviews = []

@@ -578,15 +578,28 @@ async def do_manage_calendar(
                     # A repeating event is stored once. Work out its dates as the Calendar does.
                     found.append(_expand_rrule(ev, start, end, db=db, owner=owner))
             in_range = sum(map(len, found))
+            later = None
             if query_raw:
                 needle = str(query_raw).strip().lower()
                 # The range already covers a date; no title contains one.
                 if needle and not re.fullmatch(r"[\d\s:.,/t+z-]+", needle):
+                    fields = ("summary", "description", "location", "event_type")
                     found = [
                         dates for dates in found
-                        if dates and any(needle in (dates[0][field] or "").lower()
-                                         for field in ("summary", "description", "location", "event_type"))
+                        if dates and any(needle in (dates[0][field] or "").lower() for field in fields)
                     ]
+                    if not found:
+                        # "Before the car service" is often searched for in this week only.
+                        year_on = end_dt + timedelta(days=365)
+                        later = min((
+                            date for ev in _event_query().filter(
+                                CalendarEvent.dtstart < year_on,
+                                or_(CalendarEvent.dtstart >= end_dt, CalendarEvent.rrule != ""),
+                                CalendarEvent.status != "cancelled",
+                            ).all()
+                            if any(needle in (getattr(ev, field) or "").lower() for field in fields)
+                            for date in _expand_rrule(ev, end_dt, year_on, db=db, owner=owner)[:1]
+                        ), key=lambda date: date["dtstart"], default=None)
             events = [ev for dates in found for ev in dates]
             for ev in events:
                 # update_event and delete_event change the whole series.
@@ -595,6 +608,9 @@ async def do_manage_calendar(
                 response_text = f"No events between {_user_day(start_dt)} and {_user_day(end_dt)}."
                 if in_range:
                     response_text += f" {in_range} other event(s) in that range do not match the query {str(query_raw).strip()!r}."
+                if later:
+                    when = later["dtstart"] if later.get("all_day") else _user_clock(later["dtstart"])
+                    response_text += f" The next event that matches is after that range: {when}: {later['summary']}."
             else:
                 def row(ev):
                     when_str = (f"{ev['dtstart']} (all day)" if ev.get("all_day")
