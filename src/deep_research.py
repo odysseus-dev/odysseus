@@ -1360,90 +1360,65 @@ class DeepResearcher:
 
             parsed = self._parse_json_object(response)
             if parsed:
-                parsed["url"] = url
-                parsed["title"] = title or page.title
-                parsed["og_image"] = page.og_image
-                parsed["retrieval"] = page.retrieval
-                assessment = assess_source(
-                    url,
-                    title=parsed["title"],
-                    retrieval=page.retrieval,
-                    summary=str(parsed.get("summary") or parsed.get("evidence") or ""),
-                )
-                parsed["source_kind"] = assessment.kind
-                parsed["source_score"] = assessment.score
-                parsed["source_reason"] = assessment.reason
-                if page.retrieval == "browser":
-                    self._mark_analyzed_url(url, retrieval="browser")
-                self._mark_analyzed_url(
-                    url,
-                    source_kind=assessment.kind,
-                    source_score=assessment.score,
-                    source_reason=assessment.reason,
-                )
-                # Skip findings where the LLM says the page is useless
-                if is_low_quality(parsed.get("summary", "")):
-                    logger.info(f"Skipping low-quality extraction from {url}")
-                    self._record_navigation(
-                        "browser_read" if page.retrieval == "browser" else requested_tool,
-                        url=url,
-                        title=parsed["title"],
-                        status="low_quality",
-                        retrieval=page.retrieval,
-                        source_kind=assessment.kind,
-                        source_score=assessment.score,
-                    )
-                    if page.retrieval != "browser" and not tried_browser_after_weak_extract:
-                        tried_browser_after_weak_extract = True
-                        browser_page = await self._browser_fallback(url, title, page)
-                        if browser_page and browser_page.success and browser_page.content:
-                            page = browser_page
-                            continue
-                    return None
-                self._record_navigation(
-                    "browser_read" if page.retrieval == "browser" else requested_tool,
-                    url=url,
-                    title=parsed["title"],
-                    status="ok",
-                    retrieval=page.retrieval,
-                    source_kind=assessment.kind,
-                    source_score=assessment.score,
-                )
-                return parsed
-            # If JSON parsing fails, treat entire response as evidence
+                source_summary = str(parsed.get("summary") or parsed.get("evidence") or "")
+            else:
+                source_summary = response
+                parsed = {
+                    "rational": "LLM extraction (raw)",
+                    "evidence": response[:3000],
+                    "summary": response[:500],
+                }
+
+            parsed["url"] = url
+            parsed["title"] = title or page.title
+            parsed["og_image"] = page.og_image
+            parsed["retrieval"] = page.retrieval
             assessment = assess_source(
                 url,
-                title=title or page.title,
+                title=parsed["title"],
                 retrieval=page.retrieval,
-                summary=response,
+                summary=source_summary,
             )
-            self._record_navigation(
-                "browser_read" if page.retrieval == "browser" else requested_tool,
-                url=url,
-                title=title or page.title,
-                status="ok",
-                retrieval=page.retrieval,
-                source_kind=assessment.kind,
-                source_score=assessment.score,
-            )
+            parsed["source_kind"] = assessment.kind
+            parsed["source_score"] = assessment.score
+            parsed["source_reason"] = assessment.reason
+            if page.retrieval == "browser":
+                self._mark_analyzed_url(url, retrieval="browser")
             self._mark_analyzed_url(
                 url,
                 source_kind=assessment.kind,
                 source_score=assessment.score,
                 source_reason=assessment.reason,
             )
-            return {
-                "url": url,
-                "title": title or page.title,
-                "og_image": page.og_image,
-                "retrieval": page.retrieval,
-                "source_kind": assessment.kind,
-                "source_score": assessment.score,
-                "source_reason": assessment.reason,
-                "rational": "LLM extraction (raw)",
-                "evidence": response[:3000],
-                "summary": response[:500],
-            }
+            # Skip findings where the LLM says the page is useless
+            if is_low_quality(parsed.get("summary", "")):
+                logger.info(f"Skipping low-quality extraction from {url}")
+                self._record_navigation(
+                    "browser_read" if page.retrieval == "browser" else requested_tool,
+                    url=url,
+                    title=parsed["title"],
+                    status="low_quality",
+                    retrieval=page.retrieval,
+                    source_kind=assessment.kind,
+                    source_score=assessment.score,
+                )
+                if page.retrieval != "browser" and not tried_browser_after_weak_extract:
+                    tried_browser_after_weak_extract = True
+                    browser_page = await self._browser_fallback(url, title, page)
+                    if browser_page and browser_page.success and browser_page.content:
+                        page = browser_page
+                        continue
+                return None
+            self._record_navigation(
+                "browser_read" if page.retrieval == "browser" else requested_tool,
+                url=url,
+                title=parsed["title"],
+                status="ok",
+                retrieval=page.retrieval,
+                source_kind=assessment.kind,
+                source_score=assessment.score,
+            )
+            return parsed
 
     async def _browser_fallback(self, url: str, title: str, page) -> Optional[object]:
         """Use the private browser when a normal text fetch cannot read a page."""
