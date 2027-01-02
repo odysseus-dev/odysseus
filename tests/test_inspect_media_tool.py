@@ -1683,7 +1683,7 @@ def test_transcribe_media_returns_timestamped_local_segments(tmp_path: Path, mon
                 SimpleNamespace(start=3.0, end=4.0, text=" 马冬梅 "),
             ]), SimpleNamespace(language="zh", language_probability=0.99)
 
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "tiny", FakeWhisper())
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), FakeWhisper())
     token = _active_workspace.set(str(tmp_path))
     try:
         result = asyncio.run(TranscribeMediaTool().execute(json.dumps({
@@ -1722,7 +1722,7 @@ def test_transcribe_media_returns_empty_artifact_for_silent_video(
             raise AssertionError("silent video must be handled before Whisper")
 
     monkeypatch.setitem(
-        media_tools._WHISPER_MODELS, "tiny", WhisperMustNotRun()
+        media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), WhisperMustNotRun()
     )
     token = _active_workspace.set(str(tmp_path))
     try:
@@ -1756,7 +1756,7 @@ def test_transcribe_media_can_persist_timestamped_transcript(tmp_path: Path, mon
                 SimpleNamespace(start=3.5, end=4.25, text=" second line "),
             ]), SimpleNamespace(language="en", language_probability=0.98)
 
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "tiny", FakeWhisper())
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), FakeWhisper())
     token = _active_workspace.set(str(tmp_path))
     try:
         result = asyncio.run(TranscribeMediaTool().execute(json.dumps({
@@ -1791,7 +1791,7 @@ def test_transcribe_media_can_write_structured_jsonl_directly(tmp_path: Path, mo
                 SimpleNamespace(start=1.16, end=2.12, text=" 第二行 "),
             ]), SimpleNamespace(language="zh", language_probability=1.0)
 
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "tiny", FakeWhisper())
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), FakeWhisper())
     token = _active_workspace.set(str(tmp_path))
     try:
         result = asyncio.run(TranscribeMediaTool().execute(json.dumps({
@@ -1842,7 +1842,7 @@ def test_transcribe_media_bounds_inline_output_but_persists_full_text(tmp_path: 
                 SimpleNamespace(start=1.0, end=100.0, text=long_text),
             ]), SimpleNamespace(language="en", language_probability=0.97)
 
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "tiny", FakeWhisper())
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), FakeWhisper())
     token = _active_workspace.set(str(tmp_path))
     try:
         result = asyncio.run(TranscribeMediaTool().execute(json.dumps({
@@ -1921,8 +1921,8 @@ def test_transcribe_media_prefers_quality_for_focused_ranges(tmp_path: Path, mon
             return iter([]), SimpleNamespace(language="zh", language_probability=1.0)
 
     monkeypatch.delenv("ODYSSEUS_STT_MODEL", raising=False)
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "small", FakeWhisper("small"))
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "base", FakeWhisper("base"))
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("small"), FakeWhisper("small"))
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("base"), FakeWhisper("base"))
     token = _active_workspace.set(str(tmp_path))
     try:
         focused = asyncio.run(TranscribeMediaTool().execute(json.dumps({
@@ -1953,7 +1953,7 @@ def test_transcribe_media_normalizes_language_names(tmp_path: Path, monkeypatch)
             assert kwargs["language"] is None
             return iter([]), SimpleNamespace(language="zh", language_probability=1.0)
 
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "tiny", FakeWhisper())
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), FakeWhisper())
     token = _active_workspace.set(str(tmp_path))
     try:
         result = asyncio.run(TranscribeMediaTool().execute(json.dumps({

@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import math
 import mimetypes
 import os
@@ -16,6 +17,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+
+logger = logging.getLogger(__name__)
 
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
@@ -44,7 +48,79 @@ _INSPECT_MEDIA_ARGUMENTS = {
     "export_path", "export", "observe", "time_range", "timing",
     "frames_per_page", "queries",
 }
-_WHISPER_MODELS: dict[str, object] = {}
+_WHISPER_MODELS: dict[tuple[str, str, str], object] = {}
+_WHISPER_FAILED_KEYS: set[tuple[str, str, str]] = set()
+_WHISPER_LOCK = threading.Lock()
+_CUDA_COMPUTE_PREFERENCE = ("float16", "int8_float32", "int8", "float32")
+
+
+def _whisper_device() -> tuple[str, str]:
+    """Pick the fastest device faster-whisper can load on this machine."""
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            get_supported = getattr(ctranslate2, "get_supported_compute_types", None)
+            if callable(get_supported):
+                supported = set(get_supported("cuda"))
+                for compute_type in _CUDA_COMPUTE_PREFERENCE:
+                    if compute_type in supported:
+                        return "cuda", compute_type
+                return "cpu", "int8"
+            return "cuda", "float16"
+    except Exception as exc:
+        logger.debug("CUDA detection for faster-whisper fell back to cpu/int8: %s", exc)
+    return "cpu", "int8"
+
+
+def _whisper_model_key(model_name: str) -> tuple[str, str, str]:
+    device, compute_type = _whisper_device()
+    return model_name, device, compute_type
+
+
+def _load_whisper_model_entry(
+    model_name: str,
+    *,
+    force_cpu: bool = False,
+) -> tuple[object, tuple[str, str, str]]:
+    with _WHISPER_LOCK:
+        key = (model_name, "cpu", "int8") if force_cpu else _whisper_model_key(model_name)
+        if key[1] != "cpu" and key in _WHISPER_FAILED_KEYS:
+            key = (model_name, "cpu", "int8")
+        model = _WHISPER_MODELS.get(key)
+        if model is not None:
+            return model, key
+        from faster_whisper import WhisperModel
+
+        device, compute_type = key[1], key[2]
+        try:
+            model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        except Exception as exc:
+            if device == "cpu":
+                raise
+            logger.warning(
+                "faster-whisper failed to load %s on %s/%s (%s); falling back to cpu/int8",
+                model_name, device, compute_type, exc,
+            )
+            failed_key = key
+            key = (model_name, "cpu", "int8")
+            model = _WHISPER_MODELS.get(key)
+            if model is None:
+                model = WhisperModel(model_name, device="cpu", compute_type="int8")
+                _WHISPER_MODELS[key] = model
+            # Only blacklist CUDA once CPU succeeds, so transient download/disk
+            # errors affecting both devices do not permanently disable CUDA.
+            _WHISPER_FAILED_KEYS.add(failed_key)
+            return model, key
+        _WHISPER_MODELS[key] = model
+        return model, key
+
+
+def _load_whisper_model(model_name: str):
+    model, _ = _load_whisper_model_entry(model_name)
+    return model
+
+
 _WHISPER_LANGUAGE_ALIASES = {
     "auto": "",
     "automatic": "",
@@ -2253,12 +2329,15 @@ class TranscribeMediaTool:
                         "exit_code": 0,
                     }
 
-        def _transcribe() -> tuple[list, object]:
-            model = _WHISPER_MODELS.get(model_name)
-            if model is None:
-                from faster_whisper import WhisperModel
-                model = WhisperModel(model_name, device="cpu", compute_type="int8")
-                _WHISPER_MODELS[model_name] = model
+        def _transcribe(
+            *,
+            force_cpu: bool = False,
+            used_keys: list[tuple[str, str, str]] | None = None,
+            evict_failed_key: tuple[str, str, str] | None = None,
+        ) -> tuple[list, object]:
+            model, key = _load_whisper_model_entry(model_name, force_cpu=force_cpu)
+            if used_keys is not None:
+                used_keys.append(key)
             kwargs = {
                 "language": language,
                 "beam_size": 5,
@@ -2268,16 +2347,38 @@ class TranscribeMediaTool:
                 kwargs["clip_timestamps"] = [start, end]
             elif start:
                 kwargs["clip_timestamps"] = [start]
-            return model.transcribe(str(path), **kwargs)
-
-        try:
-            segments_iter, info = await asyncio.to_thread(_transcribe)
+            segments_iter, info = model.transcribe(str(path), **kwargs)
             # faster-whisper performs decoding lazily while iterating.
-            segments = await asyncio.to_thread(list, segments_iter)
+            result = list(segments_iter), info
+            if evict_failed_key is not None:
+                # Only blacklist/evict CUDA after CPU succeeds (inside this worker
+                # thread so _WHISPER_LOCK never blocks the asyncio event loop).
+                with _WHISPER_LOCK:
+                    _WHISPER_FAILED_KEYS.add(evict_failed_key)
+                    _WHISPER_MODELS.pop(evict_failed_key, None)
+            return result
+
+        used_keys: list[tuple[str, str, str]] = []
+        try:
+            segments, info = await asyncio.to_thread(_transcribe, used_keys=used_keys)
         except ImportError:
             return {"error": "transcribe_media requires faster-whisper", "exit_code": 1}
         except Exception as exc:
-            return {"error": f"transcription failed: {exc}", "exit_code": 1}
+            failed_key = used_keys[-1] if used_keys else None
+            if failed_key is None or failed_key[1] == "cpu":
+                return {"error": f"transcription failed: {exc}", "exit_code": 1}
+            logger.warning(
+                "faster-whisper transcription failed for %s on %s/%s (%s); falling back to cpu/int8",
+                model_name, failed_key[1], failed_key[2], exc,
+            )
+            try:
+                segments, info = await asyncio.to_thread(
+                    _transcribe, force_cpu=True, evict_failed_key=failed_key
+                )
+            except ImportError:
+                return {"error": "transcribe_media requires faster-whisper", "exit_code": 1}
+            except Exception as cpu_exc:
+                return {"error": f"transcription failed: {cpu_exc}", "exit_code": 1}
 
         segment_rows = [
             {
