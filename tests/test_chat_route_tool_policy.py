@@ -34,6 +34,7 @@ from routes.chat_routes import _is_contextual_web_followup
 from src.tool_policy import (
     WEB_ACCESS_TOOL_NAMES,
     WEB_TOOL_NAMES,
+    explicitly_avoids_web_lookup,
     is_web_search_explicitly_denied,
     web_intent_may_enable_for_turn,
     web_search_enabled_for_turn,
@@ -595,6 +596,64 @@ def test_prompt_web_intent_enables_web_without_frontend_toggle():
 
 def test_explicit_no_search_phrase_blocks_web_auto_enable():
     assert _explicitly_denies_web_lookup("answer from memory only, do not search")
+
+
+@pytest.mark.parametrize("phrasing", [
+    "no web search please, just tell me what you know about Rust",
+    "answer from memory only: capital of Peru",
+    "From memory, what's the capital of Peru?",
+    "don't search, just guess",
+    "don’t search the web, I just want your take",
+    "Do not search or fetch https://example.com/private",
+    "no need to search, just answer",
+    "without searching, what's 2+2",
+    "tell me about Rome without looking it up",
+    "without googling it, what year did Rome fall?",
+    "explain TCP without searching the internet",
+])
+def test_no_web_classifier_recognises_refusals(phrasing):
+    assert explicitly_avoids_web_lookup(phrasing) is True
+
+
+@pytest.mark.parametrize("phrasing", [
+    "don't search my notes, search the web for the 2026 F1 calendar",
+    "do not search reddit, search official docs for FastAPI lifespan",
+    "Find recent news about the Gemini launch, don't search twitter",
+    "without searching reddit, search the web for FastAPI docs",
+    "Find news without searching twitter; use official sites",
+    "Tell me without searching Wikipedia; search the web instead",
+    "search for articles about learning piano from memory",
+    "I can't recall the lyrics from memory, can you search for them?",
+    "look it up online: tickets for the Louvre, not from memory",
+    "from memory of our last chat, search the web for that restaurant",
+    "Open both URLs before answering; do not answer from memory.",
+    "I have no web presence yet, can you look up how to build a site?",
+    "What's the weather in Paris? (no web dev jargon please)",
+])
+def test_no_web_classifier_ignores_scoped_or_topical_wording(phrasing):
+    assert explicitly_avoids_web_lookup(phrasing) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phrasing,offers_search", [
+    ("Search the web for the latest Python release.", True),
+    # Excluding one source narrows the lookup; it does not forbid the web.
+    ("don't search my notes, search the web for the 2026 F1 calendar", True),
+    ("Find recent news about the Gemini launch, don't search twitter", True),
+    ("Find news without searching twitter; use official sites", True),
+    ("Tell me without searching Wikipedia; search the web instead", True),
+    ("No web search please, just tell me what you know about Python decorators.", False),
+    ("Summarise what you already know. Do not search the web.", False),
+    ("Answer from memory only, don't search online.", False),
+])
+async def test_web_wording_decides_search_when_the_toggle_is_omitted(monkeypatch, phrasing, offers_search):
+    """Checked in the tool list the model receives, not only in the classifier."""
+    from tests.hv2_g07_route_harness import observe_loop, run_route
+
+    observed = await run_route(monkeypatch, case_id="web-wording", message=phrasing, web_search=None)
+    loop = await observe_loop(monkeypatch, observed, [])
+
+    assert ("web_search" in loop.provider_tools_by_round[0]) is offers_search
 
 
 def test_admin_user_gets_bash_enabled_by_default():
