@@ -126,6 +126,13 @@ MAX_OUTPUT_CHARS = 10_000       # cap for bash/python/web_search/web_fetch outpu
 MAX_READ_CHARS = 20_000         # cap for read_file / document preview
 MAX_DIFF_LINES = 400            # cap for edit_file unified-diff display
 
+# Detached-run replay budget (#7524). Each run retains its SSE replay log in
+# memory until this byte budget is reached; the run then stops gracefully with
+# a replayable error diagnostic instead of retaining every token forever.
+AGENT_REPLAY_MAX_BYTES = 4 * 1024 * 1024
+AGENT_REPLAY_MIN_BYTES = 1024
+AGENT_REPLAY_HARD_MAX_BYTES = 1024 * 1024 * 1024
+
 # web_fetch response-size policy (#3812). MAX_OUTPUT_CHARS above only trims
 # what the agent SEES; these caps bound what the server downloads, parses,
 # and writes to the content cache. The soft cap is the default download

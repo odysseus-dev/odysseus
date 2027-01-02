@@ -150,6 +150,27 @@ def test_settings_numeric_validation_and_clamping_when_auth_disabled(client, mon
     assert "unsupported_key_xyz" not in stored
 
 
+def test_replay_budget_setting_is_clamped_and_validated(client, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    c, stored = client
+    from src.constants import AGENT_REPLAY_HARD_MAX_BYTES, AGENT_REPLAY_MIN_BYTES
+
+    r = c.post("/api/auth/settings", json={"agent_replay_max_bytes": 1})
+    assert r.status_code == 200
+    assert stored["agent_replay_max_bytes"] == AGENT_REPLAY_MIN_BYTES
+
+    r = c.post("/api/auth/settings", json={"agent_replay_max_bytes": 10 ** 15})
+    assert r.status_code == 200
+    assert stored["agent_replay_max_bytes"] == AGENT_REPLAY_HARD_MAX_BYTES
+
+    r = c.post("/api/auth/settings", json={"agent_replay_max_bytes": 8192})
+    assert r.status_code == 200
+    assert stored["agent_replay_max_bytes"] == 8192
+
+    r = c.post("/api/auth/settings", json={"agent_replay_max_bytes": "not-an-int"})
+    assert r.status_code == 400
+
+
 def test_features_accessible_and_persisted_when_auth_disabled(client, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "false")
     c, stored = client
