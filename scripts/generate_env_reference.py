@@ -649,8 +649,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_EMAIL_INTENT_TIMEOUT": (
         "Email", USER,
         "Seconds allowed for the email-task scope classifier before the turn fails "
-        "without acting. Defaults to 180 so slow local models can finish; a "
-        "non-numeric or non-positive value falls back to 180.",
+        "without acting, clamped to 5-300. A non-numeric, non-finite or non-positive "
+        "value falls back to 180.",
     ),
     "ODYSSEUS_DOCUMENT_OWNER": (
         "Email", USER,

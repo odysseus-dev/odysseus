@@ -1,10 +1,13 @@
 """Semantic email-task scope; narrows capabilities, never grants permissions."""
 import json
+import math
 import os
 import time
 import copy
 import re
 from dataclasses import dataclass, replace
+
+import httpx
 
 
 @dataclass(frozen=True)
@@ -24,7 +27,7 @@ _DEPENDENCIES = {
     'contacts': {'resolve_contact', 'manage_contact'},
     'documents': {'search_documents', 'read_document'},
 }
-_DRAFT_TOOLS = {'ask_user', 'update_plan', 'draft_email', 'draft_email_reply',
+_DRAFT_TOOLS = {'update_plan', 'draft_email', 'draft_email_reply',
                 'ai_draft_email_reply', 'create_document', 'update_document',
                 'edit_document', 'suggest_document'}
 _OPEN_EDITOR_TOOLS = {'manage_documents', 'create_document', 'update_document',
@@ -123,8 +126,6 @@ def scope_email_tools(schemas, intent, *, active_editor=False):
                    for tool in _DEPENDENCIES[dependency]}
         allowed.add('ask_user')
         allowed.discard('manage_contact')
-        if intent.operation == 'read' and active_editor and intent.dependencies:
-            allowed.update(_OPEN_EDITOR_TOOLS)
         return [schema for schema in schemas
                 if schema['function']['name'].removeprefix('mcp__email__') in allowed]
     if intent.operation == 'read' and intent.dependencies:
@@ -220,7 +221,9 @@ def email_intent_timeout_seconds() -> float:
         value = float(raw)
     except (TypeError, ValueError):
         return 180.0
-    return value if value > 0 else 180.0
+    if not math.isfinite(value) or value <= 0:
+        return 180.0
+    return max(5.0, min(value, 300.0))
 
 
 async def classify_email_task(client, *, endpoint_url, headers, model, history,
@@ -254,7 +257,7 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
         raise ValueError('Email task context exceeds classifier budget')
     started = time.monotonic()
     response = await client.post(endpoint_url, headers=headers,
-                                 timeout=email_intent_timeout_seconds(), json={
+                                 timeout=httpx.Timeout(email_intent_timeout_seconds(), connect=10.0), json={
         'model': model, 'stream': False, 'temperature': 0, 'max_tokens': 500,
         'chat_template_kwargs': {'enable_thinking': False},
         'response_format': EMAIL_TASK_RESPONSE_FORMAT,

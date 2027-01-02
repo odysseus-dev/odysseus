@@ -25,8 +25,9 @@ def schema(name):
 
 
 @pytest.mark.parametrize("raw, expected", [
-    (None, 180.0), ("", 180.0), ("45", 45.0), ("1.5", 1.5), ("0", 180.0),
-    ("-3", 180.0), ("soon", 180.0),
+    (None, 180.0), ("", 180.0), ("45", 45.0), ("1.5", 5.0), ("300", 300.0),
+    ("301", 300.0), ("0", 180.0), ("-3", 180.0), ("soon", 180.0),
+    ("inf", 180.0), ("nan", 180.0), ("1e308", 300.0),
 ])
 def test_email_intent_timeout_is_configurable(monkeypatch, raw, expected):
     if raw is None:
@@ -56,7 +57,10 @@ async def test_classifier_uses_the_configured_timeout(monkeypatch):
 
     await classify_email_task(Client(), endpoint_url='http://fixture', headers={},
                               model='Ajax', history=[{'role': 'user', 'content': 'Draft an email to Jon.'}])
-    assert seen['timeout'] == 150.0
+    timeout = seen['timeout']
+    assert timeout.read == 150.0
+    assert timeout.write == 150.0
+    assert timeout.connect == 10.0
 
 
 def test_clarification_withholds_draft_and_send_tools():
@@ -96,6 +100,31 @@ def test_read_clarification_keeps_read_dependencies_and_ask_user():
     offered = [item['function']['name'] for item in scope_email_tools(tools, intent)]
     assert offered == ['ask_user', 'mcp__email__search_emails']
 
+
+
+def test_clear_draft_and_revise_do_not_offer_ask_user():
+    tools = [schema(name) for name in ['ask_user', 'mcp__email__draft_email']]
+    for operation in ('draft', 'revise'):
+        intent = parse_email_task_intent({
+            'operation': operation, 'destination': 'mailbox', 'dependencies': [],
+            'needs_clarification': False, 'summary': 'Thank Jon for lunch.',
+        })
+        offered = [item['function']['name'] for item in scope_email_tools(tools, intent)]
+        assert 'ask_user' not in offered, operation
+
+
+def test_read_clarification_withholds_editor_mutations():
+    intent = parse_email_task_intent({
+        'operation': 'read', 'dependencies': ['email'],
+        'needs_clarification': True, 'summary': 'Which email?',
+    })
+    tools = [schema(name) for name in ['ask_user', 'mcp__email__search_emails',
+                                       'manage_documents', 'edit_document',
+                                       'create_document', 'update_document',
+                                       'suggest_document']]
+    offered = [item['function']['name'] for item in scope_email_tools(
+        tools, intent, active_editor=True)]
+    assert offered == ['ask_user', 'mcp__email__search_emails']
 
 def test_flat_json_envelope_for_declared_tool_parses_and_strips():
     raw = (
@@ -143,6 +172,145 @@ def test_raw_openai_function_shape_still_parses():
     assert [(b.tool_type, b.content) for b in blocks] == [('manage_memory', 'add\nx')]
     assert strip_tool_blocks(raw) == ''
 
+
+
+def test_flat_json_examples_are_ignored_when_skip_fenced():
+    fenced = 'Example:\n```json\n{"name": "manage_notes", "arguments": {"action": "list"}}\n```\nDone.'
+    inline = 'Use `{"name": "manage_notes", "arguments": {"action": "list"}}` here.'
+    for text in (fenced, inline):
+        assert parse_tool_blocks(
+            text, skip_fenced=True, additional_tool_names=['manage_notes'],
+        ) == []
+        assert strip_tool_blocks(
+            text, skip_fenced=True, additional_tool_names=['manage_notes'],
+        ) == text
+
+
+def test_nested_json_containers_are_never_treated_as_tool_calls():
+    text = '{"example": {"name": "manage_notes", "arguments": {"action": "list"}}}'
+    assert parse_tool_blocks(
+        text, additional_tool_names=['manage_notes'],
+    ) == []
+    assert strip_tool_blocks(
+        text, additional_tool_names=['manage_notes'],
+    ) == text
+
+
+def test_multiple_flat_json_calls_parse_and_strip_together():
+    text = (
+        'First.\n'
+        '{"name": "manage_notes", "arguments": {"action": "list"}}\n'
+        '{"name": "manage_notes", "arguments": {"action": "search"}}\n'
+        'Last.'
+    )
+    blocks = parse_tool_blocks(
+        text, additional_tool_names=['manage_notes'],
+    )
+    assert [(b.tool_type, json.loads(b.content)) for b in blocks] == [
+        ('manage_notes', {'action': 'list'}),
+        ('manage_notes', {'action': 'search'}),
+    ]
+    assert strip_tool_blocks(
+        text, additional_tool_names=['manage_notes'],
+    ) == 'First.\nLast.'
+
+
+def test_flat_json_aliases_casing_and_nonfinite_match_between_parse_and_strip():
+    alias = '{"name": "search", "arguments": {"query": "news"}}'
+    assert [(b.tool_type, b.content) for b in parse_tool_blocks(alias)] == [
+        ('web_search', 'news'),
+    ]
+    assert strip_tool_blocks(alias) == ''
+
+    upper = '{"name": "DRAFT_EMAIL", "arguments": {"to": "a@example.com"}}'
+    assert [b.tool_type for b in parse_tool_blocks(upper)] == ['mcp__email__draft_email']
+    assert strip_tool_blocks(upper) == ''
+
+    nonfinite = '{"name": "web_search", "arguments": {"query": NaN}}'
+    assert parse_tool_blocks(nonfinite) == []
+    assert strip_tool_blocks(nonfinite) == nonfinite
+
+
+def test_flat_json_prose_strip_requires_recovered_names_on_skip_fenced_routes():
+    text = 'Use {"name": "manage_notes", "arguments": {"action": "list"}}.'
+    assert strip_tool_blocks(text, skip_fenced=True) == text
+    assert strip_tool_blocks(
+        text, skip_fenced=True, additional_tool_names=['manage_notes'],
+    ) == 'Use .'
+
+
+def test_bracket_flood_is_fast():
+    import time
+    for text in ('[' * 20000, '{' * 20000, '{"name": ' * 10000):
+        trimmed = text.strip()
+        start = time.perf_counter()
+        assert parse_tool_blocks(text) == []
+        assert strip_tool_blocks(text) == trimmed
+        assert time.perf_counter() - start < 4.0
+
+
+def test_preview_flat_json_ask_user_replaces_streamed_json_before_question(monkeypatch):
+    endpoint = "http://model.invalid/v1/chat/completions"
+    executed = []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        content = (
+            'Let me ask.\n'
+            '{"name": "ask_user", "arguments": {"question": "What should I say?", '
+            '"options": [{"label": "Lunch"}, {"label": "Meeting"}]}}'
+        )
+        delta = {"content": content}
+
+        class Response:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]})
+                yield "data: " + json.dumps({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "stop"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        executed.append((block.tool_type, json.loads(block.content)))
+        return block.tool_type, {
+            'ask_user': json.loads(block.content), 'blocked': True, 'exit_code': 0,
+        }
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    contract = resolve_turn_contract(
+        capabilities={"notes"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=endpoint, model="test-model",
+            messages=[{"role": "user", "content": "Show my notes"}], headers={},
+            turn_contract=contract, session_id=None, owner="tester",
+            disabled_tools=set(), tool_policy=None, max_rounds=4,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test",
+                endpoint_url=endpoint, model="test-model"))]
+
+    events = [json.loads(chunk[6:]) for chunk in asyncio.run(run())
+              if chunk.startswith("data: {")]
+    assert executed == [("ask_user", {
+        "question": "What should I say?",
+        "options": [{"label": "Lunch"}, {"label": "Meeting"}],
+    })]
+    replacement = next(item for item in events if item.get('type') == 'final_response')
+    assert replacement['content'] == 'Let me ask.'
+    assert replacement['replacement_scope'] == 'turn'
+    ask_event_index = next(i for i, item in enumerate(events)
+                           if item.get('type') == 'ask_user')
+    replacement_index = events.index(replacement)
+    assert replacement_index < ask_event_index
+    assert '{"name"' not in replacement['content']
 
 def test_preview_recovers_flat_json_tool_call_and_hides_prose_payload(monkeypatch):
     endpoint = "http://model.invalid/v1/chat/completions"

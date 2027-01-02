@@ -117,7 +117,7 @@ The source tree reads **163** `ODYSSEUS_*` variables: 94 an operator may want to
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_DOCUMENT_OWNER` | `''` | `mcp_servers/email_server.py` | Owner stamped on documents the email MCP server creates. Stdio MCP tools get no authenticated user, so without this a draft is invisible. |
-| `ODYSSEUS_EMAIL_INTENT_TIMEOUT` | `'180'` | `src/email_task_intent.py` | Seconds allowed for the email-task scope classifier before the turn fails without acting. Defaults to 180 so slow local models can finish; a non-numeric or non-positive value falls back to 180. |
+| `ODYSSEUS_EMAIL_INTENT_TIMEOUT` | `'180'` | `src/email_task_intent.py` | Seconds allowed for the email-task scope classifier before the turn fails without acting, clamped to 5-300. A non-numeric, non-finite or non-positive value falls back to 180. |
 | `ODYSSEUS_IMAP_TIMEOUT_SECONDS` | *unset* | `routes/email/email_helpers.py` | IMAP socket timeout in seconds, clamped to 5-300. A non-numeric value falls back to 30 rather than failing. |
 
 ### Calendar, notes and single-user mode

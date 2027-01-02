@@ -8479,9 +8479,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 unexecutable_dsml_completion = False
                 flat_json_prose = '"name"' in content and '"arguments"' in content
                 dsml_prose = 'DSML' in content
+                flat_json_recovery = flat_json_prose and request.get('tool_choice') != 'none'
                 if (not proposed and not _spec_direct_empty_menu
                         and _driver_round_kind != 'answer_directly'
-                        and (dsml_prose or flat_json_prose)):
+                        and (dsml_prose or flat_json_recovery)):
                     offered_by_canonical = {
                         canonical(schema['function']['name']): schema['function']['name']
                         for schema in round_offered
@@ -8527,7 +8528,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'round': round_number,
                                 'calls': len(recovered),
                             })
-                        else:
+                        elif dsml_prose:
                             unexecutable_dsml_completion = True
                 if not proposed and not round_offered and is_ajax_model(model) and '<tool_call' in content:
                     # Ajax wanted another tool in a step without tools. The markup is not an answer.
@@ -10049,6 +10050,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         record_tool_execution(executions, tool_event)
                         yield event(tool_event)
                         history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                        if replace_streamed_draft_on_finish:
+                            yield event({
+                                'type': 'final_response', 'content': content,
+                                'render_owner': 'streamed', 'replacement_scope': 'turn',
+                            })
+                            replace_streamed_draft_on_finish = False
                         chunks, trace = question_events(
                             result['ask_user'], run_id=security.run_id, call=call, proposed=proposed,
                             settled=settled_calls, content=content, reasoning=round_reasoning,

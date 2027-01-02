@@ -893,84 +893,86 @@ def _flat_tool_call_envelope(value) -> Optional[dict]:
     return value
 
 
-def _looks_like_openai_tool_call_blob(value, declared_names=None) -> bool:
-    """Return True for raw OpenAI-style tool-call JSON leaked as text."""
-    if isinstance(value, list):
-        return bool(value) and all(
-            _looks_like_openai_tool_call_blob(item, declared_names) for item in value
-        )
-    if not isinstance(value, dict):
-        return False
-    fn = value.get("function")
-    if isinstance(fn, dict) and isinstance(fn.get("name"), str):
-        return True
-    flat = _flat_tool_call_envelope(value)
-    if flat is None:
-        return False
-    name = flat["name"].strip().lower()
-    declared = {key.lower() for key in (declared_names or ())}
-    return (
-        name in TOOL_TAGS
-        or name in BUILTIN_EMAIL_TOOLS
-        or name.startswith("mcp__")
-        or name in declared
-    )
-
-
-def _raw_openai_tool_call_to_block(value, additional_tool_names=None) -> Optional[ToolBlock]:
-    declared_names = _declared_tool_name_map(additional_tool_names)
-    if isinstance(value, list):
-        for item in value:
-            block = _raw_openai_tool_call_to_block(item, additional_tool_names)
-            if block:
-                return block
-        return None
-    if not isinstance(value, dict):
-        return None
-    fn = value.get("function")
-    flat = None
-    if not isinstance(fn, dict):
-        flat = _flat_tool_call_envelope(value)
-        if flat is None:
-            return None
-        fn = flat
-    name = str(fn.get("name") or "").strip()
+def _raw_call_name(raw_name, declared_names):
+    """Resolve a leaked JSON tool name identically for parsing and stripping."""
+    name = str(raw_name or "").strip()
     if not name:
         return None
-    if flat is not None and name.strip().lower() in declared_names:
-        raw_args = fn.get("arguments", {})
+    lowered = name.lower()
+    mapped = _TOOL_NAME_MAP.get(lowered, lowered)
+    candidates = [lowered]
+    if mapped != lowered:
+        candidates.append(mapped)
+    for candidate in list(candidates):
+        if candidate.startswith("mcp__email__"):
+            candidates.append(candidate.removeprefix("mcp__email__"))
+        elif candidate in BUILTIN_EMAIL_TOOLS:
+            candidates.append(f"mcp__email__{candidate}")
+    for candidate in candidates:
+        if candidate in declared_names:
+            return "declared", declared_names[candidate]
+    if lowered in BUILTIN_EMAIL_TOOLS:
+        return "email", lowered
+    if mapped.startswith("mcp__"):
+        return "mcp", mapped
+    if mapped in TOOL_TAGS:
+        return "tool", mapped
+    return None
+
+
+def _raw_call_arguments(fn) -> Optional[dict]:
+    raw_args = fn.get("arguments", {})
+    if isinstance(raw_args, str):
+        if not raw_args.strip():
+            return {}
         try:
-            args = _strict_json_loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else raw_args
+            raw_args = _strict_json_loads(raw_args)
         except (ValueError, RecursionError):
             return None
-        if not isinstance(args, dict):
-            return None
-        return ToolBlock(declared_names[name.strip().lower()], json.dumps(args, ensure_ascii=False))
-    tool_type = _TOOL_NAME_MAP.get(name, name)
+    if not isinstance(raw_args, dict):
+        return None
+    try:
+        json.dumps(raw_args, allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return raw_args
+
+
+def _raw_openai_tool_call_to_block(value, declared_names=None, allow_flat=True) -> Optional[ToolBlock]:
+    declared_names = declared_names if declared_names is not None else {}
+    if not isinstance(value, dict):
+        return None
+    fn = value.get("function")
+    is_flat = False
+    if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+        pass
+    elif allow_flat and (flat := _flat_tool_call_envelope(value)) is not None:
+        fn = flat
+        is_flat = True
+    else:
+        return None
+    resolved = _raw_call_name(fn.get("name"), declared_names)
+    if resolved is None:
+        return None
+    kind, resolved_name = resolved
+    if is_flat and declared_names and kind != "declared":
+        return None
+    args = _raw_call_arguments(fn)
+    if args is None:
+        return None
+    if kind == "declared":
+        return ToolBlock(resolved_name, json.dumps(args, ensure_ascii=False))
+    if kind == "email":
+        return ToolBlock(f"mcp__email__{resolved_name}", json.dumps(args) if args else "{}")
+    if kind == "mcp":
+        return ToolBlock(resolved_name, json.dumps(args) if args else "{}")
+    name = tool_type = resolved_name
     if tool_type == "create_document":
         from src.tool_schemas import function_call_to_tool_block
-
-        return function_call_to_tool_block(name, fn.get("arguments"))
-    raw_args = fn.get("arguments", {})
-    try:
-        args = _strict_json_loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else raw_args
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(args, dict):
-        if isinstance(args, str) and not args.strip():
-            args = {}
-        else:
-            return None
+        return function_call_to_tool_block(tool_type, json.dumps(args))
     # Common local-model typo seen in raw OpenAI JSON leaks.
     if "text" not in args and "tex" in args:
         args["text"] = args.get("tex")
-
-    if tool_type.startswith("mcp__"):
-        return ToolBlock(tool_type, json.dumps(args) if args else "{}")
-    if name in BUILTIN_EMAIL_TOOLS:
-        return ToolBlock(f"mcp__email__{name}", json.dumps(args) if args else "{}")
-    if tool_type not in TOOL_TAGS:
-        return None
 
     if tool_type == "bash":
         content = args.get("command", "")
@@ -1069,67 +1071,170 @@ def _raw_openai_tool_call_to_block(value, additional_tool_names=None) -> Optiona
     return ToolBlock(tool_type, str(content or ""))
 
 
-def _parse_raw_openai_tool_call_json(
-    text: str, additional_tool_names: Optional[Iterable[str]] = None,
-) -> Optional[ToolBlock]:
-    if not isinstance(text, str) or (
-        '"function"' not in text and not ('"name"' in text and '"arguments"' in text)
-    ):
-        return None
+def _raw_json_tool_blocks(value, declared_names, allow_flat) -> list[ToolBlock]:
+    if isinstance(value, list):
+        if not value:
+            return []
+        blocks = []
+        for item in value:
+            block = _raw_openai_tool_call_to_block(item, declared_names, allow_flat)
+            if block is None:
+                return []
+            blocks.append(block)
+        return blocks
+    if not isinstance(value, dict):
+        return []
+    block = _raw_openai_tool_call_to_block(value, declared_names, allow_flat)
+    return [block] if block else []
+
+
+def _looks_like_openai_tool_call_blob(value, declared_names=None, allow_flat=True) -> bool:
+    """Return True for raw OpenAI-style tool-call JSON leaked as text."""
+    names = declared_names if isinstance(declared_names, dict) else (
+        _declared_tool_name_map(declared_names) if declared_names else {}
+    )
+    return bool(_raw_json_tool_blocks(value, names, allow_flat))
+
+
+def _has_raw_tool_json_marker(text: str) -> bool:
+    return '"function"' in text or ('"name"' in text and '"arguments"' in text)
+
+
+_JSON_OPENER_RE = re.compile(r"[\[{]")
+
+
+_CODE_EXAMPLE_RE = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)",
+    re.S | re.M,
+)
+
+
+def _mask_code_examples(text: str) -> str:
+    """Blank Markdown fenced code and inline code spans, preserving offsets."""
+    return _CODE_EXAMPLE_RE.sub(
+        lambda match: "".join(ch if ch == "\n" else " " for ch in match.group()),
+        text,
+    )
+
+
+def _iter_raw_json_tool_calls(text: str, declared_names, *, allow_flat: bool, skip_fenced: bool):
+    """Yield ``(start, end, blocks)`` for raw/flat JSON tool calls in *text*.
+
+    ``skip_fenced`` masks fenced code and inline code spans before scanning, so
+    examples stay inert. A decoded non-tool JSON container is skipped whole so
+    nested objects are never treated as executable calls. ``raw_decode`` advances
+    by the decoded container or the error position to keep hostile bracket
+    floods linear.
+    """
+    scan = _mask_code_examples(text) if skip_fenced else text
     decoder = _strict_json_decoder()
-    for match in re.finditer(r"[\[{]", text):
+    fallback = json.JSONDecoder()
+    position = 0
+    length = len(text)
+    while position < length:
+        match = _JSON_OPENER_RE.search(scan, position)
+        if match is None:
+            return
+        start = match.start()
         try:
-            parsed, _end = decoder.raw_decode(text[match.start():])
-        except (StrictJSONContractError, RecursionError):
-            return None
-        except json.JSONDecodeError:
+            parsed, end = decoder.raw_decode(text, start)
+        except StrictJSONContractError:
+            try:
+                _ignored, end = fallback.raw_decode(text, start)
+                position = max(end, start + 1)
+            except (json.JSONDecodeError, RecursionError) as exc:
+                position = _skip_invalid_json(text, start, exc)
             continue
-        block = _raw_openai_tool_call_to_block(parsed, additional_tool_names)
-        if block:
-            return block
-    return None
+        except RecursionError:
+            position = _skip_invalid_json(text, start, None)
+            continue
+        except json.JSONDecodeError as exc:
+            position = _skip_invalid_json(text, start, exc)
+            continue
+        blocks = _raw_json_tool_blocks(parsed, declared_names, allow_flat)
+        if blocks:
+            yield start, end, blocks
+        position = max(end, start + 1)
+
+
+def _skip_invalid_json(text: str, start: int, exc) -> int:
+    if exc is not None and isinstance(exc.pos, int) and exc.pos > start:
+        return exc.pos
+    newline = text.find("\n", start)
+    return len(text) if newline < 0 else newline + 1
+
+
+def _parse_raw_openai_tool_call_json(
+    text: str,
+    additional_tool_names: Optional[Iterable[str]] = None,
+    *,
+    skip_fenced: bool = False,
+) -> list[ToolBlock]:
+    if not isinstance(text, str) or not _has_raw_tool_json_marker(text):
+        return []
+    declared_names = _declared_tool_name_map(additional_tool_names)
+    allow_flat = bool(declared_names) or not skip_fenced
+    return [
+        block
+        for _start, _end, blocks in _iter_raw_json_tool_calls(
+            text, declared_names, allow_flat=allow_flat, skip_fenced=skip_fenced,
+        )
+        for block in blocks
+    ]
 
 
 def _strip_raw_openai_tool_call_json(
-    text: str, additional_tool_names: Optional[Iterable[str]] = None,
+    text: str,
+    additional_tool_names: Optional[Iterable[str]] = None,
+    *,
+    skip_fenced: bool = False,
 ) -> str:
     """Strip raw JSON tool calls such as {"function": {...}, "type": "function"}.
 
     Some local models emit native tool-call JSON into assistant text. The agent
     can still parse/execute it through the native path, but the raw payload must
-    not render or persist as prose.
+    not render or persist as prose. Uses the same scanner as parsing, so fenced
+    examples stay and parse/strip decisions never diverge.
     """
-    if not isinstance(text, str) or (
-        '"function"' not in text and not ('"name"' in text and '"arguments"' in text)
-    ):
+    if not isinstance(text, str) or not _has_raw_tool_json_marker(text):
         return text
-    declared_names = list(_declared_tool_name_map(additional_tool_names).values())
-    decoder = json.JSONDecoder()
+    declared_names = _declared_tool_name_map(additional_tool_names)
+    allow_flat = bool(declared_names) or not skip_fenced
+    spans = [
+        (start, end, text[start:end])
+        for start, end, _blocks in _iter_raw_json_tool_calls(
+            text, declared_names, allow_flat=allow_flat, skip_fenced=skip_fenced,
+        )
+    ]
+    if not spans:
+        return text
     pieces = []
-    pos = 0
-    changed = False
-    for match in re.finditer(r"[\[{]", text):
-        start = match.start()
-        if start < pos:
+    position = 0
+    for start, end, raw in spans:
+        if start < position:
             continue
-        try:
-            parsed, rel_end = decoder.raw_decode(text[start:])
-        except json.JSONDecodeError:
-            continue
-        end = start + rel_end
-        if not _looks_like_openai_tool_call_blob(parsed, declared_names):
-            continue
-        pieces.append(text[pos:start])
-        pos = end
-        changed = True
-        while pos < len(text) and text[pos] in " \t\r\n":
-            pos += 1
-        if pos < len(text) and text[pos] == "]":
-            pos += 1
-    if not changed:
-        return text
-    pieces.append(text[pos:])
+        pieces.append(text[position:start])
+        position = end
+        is_legacy_function = raw.lstrip().startswith('{"function"')
+        if is_legacy_function:
+            skipped_end = position
+            while skipped_end < len(text) and text[skipped_end] in " \t\r\n":
+                skipped_end += 1
+            if _legacy_orphan_array_closer(text, start, skipped_end):
+                position = skipped_end + 1
+        else:
+            while position < len(text) and text[position] in " \t\r\n":
+                position += 1
+    pieces.append(text[position:])
     return "".join(pieces)
+
+
+def _legacy_orphan_array_closer(text: str, start: int, position: int) -> bool:
+    if position >= len(text) or text[position] != "]":
+        return False
+    line_start = text.rfind("\n", 0, start) + 1
+    return not text[line_start:start].strip() and "[" not in text[:start]
 
 
 def _iter_qwen_python_args(raw_args: str):
@@ -2199,12 +2304,12 @@ def parse_tool_blocks(
             if block:
                 blocks.append(block)
 
-    # Pattern 4d: raw OpenAI-style tool-call JSON leaked as assistant text.
-    # Example: {"function":{"arguments":"{\"action\":\"add\"}","name":"manage_memory"},"type":"function"}
+    # Pattern 4d: raw OpenAI-style and flat JSON tool-call envelopes leaked as
+    # assistant text. Fenced/inline examples stay inert when skip_fenced is set.
     if not blocks:
-        block = _parse_raw_openai_tool_call_json(text, additional_tool_names)
-        if block:
-            blocks.append(block)
+        blocks.extend(_parse_raw_openai_tool_call_json(
+            text, additional_tool_names, skip_fenced=skip_fenced,
+        ))
 
     # Pattern 4e: Qwen3.x MLX textual call fallback.  This must run after the
     # explicit markup parsers but before the response is treated as prose.
@@ -2268,7 +2373,9 @@ def strip_tool_blocks(
     cleaned = _strip_delimited(cleaned, _TOOL_CODE_OPEN_RE, _TOOL_CODE_CLOSE_RE)
     cleaned = _strip_delimited(cleaned, _GEMMA_TOOL_CALL_OPEN_RE, _GEMMA_TOOL_CALL_CLOSE_RE)
     cleaned = _strip_delimited(cleaned, _FUNCTION_MODEL_OPEN_RE, _FUNCTION_MODEL_CLOSE_RE)
-    cleaned = _strip_raw_openai_tool_call_json(cleaned, additional_tool_names)
+    cleaned = _strip_raw_openai_tool_call_json(
+        cleaned, additional_tool_names, skip_fenced=skip_fenced,
+    )
     declared_xml_calls = _parse_declared_direct_xml_calls(
         cleaned, _declared_tool_name_map(additional_tool_names)
     )
