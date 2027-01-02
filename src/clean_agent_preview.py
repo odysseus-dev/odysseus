@@ -10303,6 +10303,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     output = preview_tool_result_text(result, block.tool_type if block is not None else name, args)
                     actual_tool = block.tool_type if block is not None else name
+                    if (canonical(actual_tool) == 'read_email' and is_ajax_model(model) and not result.get('error')
+                            and result.get('exit_code') in (None, 0) and turn_contract.permits('manage_calendar')):
+                        from src.email_times import calendar_note
+                        try:
+                            output = await calendar_note(str(result.get('stdout') or result.get('output') or ''), owner) + output
+                        except Exception:
+                            logging.getLogger(__name__).exception('calendar check of an email failed')
                     misused_native_tool = (
                         shell_native_tool_misuse(output, round_offered)
                         if canonical(actual_tool) == 'bash' else ''
