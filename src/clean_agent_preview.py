@@ -7147,8 +7147,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
     )
+    recalled_value = None
     if is_ajax_model(model):
         add_uploaded_file_paths(history, uploaded_files)
+        if (tool_policy and tool_policy.block_all_tool_calls and history[-1].get('role') == 'user'
+                and history[-1].get('content') == direct_user_text):
+            from src.turn_contract import clarify_arithmetic_signs, recalled_fact_value
+
+            history[-1]['content'] = clarify_arithmetic_signs(direct_user_text)
+            recalled_value = recalled_fact_value(direct_user_text, getattr(history_session, 'history', []) or [])
     from src.turn_contract import corrected_browser_target
     browser_correction = corrected_browser_target(direct_user_text, history)
     if browser_correction:
@@ -7504,6 +7511,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         })
         yield event({'type': 'metrics', 'data': {
             'model': model, 'rounds': 0, 'round_texts': [_editor_guidance],
+            'tool_events': [], 'tool_calls': 0, 'agent_rounds': 0,
+        }})
+        yield 'data: [DONE]\n\n'
+        return
+    if recalled_value is not None:
+        # A literal identifier must survive recall byte for byte, including case.
+        yield event({'delta': recalled_value})
+        yield event({'type': 'metrics', 'data': {
+            'model': model, 'rounds': 0, 'round_texts': [recalled_value],
             'tool_events': [], 'tool_calls': 0, 'agent_rounds': 0,
         }})
         yield 'data: [DONE]\n\n'

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from tests.helpers.asset_versions import asset_version
 from tests.helpers.stylesheets import app_css
 
 
@@ -11,8 +12,8 @@ TTS = (ROOT / "static/js/tts-ai.js").read_text(encoding="utf-8")
 INDEX = (ROOT / "static/index.html").read_text(encoding="utf-8")
 SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 STYLE = app_css()
-CHAT_VERSION = "20270102hftoken1"
-RENDERER_VERSION = "20270102hftoken1"
+CHAT_VERSION = asset_version("js/chat.js")
+RENDERER_VERSION = asset_version("js/chatRenderer.js")
 SHARED_VERSION = "20261231release104"
 TTS_VERSION = "20261231release104"
 CSS_VERSION = "20270102hftoken1"
