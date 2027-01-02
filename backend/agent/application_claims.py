@@ -90,14 +90,19 @@ def application_write(tool: str, action: str, arguments: Mapping[str, Any], *, c
     events = arguments.get("events")
     return ApplicationWrite(
         tool, kinds, succeeded, action_id,
-        " ".join((_text(command, arguments), reported)).casefold(),
+        call_details(command, reported),
         len(events) if isinstance(events, list) and events else 1,
     )
 
 
-def _text(command: str, arguments: Mapping[str, Any]) -> str:
-    # Without escapes, so that a quoted name compares as it was written.
-    return json.dumps(arguments, ensure_ascii=False) if arguments else command
+def call_details(command: str, reported: str) -> str:
+    """What a statement about a call may quote: its arguments and the tool's own result."""
+    try:
+        # Without escapes, so that a quoted name compares as it was written.
+        command = json.dumps(json.loads(command), ensure_ascii=False)
+    except ValueError:
+        pass
+    return " ".join((command, reported)).casefold()
 
 
 def supports_application_claim(writes: Iterable[ApplicationWrite], scope: str, original: str, *,
