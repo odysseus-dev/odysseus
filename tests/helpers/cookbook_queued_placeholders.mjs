@@ -4,7 +4,13 @@ import vm from 'node:vm';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const store = new Map([['cookbook-tasks', '[]']]);
 const calls = [];
+let dependencyRefreshes = 0;
 let reconnect = false;
+let confirmDone;
+let releasePoll;
+let probes = 0;
+let captures = 0;
+let afterCapture;
 let element;
 const modal = {
   classList: { contains: () => false },
@@ -32,6 +38,7 @@ const context = vm.createContext({
   },
   // Advance short UI/reconnect delays; request deadlines never fire here.
   setTimeout(callback, milliseconds) {
+    if (input.probe && milliseconds === 30000) confirmDone = callback;
     if (milliseconds <= 10000) queueMicrotask(callback);
     return 1;
   },
@@ -41,10 +48,33 @@ const context = vm.createContext({
   async fetch(url, init = {}) {
     if (url === '/api/shell/exec') {
       calls.push(JSON.parse(init.body).command);
-      element?._abort?.abort();
+      if (input.capture && calls.at(-1).includes('capture-pane')) {
+        if (input.nextCapture && ++captures === 2) {
+          // The monitor checks the still-open shell before the next pane arrives.
+          await module.namespace._selfHealStaleTasks();
+          afterCapture = module.namespace._loadTasks()[0];
+          return jsonResponse({ exit_code: 0, stdout: input.nextCapture });
+        }
+        await module.namespace._refreshTaskStatus();
+        return jsonResponse({ exit_code: 0, stdout: input.capture });
+      }
+      if (input.nextCapture && calls.at(-1).includes('has-session')) {
+        return jsonResponse({ exit_code: 0 });
+      }
+      if (input.probe) {
+        if (calls.at(-1).includes('has-session') && ++probes === input.probe) {
+          // The authoritative poll returns while a failed session check is in flight.
+          await module.namespace._refreshTaskStatus();
+        }
+      } else {
+        element?._abort?.abort();
+      }
       return jsonResponse({ exit_code: 1, output: '' });
     }
     if (url === '/api/cookbook/tasks/status') {
+      if (input.delayPoll && input.live?.length && !releasePoll) {
+        await new Promise(resolve => { releasePoll = resolve; });
+      }
       return jsonResponse({ tasks: input.live || [] });
     }
     if (url === '/api/model/download') {
@@ -102,7 +132,7 @@ module.namespace.initRunning({
   _loadPresets: () => [],
   _savePresets() {},
   _persistEnvState() {},
-  _refreshDependencies() {},
+  _refreshDependencies() { dependencyRefreshes++; },
   _serverByVal: () => null,
   _selectedServer: () => null,
   esc: value => String(value),
@@ -114,6 +144,16 @@ store.set('cookbook-tasks', JSON.stringify(input.tasks || []));
 if (input.installId === '') store.delete('cookbook-install-id');
 else if (input.installId) store.set('cookbook-install-id', input.installId);
 calls.length = 0;
+if (input.polls) {
+  const history = [];
+  for (const live of input.polls) {
+    input.live = live;
+    await module.namespace._refreshTaskStatus();
+    history.push([module.namespace._loadTasks()[0].status, dependencyRefreshes]);
+  }
+  console.log(JSON.stringify(history));
+  process.exit(0);
+}
 if (input.kind === 'windows-commands') {
   const { _tmuxCmd, _tmuxGracefulKill } = module.namespace;
   console.log(JSON.stringify([
@@ -123,14 +163,48 @@ if (input.kind === 'windows-commands') {
   process.exit(0);
 }
 if (input.kind === 'reconnect') {
+  // Start the reconnect just after a poll, before the tab starts another.
+  if (input.probe || input.capture) {
+    const report = input.live;
+    input.live = [];
+    await module.namespace._refreshTaskStatus();
+    input.live = report;
+  }
+  const pending = input.delayPoll && module.namespace._refreshTaskStatus();
+  if (pending) await new Promise(resolve => setImmediate(resolve));
   reconnect = true;
   const wrap = { classList: { contains: () => false } };
   element = {
-    isConnected: true,
-    querySelector: selector => selector === '.cookbook-output-wrap'
-      ? wrap : selector === '.cookbook-output-pre' ? { textContent: '' } : null,
+    isConnected: true, dataset: {},
+    querySelector: selector => selector === '.cookbook-task-status'
+      ? {} : selector === '.cookbook-output-wrap'
+      ? wrap : selector === '.cookbook-output-pre' ? { textContent: input.task.output || '' } : null,
   };
   await module.namespace._reconnectTask(element, input.task);
+  if (pending) {
+    releasePoll();
+    await pending;
+    const afterPoll = module.namespace._loadTasks()[0];
+    input.live = [{ ...input.live[0], status: input.exitCode ? 'error' : 'completed', exit_code: input.exitCode || 0, output_tail: input.capture }];
+    await module.namespace._refreshTaskStatus();
+    console.log(JSON.stringify([afterPoll.status, afterPoll.output, module.namespace._loadTasks()[0].status, dependencyRefreshes]));
+    process.exit(0);
+  }
+  if (input.nextCapture) {
+    console.log(JSON.stringify([afterCapture.status, afterCapture.output, dependencyRefreshes]));
+    process.exit(0);
+  }
+  if (input.capture) {
+    const { status, output } = module.namespace._loadTasks()[0];
+    console.log(JSON.stringify([status, output, dependencyRefreshes,
+      calls.filter(cmd => cmd.includes('kill-session')).length]));
+    process.exit(0);
+  }
+  if (input.probe) {
+    if (input.probe === 2) await confirmDone();
+    console.log(JSON.stringify([probes, module.namespace._loadTasks()[0].status, dependencyRefreshes]));
+    process.exit(0);
+  }
 } else {
   await module.namespace._pollBackgroundStatus();
   await new Promise(resolve => setImmediate(resolve));
