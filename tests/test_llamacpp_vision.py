@@ -60,6 +60,30 @@ def test_the_server_decides_not_the_name(server, model, vision):
     assert not any("chat/completions" in url for url, _headers in server.asked)
 
 
+def test_qwen36_falls_back_to_name_when_probing_is_disabled(server, monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_VISION_PROBE", "0")
+    assert chat_helpers.model_supports_vision("Qwen3.6-27B", URL) is True
+    assert not any("chat/completions" in url for url, _headers in server.asked)
+
+
+def test_qwen36_respects_a_local_image_rejection(server, monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_VISION_PROBE", "1")
+    server.image = Reply(400)
+    assert chat_helpers.model_supports_vision("Qwen3.6-27B", URL) is False
+
+
+def test_explicit_vl_tag_still_skips_the_image_probe(server, monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_VISION_PROBE", "1")
+    server.image = Reply(400)
+    assert chat_helpers.model_supports_vision("Qwen3.6-VL-27B", URL) is True
+    assert not any("chat/completions" in url for url, _headers in server.asked)
+
+
+def test_remote_qwen36_needs_no_probe(server):
+    assert chat_helpers.model_supports_vision("qwen36-27b-mlx", "https://model.example.test/v1")
+    assert server.asked == []
+
+
 def test_the_question_names_the_model_and_never_loads_it(server):
     server.props = says(True)
     chat_helpers.llamacpp_supports_vision(URL, "org/a model:Q4", headers={"Authorization": "Bearer k"})
