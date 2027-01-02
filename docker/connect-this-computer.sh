@@ -23,6 +23,20 @@ install_package() {
     fi
 }
 ssh_is_on() { ssh-keyscan -T 3 127.0.0.1 2>/dev/null | grep -q .; }
+# Runs as the owner of the key, which is the user Odysseus runs as.
+odysseus_connects() {
+    owner=$($docker exec "$container" stat -c %u:%g /app/.ssh/id_ed25519) || return 1
+    ssh_error=$($docker exec -u "$owner" "$container" ssh -o BatchMode=yes -o ConnectTimeout=5 \
+        -o StrictHostKeyChecking=no "$(id -un)@host.docker.internal" "echo ok" 2>&1 >/dev/null)
+}
+container_subnets() {
+    for network in $($docker inspect -f '{{range .NetworkSettings.Networks}}{{.NetworkID}} {{end}}' "$container" 2>/dev/null); do
+        $docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' "$network" 2>/dev/null || true
+    done
+}
+allow_in_ufw() {
+    for subnet in $subnets; do as_root ufw allow from "$subnet" to any port 22 proto tcp || return 1; done
+}
 
 if [ -n "${SUDO_USER:-}" ]; then
     say "Please run this without sudo in front, so models run as you and not as root."
@@ -74,5 +88,28 @@ chmod 600 "$keys"
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$HOME/.ssh" 2>/dev/null || true; fi
 
 id -un | $docker exec -i "$container" sh -c 'umask 022; cat > /app/data/cookbook_this_computer'
+say "Checking that Odysseus can reach this computer..."
+ssh_error=
+if ! odysseus_connects; then
+    connected=
+    case "$ssh_error" in
+        *"timed out"*|*"refused"*|*"No route to host"*)
+            say "SSH is on, but Odysseus cannot reach it from its container. A firewall on this computer is the usual cause."
+            subnets=$(container_subnets)
+            if [ -n "$subnets" ] && grep -qi '^ENABLED=yes' "${UFW_CONF:-/etc/ufw/ufw.conf}" 2>/dev/null; then
+                say "The ufw firewall is on. Odysseus needs this rule:"
+                for subnet in $subnets; do say "  sudo ufw allow from $subnet to any port 22 proto tcp"; done
+                if ask "Add it?" && allow_in_ufw && odysseus_connects; then connected=1; fi
+            else
+                say "Allow port 22 (TCP) from the Docker network of Odysseus:" ${subnets:-"see docker network inspect"}
+            fi ;;
+        *"Permission denied"*) say "SSH answered but did not accept the key of Odysseus. Check that sshd_config allows key logins for $(id -un)." ;;
+    esac
+    if [ -z "$connected" ]; then
+        if [ -n "$ssh_error" ]; then say "$ssh_error"; fi
+        say "Not connected yet. Cookbook keeps trying and connects by itself once this is fixed."
+        exit 1
+    fi
+fi
 say "Done. Go back to Cookbook, it connects by itself."
 say "To undo this later, remove the odysseus-cookbook line from ~/.ssh/authorized_keys."
