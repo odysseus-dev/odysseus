@@ -538,6 +538,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     Base,
                     EmailAccount,
                     SessionLocal,
+                    email_account_owner_key,
                     lock_email_account_owner_mutations,
                 )
                 from core.notes_sharing import rename_shared_user
@@ -555,7 +556,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         for row in (
                             db.query(EmailAccount.id)
                             .filter(
-                                func.lower(EmailAccount.owner) == old_username,
+                                email_account_owner_key() == old_username,
                                 EmailAccount.is_default == True,  # noqa: E712
                             )
                             .order_by(EmailAccount.created_at.asc(), EmailAccount.id.asc())
@@ -567,7 +568,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         for row in (
                             db.query(EmailAccount.id)
                             .filter(
-                                func.lower(EmailAccount.owner) == new_username,
+                                email_account_owner_key() == new_username,
                                 EmailAccount.is_default == True,  # noqa: E712
                             )
                             .order_by(EmailAccount.created_at.asc(), EmailAccount.id.asc())
@@ -594,9 +595,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         model = mapper.class_
                         if not hasattr(model, "owner"):
                             continue
+                        owner_key = (
+                            email_account_owner_key() if model is EmailAccount
+                            else func.lower(model.owner)
+                        )
                         (
                             db.query(model)
-                            .filter(func.lower(model.owner) == old_username)
+                            .filter(owner_key == old_username)
                             .update({"owner": new_username}, synchronize_session=False)
                         )
                     # Notes shared with the account follow it to the new name.
