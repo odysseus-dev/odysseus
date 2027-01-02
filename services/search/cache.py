@@ -2,6 +2,8 @@
 
 import hashlib
 import logging
+import stat
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict
@@ -49,9 +51,24 @@ def cleanup_cache(cache_dir: Path, cache_index: Dict[str, datetime], max_age: ti
             if key in files_in_dir:
                 files_in_dir[key].unlink(missing_ok=True)
 
+    removed_keys = set(to_remove)
     for key in to_remove:
         cache_index.pop(key, None)
         cache_metrics["evictions"] += 1
+
+    cutoff = time.time() - max_age.total_seconds()
+    for key, path in files_in_dir.items():
+        if key in cache_index or key in removed_keys:
+            continue
+        try:
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_mtime < cutoff:
+                path.unlink()
+                cache_metrics["evictions"] += 1
+        except OSError:
+            continue
 
     if len(cache_index) > CACHE_MAX_ENTRIES:
         sorted_items = sorted(cache_index.items(), key=lambda x: x[1])
