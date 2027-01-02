@@ -68,9 +68,13 @@ _ASKS_AJAX = re.compile(
     r"(?:(?:me|juste)\s+)?(?:le\s+faire|faire\s+(?:ça|cela)|(?:t'en|vous\s+en)\s+(?:charger|occuper))\b"
     r"|\b(?:great|nice|good|ok(?:ay)?|helpful|grateful|glad|appreciate(?:\s+it)?)\s+if\s+you\b"
     rf"|^\W*et\s+si\s+(?:tu|vous)\s+(?:[\w'-]+\s+){{0,3}}?{_DELETE}[^,?]*\?\s*$", re.I)
-# "Do you want me to delete it?" from Ajax. A "yes, but what happens if…" is not a yes yet.
+# "Do you want me to delete it?" from Ajax. The yes counts when it ends there or goes on with "and". "Yes? What
+# happens…", "Yes, what happens…", "Yes I get that, but…" and "Yes. But what happens…" are not a yes yet.
 _OFFERS = re.compile(r"\b(?:delete|remove|erase|cancel|trash|discard|get\s+rid\s+of|supprim(?:e|er)|effacer?|enl[eè]ver?|retirer?)\b.*\?", re.I)
-_YES = re.compile(r"\W*(?:yes|yeah|yep|oui|ouais)\b(?!\W*(?:but|wait|mais|attends|attendez)\b)", re.I)
+_YES = re.compile(
+    r"\W*(?:yes|yeah|yep|oui|ouais)(?:,?\s+(?:please|thanks|thank\s+you|merci|stp|svp|s'il\s+(?:te|vous)\s+pla[iî]t))?"
+    r"(?:\s*(?:$|\n|[!;]|\.(?!\.))|\s*,?\s*(?:and|et)\b)"
+    r"(?!\W*(?:but|wait|not?|mais|attends|attendez|non|pas)\b)", re.I)
 _SENTENCE = re.compile(r"[^.;!?\n]+[.;!?]*")
 # "How do I find and delete it" is one question, so a bare "and" starts a new clause only after the deletion.
 _CLAUSE = re.compile(r"(,\s*(?:(?:and|then|et|puis)\s+)?|\s+(?:then|but|so|puis|mais|donc|alors)\s+|\s+(?:and|et)\s+)", re.I)

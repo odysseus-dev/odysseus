@@ -114,7 +114,10 @@ REQUESTS = [
     "Préviens-moi quand tu as supprimé la tâche, d'accord ?",
 ]
 YES_AND_ASK = ["Yes, and what happens if I delete the others?", "yes. What happens if I delete the others?",
-               "Oui, et que se passe-t-il si je supprime les autres ?"]
+               "Oui, et que se passe-t-il si je supprime les autres ?",
+               "Yes, and what happens to my old reports if I delete it?", "Yes please. What happens if I delete the others?",
+               "Yes! What happens if I delete the others?", "Yeah and what happens if I delete the others?",
+               "Oui s'il te plaît, et que se passe-t-il si je supprime les autres ?"]
 OFFERS = ["Your backup task runs every Sunday. Do you want me to delete it?", "Should I delete the backup task?",
           "Are you sure you want to delete it? It can't be restored.", "Voulez-vous que je supprime la tâche de sauvegarde ?",
           "Dois-je supprimer la tâche ?"]
@@ -151,7 +154,17 @@ def test_a_yes_to_ajax_question_is_an_order_even_with_another_question(text):
 
 
 @pytest.mark.parametrize("text", ["Yes, but what happens if I delete it?", "What happens if I delete it?",
-                                  "Oui, mais que se passe-t-il si je la supprime ?"])
+                                  "Oui, mais que se passe-t-il si je la supprime ?",
+                                  "Yes? What happens to my old reports if I delete it?",
+                                  "Yes, what happens to my old reports if I delete it?",
+                                  "Yes what happens if I delete it?",
+                                  "Yes... what happens if I delete it?",
+                                  "Yeah not yet, what happens if I delete it?",
+                                  "Yes I get that, but what happens if I delete it?",
+                                  "Yes. But what happens if I delete it?",
+                                  "Yes and no, what happens if I delete it?",
+                                  "Oui ? Que deviennent mes rapports si je la supprime ?",
+                                  "Oui, que se passe-t-il si je la supprime ?"])
 def test_a_question_back_is_not_a_yes(text):
     assert delete_question_error(*DELETES[0], user_text=text, previous_reply=OFFERS[0]) == DELETE_ONLY_ASKED_ABOUT
 
