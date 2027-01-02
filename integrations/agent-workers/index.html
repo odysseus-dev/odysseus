@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent workspace</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column;
+    background: #11161d; color: #e7edf5; font: 14px/1.4 system-ui, sans-serif; color-scheme: dark }
+  header, nav, h1, h2 { display: flex; align-items: center }
+  header { padding: 12px 18px; justify-content: space-between; gap: 14px; flex-wrap: wrap }
+  h1 { font-size: 16px; margin: 0; gap: 10px; font-weight: 600; letter-spacing: -.02em }
+  svg { color: #8aebc6 }
+  nav { padding: 3px; border-radius: 9px; background: #070c11 }
+  button { font: inherit; font-weight: 500; font-size: 13px; cursor: pointer; border: 0; padding: 7px 13px;
+    background: none; color: #b9c4d3; border-radius: 6px }
+  button[aria-pressed=true] { color: #a4f3d4; background: #1d4039 }
+  button:hover, a:hover { color: white }
+  main { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr);
+    min-height: 0; flex: 1; gap: 10px; padding: 0 12px 12px }
+  main[data-mode=both] { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) }
+  main[data-mode=browser] #terminal, main[data-mode=terminal] #browser { display: none }
+  section { display: flex; flex-direction: column; border: 1px solid #35404f; overflow: hidden;
+    background: #1b222d; border-radius: 10px }
+  h2 { justify-content: space-between; padding: 10px 14px; font-size: 13px; margin: 0; font-weight: 550 }
+  a { font-size: 12px; color: #bac8d6; text-decoration: none; font-weight: 400 }
+  iframe { width: 100%; border: 0; flex: 1; background: #090d12; min-height: 0 }
+  @media (max-width: 760px) {
+    main[data-mode=both] { grid-template-columns: 100%; grid-template-rows: 1fr 1fr }
+    header { padding: 10px 12px }
+  }
+</style>
+<header>
+  <h1>
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 2 22 7.5 12 13 2 7.5Z M2 7.5v9L12 22l10-5.5v-9M12 13v9"/>
+    </svg>
+    Agent workspace
+  </h1>
+  <nav aria-label="Layout">
+    <button data-mode="browser" aria-pressed="false">Browser</button>
+    <button data-mode="both" aria-pressed="true">Split view</button>
+    <button data-mode="terminal" aria-pressed="false">Terminal</button>
+  </nav>
+</header>
+<main data-mode="both">
+  <section id="browser">
+    <h2>Browser <a href="/vnc/index.html?autoconnect=true&amp;resize=scale" target="_blank" rel="noopener">Open browser ↗</a></h2>
+    <iframe title="Agent browser" src="/vnc/index.html?autoconnect=true&amp;resize=scale"></iframe>
+  </section>
+  <section id="terminal">
+    <h2>Worker shell <a href="/terminal" target="_blank" rel="noopener">New terminal ↗</a></h2>
+    <iframe title="Worker terminal" src="/terminal"></iframe>
+  </section>
+</main>
+<script>
+  const buttons = document.querySelectorAll('button');
+  for (const button of buttons) {
+    button.onclick = () => {
+      document.querySelector('main').dataset.mode = button.dataset.mode;
+      for (const other of buttons) other.setAttribute('aria-pressed', String(button === other));
+    };
+  }
+</script>
+</html>

@@ -1,0 +1,55 @@
+services:
+  builder:
+    profiles: ["build"]
+    image: agent-workers/modern-web-frontend:1
+    pull_policy: never
+    command: ["node", "/make-release.mjs"]
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    volumes:
+      - ./apps/modern-web/make-release.mjs:/make-release.mjs:ro
+      - type: bind
+        source: ${DATA_DIR:?}/workspace
+        target: /workspace
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${DATA_DIR:?}/build
+        target: /build
+        bind: {create_host_path: false}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 128
+
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: modern
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:?Missing database admin password}
+      APP_PASSWORD: ${APP_PASSWORD:?Missing app credentials}
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?Missing data directory}/database
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+      - ./apps/modern-web/init-db.sh:/docker-entrypoint-initdb.d/01-app.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "modern"]
+      interval: 2s
+      timeout: 3s
+      retries: 35
+      start_period: 10s
+    networks: [database]
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    shm_size: 128m
+    mem_limit: 512m
+    pids_limit: 128
+
+networks:
+  database:
+    internal: true

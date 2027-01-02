@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Workers · Odysseus</title>
+  <link rel="stylesheet" href="/_workers/lib/xterm/xterm.css?v=6.0.0">
+  <link rel="stylesheet" href="/_workers/panel.css?v=20270101workers1">
+  <script defer src="/_workers/lib/xterm/xterm.js?v=6.0.0"></script>
+  <script defer src="/_workers/lib/fit/addon-fit.js?v=0.11.0"></script>
+  <script type="module" src="/_workers/panel.js?v=20270101workers1"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 22V12M7.5 4.5l9 5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="browser-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M6 6.5h.1M9 6.5h.1"/></symbol>
+    <symbol id="terminal-icon" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+    <symbol id="split-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/></symbol>
+    <symbol id="pause-icon" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></symbol>
+    <symbol id="play-icon" viewBox="0 0 24 24"><path d="m6 4 13 8-13 8z"/></symbol>
+    <symbol id="stop-icon" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="m16 4 4 4M4 16 17 3a1.4 1.4 0 0 1 2 0l2 2a1.4 1.4 0 0 1 0 2L8 20l-5 1z"/></symbol>
+    <symbol id="link-icon" viewBox="0 0 24 24"><path d="m9 15 6-6M7 10l-3 3a5 5 0 0 0 7 7l3-3M10 7l3-3a5 5 0 0 1 7 7l-3 3"/></symbol>
+    <symbol id="lock-icon" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/></symbol>
+    <symbol id="deploy-icon" viewBox="0 0 24 24"><path d="M12 16V3m-6 6 6-6 6 6M4 15v5h16v-5"/></symbol>
+  </svg>
+  <header>
+    <h1><svg><use href="#box"/></svg>Workers</h1>
+    <a id="catalog" href="/apps/" target="_blank" rel="noopener noreferrer" title="Open app catalog in a new tab" hidden>Apps ↗</a>
+    <button class="icon" id="refresh" aria-label="Refresh workers" title="Refresh workers"><svg><use href="#refresh-icon"/></svg></button>
+    <button id="new" class="primary" disabled><svg><use href="#plus"/></svg>New</button>
+    <button class="icon" id="close" title="Close panel" aria-label="Close panel" hidden><svg><use href="#x"/></svg></button>
+  </header>
+  <div id="agent" class="row" hidden>
+    <span id="agent-label">Agent connection unavailable</span>
+    <button id="connect">Connect agent</button>
+  </div>
+  <p id="starting" role="status" hidden></p>
+  <p id="error" role="alert" hidden></p>
+  <div id="empty">
+    <svg><use href="#box"/></svg>
+    <h2 id="empty-title">Looking for workers…</h2>
+    <p id="empty-hint"></p>
+    <button id="first" class="primary" hidden><svg><use href="#plus"/></svg>Start a worker</button>
+  </div>
+  <main id="workspace" hidden>
+    <div class="controls">
+      <div class="row" id="identity">
+        <div class="picker">
+          <strong id="worker-name" aria-hidden="true"></strong>
+          <span id="app-name" aria-hidden="true"></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          <select id="worker" aria-label="Active worker"></select>
+        </div>
+        <button id="copy-id" class="icon" title="Copy worker ID" aria-label="Copy worker ID"><svg><use href="#copy"/></svg></button>
+        <button id="stop-worker" aria-haspopup="dialog"><svg><use href="#stop-icon"/></svg>Stop worker</button>
+        <span id="stopped-badge" hidden>Stopped</span>
+      </div>
+      <div class="row" id="actions">
+        <button id="rename-worker" aria-haspopup="dialog"><svg><use href="#edit"/></svg>Rename</button>
+        <button id="pause"><svg><use href="#pause-icon"/></svg><span>Pause agent</span></button>
+        <button id="delete-worker" aria-label="Delete worker" aria-haspopup="dialog"><svg><use href="#trash"/></svg>Delete</button>
+      </div>
+      <div class="row" id="access">
+        <div class="row" id="app-actions" hidden>
+          <button id="app-access" aria-haspopup="dialog" hidden><svg><use href="#lock-icon"/></svg>App access</button>
+          <button id="app-link" aria-haspopup="dialog" hidden><svg><use href="#link-icon"/></svg><span>App link</span></button>
+          <button id="deploy" aria-haspopup="dialog" hidden><svg><use href="#deploy-icon"/></svg><span>Deploy</span></button>
+        </div>
+        <div class="row" id="network">
+          <svg><use href="#world"/></svg>
+          <span id="network-label"></span>
+          <time id="timer"></time>
+          <button id="internet" role="switch" aria-label="Internet access" aria-checked="false">
+            <span id="switch-label"></span><span class="track" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div id="stopped" hidden>
+      <svg><use href="#box"/></svg>
+      <h2>Worker stopped</h2>
+      <p>Your files and volumes are saved. Resume to reopen the browser and shell.</p>
+      <p id="stored" hidden>Files in <code>/workspace</code> persist across restarts.</p>
+      <button id="resume-worker" class="primary"><svg><use href="#play-icon"/></svg>Resume worker</button>
+    </div>
+    <nav id="layout" aria-label="Workspace layout">
+      <button data-mode="browser" aria-pressed="true"><svg><use href="#browser-icon"/></svg>Browser</button>
+      <button data-mode="split" aria-pressed="false"><svg><use href="#split-icon"/></svg>Split view</button>
+      <button data-mode="terminal" aria-pressed="false"><svg><use href="#terminal-icon"/></svg>Terminal</button>
+    </nav>
+    <div id="panes" data-mode="browser">
+      <section id="browser" aria-label="Remote browser">
+        <div class="bar">
+          <span class="signal"></span><span id="browser-name"></span><code id="app-url" title="App address inside the worker"></code>
+          <button id="copy-url" class="icon" title="Copy internal app URL" aria-label="Copy internal app URL"><svg><use href="#copy"/></svg></button>
+          <button id="open" title="Navigate the remote browser to this app">Open app</button>
+        </div>
+        <div id="screen"></div>
+        <div class="notice"><span role="status"></span><button hidden>Reconnect browser</button></div>
+      </section>
+      <section id="terminal" aria-label="Worker terminal">
+        <div class="bar"><span class="signal"></span>Shell · <span id="shell-name"></span><span id="storage-hint" hidden>Files in <code>/workspace</code> persist</span></div>
+        <div id="shell"></div>
+        <div class="notice"><span role="status"></span><button hidden>Open new shell</button></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="start">
+    <form>
+      <h2>New worker</h2>
+      <p>Start a separate workspace with a browser and shell. Internet access starts off.</p>
+      <label for="template">App template</label>
+      <select id="template" required aria-describedby="template-hint"></select>
+      <p id="template-hint" class="hint" aria-live="polite"></p>
+      <p role="status"></p>
+      <footer><button type="button">Cancel</button><button class="primary">Start worker</button></footer>
+    </form>
+  </dialog>
+  <dialog id="manage-app" aria-labelledby="manage-title" aria-describedby="manage-worker manage-info">
+    <h2 id="manage-title"></h2>
+    <p id="manage-worker"></p>
+    <p id="manage-info"></p>
+    <div id="link-access" hidden>
+      <p id="link-policy"></p>
+      <button id="edit-access" aria-haspopup="dialog">App access</button>
+    </div>
+    <div id="private-link" hidden>
+      <h3 id="link-title"></h3>
+      <code id="standalone-url"></code>
+      <div class="row">
+        <a id="launch-link" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
+        <button id="copy-link"><svg><use href="#copy"/></svg>Copy link</button>
+      </div>
+      <div id="tailnet-link" hidden>
+        <h3>Private Tailscale link</h3>
+        <code id="tailnet-url"></code>
+        <div class="row">
+          <a id="launch-tailnet" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
+          <button id="copy-tailnet"><svg><use href="#copy"/></svg>Copy link</button>
+        </div>
+      </div>
+      <p id="link-stopped" class="hint" hidden>Resume this worker to open the app.</p>
+    </div>
+    <p id="manage-status" role="status"></p>
+    <footer>
+      <button id="manage-close" autofocus>Close</button>
+      <button id="manage-submit" class="primary"></button>
+    </footer>
+  </dialog>
+  <dialog id="access-dialog" aria-labelledby="access-title" aria-describedby="access-worker access-current">
+    <form id="access-form" method="post" autocomplete="off" novalidate>
+      <h2 id="access-title">App access</h2>
+      <p id="access-worker"></p>
+      <p id="access-current"></p>
+      <label for="access-mode">Access for direct links</label>
+      <select id="access-mode" autofocus>
+        <option value="password">App password</option>
+        <option value="builtin">App’s own login</option>
+        <option value="public">Public</option>
+      </select>
+      <div id="password-fields">
+        <p class="hint">Visitors use this password to open the app without signing in to Odysseus.</p>
+        <label for="app-password">New app password</label>
+        <input id="app-password" type="password" autocomplete="new-password" aria-describedby="password-hint" required>
+        <p class="hint" id="password-hint">Use 15–128 characters. Spaces count.</p>
+        <label for="confirm-password">Confirm app password</label>
+        <input id="confirm-password" type="password" autocomplete="new-password" required>
+      </div>
+      <div id="builtin-warning" hidden>
+        <p><strong>Anyone with the direct link can reach the app without a gateway login.</strong> This includes any public gateway you’ve enabled.</p>
+        <label for="confirm-builtin">
+          <input id="confirm-builtin" type="checkbox" required>
+          I understand the gateway skips sign-in and confirm the app protects its pages and API.
+        </label>
+      </div>
+      <div id="public-warning" hidden>
+        <p><strong>Anyone who can reach the link can access the app and its API without a gateway password.</strong> On a public gateway this includes anyone on the internet. Visitors may be able to read, change or delete data. This takes effect immediately for existing links.</p>
+        <label for="confirm-public">
+          <input id="confirm-public" type="checkbox" required>
+          I allow public internet access to this app and its API.
+        </label>
+      </div>
+      <p id="access-status" role="status"></p>
+      <footer>
+        <button type="button" id="access-cancel">Cancel</button>
+        <button class="primary" id="access-save">Set password</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="rename" aria-labelledby="rename-title" aria-describedby="rename-hint">
+    <form autocomplete="off">
+      <h2 id="rename-title">Rename worker and app</h2>
+      <p id="rename-hint">Edit either name. Clear a field to restore its default.</p>
+      <label for="edit-worker-name">Worker name</label>
+      <input id="edit-worker-name" maxlength="40" autocomplete="off" autofocus>
+      <label for="edit-app-name">App name</label>
+      <input id="edit-app-name" maxlength="40" autocomplete="off">
+      <p role="status"></p>
+      <footer><button type="button">Cancel</button><button class="primary">Save names</button></footer>
+    </form>
+  </dialog>
+  <dialog id="grant" aria-labelledby="grant-title" aria-describedby="grant-warning">
+    <form autocomplete="off">
+      <h2 id="grant-title">Turn on internet access?</h2>
+      <p id="grant-warning"><strong id="target"></strong> will be able to send data to public websites. Access stays on until you turn it off or delete this worker.</p>
+      <label for="password">Approval code</label>
+      <input id="password" type="password" required autocomplete="off" autofocus>
+      <p class="hint">Run this from the Odysseus folder in a private terminal. Keep the code out of chat.<code>docker compose -f docker-compose.workers.yml exec agent-workers ./worker approval-code</code></p>
+      <p class="hint">For a systemd installation, run <code>sudo ./worker approval-code</code> in the Agent Workers folder.</p>
+      <p role="status"></p>
+      <footer><button type="button">Cancel</button><button class="primary">Turn on internet</button></footer>
+    </form>
+  </dialog>
+  <dialog id="stop" aria-labelledby="stop-title" aria-describedby="stop-warning">
+    <form>
+      <h2 id="stop-title">Stop worker?</h2>
+      <div id="stop-warning">
+        <p>Stopping <strong id="stop-target"></strong> ends running processes and discards unsaved changes. Files and Docker volumes stay on disk. The worker stays stopped after a reboot.</p>
+        <p id="stop-notes" hidden>This older Guestbook stores notes in memory. Stopping the worker permanently erases those notes.</p>
+        <p id="stop-internet" hidden></p>
+      </div>
+      <p role="status"></p>
+      <footer><button type="button" autofocus>Cancel</button><button id="stop-confirm">Stop worker</button></footer>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" role="alertdialog" aria-labelledby="delete-title" aria-describedby="delete-target delete-warning">
+    <h2 id="delete-title">Delete worker?</h2>
+    <p id="delete-target"><strong id="delete-names"></strong><span id="delete-details"></span></p>
+    <p id="delete-warning">This permanently deletes the worker’s containers, volumes and managed files, including /workspace and databases. Existing backup archives are kept. You can’t undo this.</p>
+    <p id="delete-status" role="status"></p>
+    <footer>
+      <button id="delete-cancel" autofocus>Cancel</button>
+      <button id="delete-confirm">Delete worker</button>
+    </footer>
+  </dialog>
+  <p id="toast" role="status" hidden></p>
+</body>
+</html>

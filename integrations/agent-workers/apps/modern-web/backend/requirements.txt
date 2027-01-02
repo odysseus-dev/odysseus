@@ -1,0 +1,16 @@
+annotated-doc==0.0.7
+annotated-types==0.9.0
+anyio==4.17.0
+click==8.5.1
+fastapi==0.170.9
+h11==0.16.0
+idna==3.22
+opentelemetry-api==1.46.2
+psycopg-binary==3.3.11
+psycopg==3.3.11
+pydantic==2.14.4
+pydantic_core==2.50.5
+starlette==1.11.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.58.0

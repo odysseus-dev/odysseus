@@ -1,0 +1,38 @@
+# Open http://app.test/ in the worker browser to complete the local installation.
+# For new workers, apps/storage/wordpress.yaml maps each data directory separately.
+services:
+  app:
+    image: wordpress:php8.3-apache
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ${APP_PASSWORD:?Launch via workers.py}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HTTP_BLOCK_EXTERNAL', true);
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
+
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: ${APP_PASSWORD:?Launch via workers.py}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_ROOT_HOST: localhost
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 15s
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    networks: [lab]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128

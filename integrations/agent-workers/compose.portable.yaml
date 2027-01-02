@@ -1,0 +1,15 @@
+# View gateways are the only per-worker services on the management network.
+services:
+  view:
+    ports: !reset []
+    environment:
+      VIEW_NAME: ${AW_VIEW_NAME:?}
+      APP_UPSTREAM: ${AW_APP_UPSTREAM:?}
+    networks: !override
+      edge:
+        aliases: ["${AW_VIEW_NAME:?}"]
+      lab: {}
+networks:
+  edge:
+    external: true
+    name: ${AW_EDGE_NETWORK:?}

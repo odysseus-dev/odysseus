@@ -1,0 +1,12 @@
+services:
+  app:
+    image: python:3.12-alpine
+    command: ["python", "-B", "/demo.py"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./demo.py:/demo.py:ro
+    mem_limit: 96m
+    pids_limit: 48

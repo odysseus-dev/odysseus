@@ -1,0 +1,10 @@
+services:
+  app:
+    environment:
+      GUESTBOOK_DATA: /data/notes.json
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?Missing worker data directory}/app
+        target: /data
+        bind:
+          create_host_path: false

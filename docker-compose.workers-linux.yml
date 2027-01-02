@@ -1,0 +1,16 @@
+# Optional for a native, loopback-only Linux Odysseus behind rootful Docker.
+# Host networking applies to the manager alone. Sandboxes keep their own networks.
+services:
+  agent-workers:
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    extra_hosts: !reset []
+    environment:
+      AW_HOST_NETWORK: "1"
+      AW_UPSTREAM: "${WORKERS_UPSTREAM:-http://127.0.0.1:${WORKERS_NATIVE_PORT:-7000}}"
+      AW_MCP_HOST: "127.0.0.1"
+      AW_MCP_BIND: "127.0.0.1"
+      AW_LISTEN_PORT: "${WORKERS_PORT:-7090}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket,os; socket.create_connection(('127.0.0.1',int(os.environ['AW_LISTEN_PORT'])),3).close()"]

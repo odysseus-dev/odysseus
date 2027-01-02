@@ -45,6 +45,32 @@ For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the 
 
 `dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
 
+## Agent Workers (optional)
+
+You and an agent can use the same browser and terminal beside a chat. Each worker gets a Linux container network, persistent workspace and its own app services. Try Guestbook, WordPress, a React + FastAPI + PostgreSQL app, or Internal Tools with Valkey and a job queue.
+
+On a 64-bit Linux host, use Docker Engine 26+ and a current Compose plugin. The Compose setup needs no distribution-specific packages, systemd units, Tailscale account or host Python environment. **The manager has Docker host access.** Use trusted code and keep Odysseus authentication enabled. The default Compose setup stays unchanged.
+
+From this checkout, start Odysseus and Workers together with one command.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.workers.yml up -d --build
+```
+
+If Odysseus is already running, choose the matching command below. The launcher leaves your existing services and `.env` in place.
+
+| Existing installation | Start just the worker manager |
+| --- | --- |
+| Docker Compose, including GPU overlays | `python3 scripts/agent_workers.py --manager-only` |
+| Native Linux or macOS | `python3 scripts/agent_workers.py --native` |
+| Native Windows with Docker Desktop | `py scripts/agent_workers.py --native` |
+
+1. Finish first-time administrator setup at the original Odysseus address (normally [localhost:7011](http://localhost:7011) for Compose).
+2. Sign in to [localhost:7090](http://localhost:7090) with that account, choose **Workers → Connect agent**, then **New → Guestbook**. The first browser download can take several minutes.
+3. Ask the agent to open the guestbook, submit a note and check it in the terminal. Outbound internet access starts off.
+
+See the [Agent Workers guide](docs/agent-workers.md) for custom templates, ports, proxies, Tailscale, standalone app access, backups and troubleshooting. The original Odysseus URL stays available. Existing standalone worker installations have separate storage and aren't migrated automatically.
+
 ## What You Get
 
 <table>

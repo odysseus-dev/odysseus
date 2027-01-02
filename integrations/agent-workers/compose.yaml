@@ -1,0 +1,69 @@
+# Only the gateway and the approval proxy get a second network.
+x-proxy: &proxy
+  HTTP_PROXY: http://egress:3128
+  HTTPS_PROXY: http://egress:3128
+  http_proxy: http://egress:3128
+  https_proxy: http://egress:3128
+  NO_PROXY: localhost,127.0.0.1,::1,app,app.test,db,worker,egress
+  no_proxy: localhost,127.0.0.1,::1,app,app.test,db,worker,egress
+services:
+  egress:
+    image: python:3.12-alpine
+    command: ["python", "-I", "-B", "/egress.py"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./egress.py:/egress.py:ro
+      - ${POLICY_DIR:?Launch via worker}:/policy:ro
+    networks: [lab, outside]
+    mem_limit: 96m
+    pids_limit: 64
+    restart: unless-stopped
+
+  app:
+    environment: *proxy
+    restart: unless-stopped
+    networks:
+      lab:
+        # Chromium upgrades the bare name "app" to HTTPS.
+        aliases: [app.test]
+
+  worker:
+    image: ${AW_SANDBOX_IMAGE:-ghcr.io/agent-infra/sandbox:1.11.0}
+    security_opt:
+      - seccomp=./chromium-seccomp.json
+    environment:
+      <<: *proxy
+      SANDBOX_API_KEY: ${WORKER_KEY:?Launch via workers.py}
+      BROWSER_EXTRA_ARGS: "--proxy-server=http://egress:3128 --proxy-bypass-list=localhost,127.0.0.1,app,app.test,db,worker"
+    depends_on: [egress]
+    restart: unless-stopped
+    shm_size: 1gb
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 1024
+    networks: [lab]
+
+  view:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [worker, app]
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      WORKER_KEY: ${WORKER_KEY:?Launch via workers.py}
+      VIEW_HASH: ${VIEW_HASH:?Launch via workers.py}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./index.html:/srv/index.html:ro
+    networks: [lab, edge]
+    mem_limit: 128m
+    pids_limit: 96
+
+networks:
+  lab:
+    internal: true
+  edge: {}
+  outside: {}
