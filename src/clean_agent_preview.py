@@ -4697,7 +4697,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     return None
 
 
-def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=()):
+def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=(), owner=None):
     """Bind an email change to the account and folder its message was shown in."""
     from src.email_targets import bind_email_change, observations_from_messages
 
@@ -4708,7 +4708,7 @@ def email_change_target(name, args, *, user_text='', history=(), turn_start=None
         if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
         and message['content'].strip()), '')
     return bind_email_change(
-        name, args, user_text=user_text, previous_answer=previous_answer, reader=reader, reviewed=reviewed,
+        name, args, user_text=user_text, previous_answer=previous_answer, reader=reader, reviewed=reviewed, owner=owner,
         observations=observations_from_messages(history, turn_start))
 
 
@@ -9501,7 +9501,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if not semantic_error:
                             preflight_args, semantic_error = email_change_target(
                                 preflight_name, preflight_args, user_text=direct_user_text,
-                                history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                                history=history, turn_start=initial_length, reviewed=reviewed_selections, owner=owner,
                             )
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
@@ -9617,7 +9617,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         args, email_target_error = email_change_target(
                             name, args, user_text=direct_user_text,
-                            history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                            history=history, turn_start=initial_length, reviewed=reviewed_selections, owner=owner,
                         )
                         # Dispatch the same canonical arguments that policy and
                         # schema validation inspected, including preview-only

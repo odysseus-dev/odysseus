@@ -358,6 +358,239 @@ def test_numbers_used_in_two_accounts_are_checked_once():
     assert bind({"uid": "6", "account": "Work"}, (), "delete_email", "Delete UID 6 in Work")[1] is None
 
 
+@pytest.mark.parametrize("said,account,allowed", [
+    ("Delete the deals emails in my Home account", "Home", True),
+    ("Delete the deals emails in my home email account", "Home", True),
+    ("Delete the deals emails in the me@home.example account", "Home", True),
+    ("Delete the deals emails in my email account", "Work", True),
+    ("Delete the deals in my Home account and the offers in my Work account", "Work", True),
+    ("Delete the deals emails in my Home account", "Work", False),
+    ("Delete the deals emails in my Home account", None, False),
+    ("Delete the deals emails in my old Home account", "Work", False),
+    ("Delete the Google emails in my Home account", "Work", False),
+    # These name no mailbox. "Google" is part of what the email is about.
+    ("Delete the email from Deals about the new sign-in in my Google account", "Work", True),
+    ("Delete the email from Deals about the new sign-in in my Google account", "Home", True),
+    ("Delete the deals emails in my main account", "Work", True),
+])
+def test_a_change_stays_in_the_account_the_user_named(said, account, allowed):
+    found = rows(("Deals", "5", "INBOX", HOME), ("Contract", "8", "INBOX", WORK))
+    history = exchange("list_emails", {}, found)
+    args = {"uid": "5" if account == "Home" else "8", **({"account": account} if account else {})}
+    for reviewed in ((), None):
+        _, error = ajax("delete_email", args, history=history, said=said, reviewed=reviewed)
+        assert (error is None) is allowed, error
+    assert allowed or "nothing changed" in error and "ask the user" in error
+
+
+def test_a_connected_mailbox_counts_before_an_email_from_it_was_shown(monkeypatch):
+    connected = [WORK]
+    monkeypatch.setattr("src.email_targets.connected_accounts", lambda owner: connected)
+    history = exchange("search_emails", {}, rows(("Deals", "8", "INBOX", WORK)))
+    change = lambda: ajax(  # noqa: E731
+        "delete_email", {"uid": "8", "account": "Work"}, history=history, said="Delete the deals in my Home account")[1]
+    assert change() is None
+    connected.append(HOME)
+    assert "nothing changed" in change()
+
+
+@pytest.fixture
+def connect(monkeypatch):
+    """Save mailboxes as the settings do: name, then any other column."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import core.database as database
+
+    engine = create_engine("sqlite://")
+    database.EmailAccount.__table__.create(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+
+    def save(*found):
+        with sessions() as db:
+            db.add_all(database.EmailAccount(**{
+                "id": f"id-{name}", "name": name, "owner": "alice",
+                "imap_user": f"{name.replace(' ', '.')}@x.example".lower(), **fields}) for name, fields in found)
+            db.commit()
+    return save
+
+
+def change(said, account=None, **args):
+    """The error for a change of all unread emails, or of one the user gave the number of."""
+    args = args or {"action": "mark_read", "all_unread": True}
+    tool = "bulk_email" if "action" in args else "delete_email"
+    return preview.email_change_target(
+        f"mcp__email__{tool}", {**args, **({"account": account} if account else {})}, user_text=said, owner="alice",
+        reviewed=None)[1]
+
+
+def test_connected_mailboxes_are_the_ones_of_the_user(connect, monkeypatch):
+    from src.email_targets import connected_accounts
+
+    connect(("Work", {"owner": "Alice"}), ("Home", {"owner": "bob"}))
+    assert connected_accounts("alice") == ["Work <work@x.example>"]
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    assert connected_accounts(None) == []
+
+
+def test_without_sign_in_the_mailboxes_are_the_ones_the_email_server_shows(connect, monkeypatch):
+    from src.email_targets import connected_accounts
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    connect(("Work", {"owner": None}))
+    assert connected_accounts(None) == ["Work <work@x.example>"]
+    connect(("Home", {"owner": "bob", "enabled": False}))
+    assert connected_accounts(None) == []
+
+
+@pytest.mark.parametrize("name,right,wrong", [
+    ("Work Mail", "Work Mail", "Work"), ("work mail", "Work Mail", "Work"), ("Work", "Work", "Work Mail"),
+    ("work email", "Work", "Work Mail"), ("Mail", "Mail", "Work")])
+def test_mail_can_be_part_of_a_mailbox_name(connect, name, right, wrong):
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Work Mail", {}), ("Mail", {}))
+    said = f"Delete UID 5 in my {name} account"
+    assert change(said, right, uid="5") is None
+    assert "nothing changed" in change(said, wrong, uid="5")
+    assert requested_email_changes(f"Delete the emails from Bob in my {name} account", owner="alice")
+
+
+def test_my_email_account_names_no_mailbox(connect):
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Home", {}))
+    assert change("Delete UID 5 in my email account", "Home", uid="5") is None
+    assert requested_email_changes("Delete the emails from Bob in my email account", owner="alice")
+
+
+def test_a_mailbox_that_is_switched_off_keeps_its_name(connect):
+    """"My old Work account" is not Work while there is an Old Work."""
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Old Work", {"enabled": False}))
+    assert not requested_email_changes("Delete the emails from Bob in my old Work account", owner="alice")
+    assert requested_email_changes("Delete the emails from Bob in my Work account", owner="alice")
+    for account in ("Work", None):
+        assert "nothing changed" in change("Mark all unread emails in my old Work account as read", account)
+    assert change("Mark all unread emails in my Work account as read") is None
+
+
+@pytest.mark.parametrize("said,allowed", [
+    ("Delete UID 5 in my Work account, not in my Home account", {"Work"}),
+    ("Delete UID 5 in my Work account but not the ones in my Home account", {"Work"}),
+    ("Delete UID 5 in my Work account and don\u2019t touch anything in my Home account", {"Work"}),
+    ("Delete UID 5 except in my Work account", {"Home", "Club"}),
+    ("Delete UID 5, but not in my Work account", {"Home", "Club"}),
+    ("Delete UID 5 unless it's in my Work account", {"Home", "Club"}),
+    ("Delete UID 5 in my Work account and in my Home account", {"Work", "Home"}),
+    ("Delete UID 5 not only in my Work account but also in my Home account", {"Work", "Home"}),
+    ("Delete UID 5 that I have not read in my Work account", {"Work"}),
+])
+def test_an_account_the_user_keeps_out_is_not_changed(connect, said, allowed):
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Home", {}), ("Club", {}))
+    assert {name for name in ("Work", "Home", "Club") if change(said, name, uid="5") is None} == allowed
+    if allowed != {"Work"} or "Home" in said:
+        assert not requested_email_changes(said.replace("UID 5", "the emails from Bob"), owner="alice")
+
+
+@pytest.mark.parametrize("said", [
+    "Don't delete the emails in my Work account, archive them",
+    "Archive but don\u2019t delete the emails in my Work account",
+    "Don't move the emails in my Work account to junk, delete them",
+    "Delete the emails from Bob but leave the ones in my Work account",
+    "Delete the emails from Bob that aren't in my Work account",
+    "Delete the emails from Bob and keep the ones in my Work account",
+    "Delete the emails from Bob, but skip everything in my Work account",
+    "Delete the emails from Bob, nothing in my Work account",
+    "Delete all but the ones in my Work account",
+])
+def test_an_unclear_account_asks_and_guesses_no_mailbox(connect, said):
+    """The model and the approval card decide, as for a request that names no account."""
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Home", {}))
+    assert not requested_email_changes(said, owner="alice")
+    for account in ("Work", "Home"):
+        assert change(f"{said}. UID 5", account, uid="5") is None
+
+
+def test_an_unclear_account_does_not_open_a_named_one(connect):
+    connect(("Work", {}), ("Home", {}), ("Club", {}))
+    said = "Delete UID 5 in my Home account but leave the ones in my Work account"
+    assert [name for name in ("Work", "Home", "Club") if change(said, name, uid="5") is None] == ["Home"]
+
+
+@pytest.mark.parametrize("name,right", [
+    ("old Work Mail", "Work Mail"), ("old Work", "Work"), ("main work email", "Work"), ("new Club", "My New Club")])
+def test_a_described_mailbox_keeps_its_full_name(connect, name, right):
+    connect(("Work", {}), ("Work Mail", {}), ("Club", {}), ("My New Club", {}))
+    said = f"Delete UID 5 in my {name} account"
+    assert [box for box in ("Work", "Work Mail", "Club", "My New Club") if change(said, box, uid="5") is None] == [right]
+
+
+def test_all_unread_needs_an_account_when_one_is_kept_out(connect):
+    """Also with one mailbox: the email server would take that one."""
+    said = "Mark all unread emails as read, but not in my Work account"
+    connect(("Work", {}))
+    assert "nothing changed" in change(said)
+    connect(("Home", {}))
+    assert "nothing changed" in change(said)
+    assert "nothing changed" in change(said, "Work")
+    assert change(said, "Home") is None
+
+
+@pytest.mark.parametrize("account", ["id-Work", "sales@x.example", "login@x.example", "Work"])
+def test_an_account_can_be_given_as_the_email_server_accepts_it(connect, account):
+    connect(("Work", {"imap_user": "login@x.example", "from_address": "sales@x.example"}), ("Home", {}))
+    for name in ("Work", "sales@x.example"):
+        assert change(f"Mark all unread emails in my {name} account as read", account) is None
+    assert "nothing changed" in change("Mark all unread emails in my Home account as read", account)
+
+
+@pytest.mark.parametrize("phrase", ["home Google", "home GitHub", "work Google", "my@work.example bank"])
+def test_a_mailbox_name_inside_the_name_of_another_account_is_no_mailbox(phrase):
+    """"My home Google account" is a Google account, and its emails can be in any mailbox."""
+    from src.email_targets import accounts_called
+    assert accounts_called(phrase, [HOME, WORK]) == []
+    history = exchange("list_emails", {}, rows(("Sign-in", "5", "INBOX", HOME), ("Sign-in", "8", "INBOX", WORK)))
+    for uid, account in (("5", "Home"), ("8", "Work")):
+        _, error = ajax("delete_email", {"uid": uid, "account": account}, history=history, reviewed=None,
+                        said=f"Delete the email from Google about the new sign-in in my {phrase} account")
+        assert error is None
+
+
+@pytest.mark.parametrize("found,named", [(BOTH, True), (rows(("Deals", "5", "INBOX", HOME)), False)])
+def test_all_unread_without_an_account_names_the_one_the_user_meant(found, named):
+    """With one mailbox there is nothing to choose."""
+    _, error = ajax("bulk_email", {"action": "mark_read", "all_unread": True},
+                    history=exchange("list_emails", {}, found), said="Mark all unread emails in my Home account as read")
+    assert (error is not None) is named
+    assert not named or '"Home"' in error and "nothing changed" in error
+
+
+def test_all_unread_emails_stay_in_the_account_the_user_named():
+    said = "Mark all unread emails in my Home account as read"
+    history = exchange("list_emails", {}, BOTH)
+    for account, allowed in (("Home", True), ("Work", False)):
+        args = {"action": "mark_read", "all_unread": True, "account": account}
+        assert (ajax("bulk_email", args, history=history, said=said)[1] is None) is allowed
+
+
+@pytest.mark.asyncio
+async def test_other_models_stay_in_the_account_the_user_named(monkeypatch, other_models):
+    """Sending the same call again is no way to another account."""
+    wrong = ("bulk_email", {"action": "delete", "uids": ["6"], "account": "Work"})
+    loop = await _run(monkeypatch, "Delete the emails from Weekly Deals in my Home account", [
+        [("search_emails", {"query": "deals"})], [wrong], [wrong]], found=SAME)
+    assert not [tool for tool, _ in loop.dispatched if tool.endswith("bulk_email")]
+    assert not [event for event in loop.events if event.get("type") == "ask_user"]
+    assert "named the account" in str(loop.events)
+
+
 @pytest.mark.parametrize("tool,args,named", [
     ("delete_email", {"uid": "5"}, '"Work 5"'), ("archive_email", {"uid": "5"}, '"Work 5"'),
     ("delete_email", {"uid": "5", "permanent": True}, '"Work 5"'),
@@ -530,13 +763,18 @@ async def test_other_models_change_only_the_email_that_was_found(monkeypatch, ot
 WRONG, RIGHT = ({"action": "delete", "uids": uids, "account": "Work"} for uids in (["5", "6"], ["5"]))
 
 
-@pytest.mark.parametrize("found,calls,ran", [
-    (BOTH, [{"action": "delete", "uids": ["5"], "account": "Home"}], None),
-    (BOTH, [{"action": "delete", "uids": ["5"]}], WORK),
-    (SAME, [WRONG, RIGHT], WORK),
-    (SAME, [RIGHT, RIGHT], WORK),
+FIND_AND_DELETE = "Find the deals email and delete it"
+
+
+@pytest.mark.parametrize("found,calls,ran,said", [
+    (BOTH, [{"action": "delete", "uids": ["5"], "account": "Home"}], None, FIND_AND_DELETE),
+    (BOTH, [{"action": "delete", "uids": ["5"]}], WORK, FIND_AND_DELETE),
+    (SAME, [WRONG, RIGHT], WORK, FIND_AND_DELETE),
+    (SAME, [RIGHT, RIGHT], WORK, FIND_AND_DELETE),
+    (SAME, [RIGHT, RIGHT], WORK, "Delete the emails from Weekly Deals in my Work account"),
+    (SAME, [RIGHT, RIGHT], None, "Delete the emails from Weekly Deals in my Home account"),
 ])
-def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, calls, ran):
+def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, calls, ran, said):
     from contextlib import asynccontextmanager
 
     from src.agent_runtime.context_resolution import ContextEvidence, ContextResolution
@@ -583,7 +821,7 @@ def test_an_ajax_turn_changes_only_the_email_that_was_found(monkeypatch, found, 
     async def run():
         return [chunk async for chunk in preview.stream_preview(
             endpoint_url=endpoint, model="Ajax", headers={}, turn_contract=contract, max_rounds=6,
-            messages=[{"role": "user", "content": "Find the deals email and delete it"}],
+            messages=[{"role": "user", "content": said}],
             session_id=None, owner="tester", disabled_tools=set(), tool_policy=None,
             context_resolution=ContextResolution(
                 32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=endpoint, model="Ajax"))]

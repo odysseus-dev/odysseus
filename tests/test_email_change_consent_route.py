@@ -19,6 +19,13 @@ MODELS = ("Ajax", "regular")
 # In the user's own live chat Ajax changes personal records, mail included, without asking.
 ASKING_MODELS = ("regular",)
 
+
+@pytest.fixture(autouse=True)
+def mailboxes(monkeypatch):
+    monkeypatch.setattr("backend.agent.capabilities.connected_accounts",
+                        lambda owner: ["Fixture <fixture@example.com>", "Work <work@example.com>"])
+
+
 PROBE = r'''
 import asyncio, json, os, sys, threading, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +69,7 @@ URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
 
 import app
 import routes.chat_routes as chat_routes
+from core.database import EmailAccount, SessionLocal
 from httpx import ASGITransport, AsyncClient
 from mcp_servers import email_server
 from src.mcp_manager import McpManager
@@ -86,6 +94,10 @@ class Mailbox:
 
 
 async def connect_mailbox():
+    with SessionLocal() as db:
+        db.add_all(EmailAccount(id=name, owner='alice', name=name, imap_user=f'{name.lower()}@example.com')
+                   for name in ('Fixture', 'Work'))
+        db.commit()
     mail = McpManager()
     mail._sessions['email'] = Mailbox()
     mail._connections['email'] = {'status': 'connected', 'name': 'Email', 'transport': 'stdio'}
@@ -177,6 +189,7 @@ UNASKED = {
 }
 ASKED = {
     "delete": [("Delete the emails from Weekly Deals", [SEARCH, DELETE])],
+    "delete in one account": [("Delete the emails from Weekly Deals in my Fixture account", [SEARCH, DELETE])],
     "find and delete": [("Find the emails from Weekly Deals and delete them", [SEARCH, BULK_DELETE])],
     "send": [("Send an email to bob@example.com saying hello",
               [["mcp__email__send_email", {"to": "bob@example.com", "subject": "Hello", "body": "hello"}]])],
@@ -190,6 +203,18 @@ STILL_ASKS = {
     "a bare yes after an order that ran": [
         ("Delete the emails from Weekly Deals", [SEARCH, DELETE, "Deleted. Shall I look up your bank statement?"]),
         ("Sure", [SEARCH, BULK_DELETE])],
+    "two accounts": [("Find the emails from Anna in my Work account and delete the emails from Weekly Deals in my "
+                      "Fixture account", [SEARCH, DELETE])],
+    "an account that is no mailbox": [("Delete the email from Weekly Deals about the new sign-in in my Google account",
+                                       [SEARCH, DELETE])],
+    "a mailbox name inside another account": [("Delete the email from Weekly Deals about the new token in my work "
+                                               "GitHub account", [SEARCH, DELETE])],
+    "an account the user keeps out": [("Delete the emails from Weekly Deals, but not in my Work account",
+                                       [SEARCH, DELETE])],
+    "another change in an account": [("Don't delete the emails from Weekly Deals in my Fixture account, archive them",
+                                      [SEARCH, DELETE])],
+    "an account name that fits two mailboxes": [("Delete the emails from Weekly Deals in my example account",
+                                                 [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],
     "a forbidden change": [("Never search and delete my emails", [SEARCH, DELETE])],
     "ask me first": [("Ask me first, then delete those emails", [SEARCH, DELETE])],
@@ -333,6 +358,11 @@ DELETES, ARCHIVES = {"delete_email", "bulk_email"}, {"archive_email", "bulk_emai
     ("Delete the Weekly Deals emails and block deals@example.com", DELETES | {"block_sender"}),
     ("Find the emails from Weekly Deals, then archive them", ARCHIVES),
     ("Can you find the emails from Weekly Deals and delete them?", DELETES),
+    ("Delete the emails from Weekly Deals in my Fixture account", DELETES),
+    ("Find the emails from Weekly Deals in my Fixture account and delete them", DELETES),
+    ("Archive all emails in my work email account", ARCHIVES),
+    ("Find the emails from Bob in my Work account, then delete the emails from Bob in my work account", DELETES),
+    ("Move the emails from Bob in my Work account to the trash", DELETES),
     ("Send that email to Trash", DELETES),
     ("Send the emails from Weekly Deals to Trash", DELETES),
     ("Send that email to Archive", ARCHIVES),
@@ -358,12 +388,23 @@ def test_what_counts_as_an_order(text, tools):
     assert set(requested_email_changes(text)) == tools
 
 
+@pytest.mark.parametrize("name, runs", [
+    ("Gmail", False), ("Work", True), ("old work", True), ("leo@gmail.com", True), ("leo", False)])
+def test_an_account_name_has_to_fit_one_mailbox(monkeypatch, name, runs):
+    """An exact name wins over a mailbox that only contains it."""
+    from backend.agent.capabilities import requested_email_changes
+    monkeypatch.setattr("backend.agent.capabilities.connected_accounts", lambda owner: [
+        "Work <leo@gmail.com>", "Old Work <leo.work@gmail.com>"])
+    assert set(requested_email_changes(f"Delete the emails from Weekly Deals in my {name} account")) == (DELETES if runs else set())
+
+
 @pytest.mark.parametrize("text, tools", [
     ("Yes please delete them all", DELETES),
     ("yes, delete them", DELETES),
     ("now archive those", ARCHIVES),
     ("can you archive these for me?", ARCHIVES),
     ("move them to the trash", DELETES),
+    ("delete them in my Fixture account", DELETES),
     ("Mark these as spam", {"bulk_email"}),
 ])
 def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
@@ -388,8 +429,24 @@ def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
     "Delete the note about the email",
     "Remove milk from my shopping list and find the emails from Weekly Deals",
     "Remove the emails from my contacts",
+    "Remove the email in my GitHub account",
+    "Remove the email from my GitHub account",
+    "Delete my email account",
+    "Find the emails from Anna in my Work account and delete the emails from Weekly Deals in my Fixture account",
+    "Delete the emails from Weekly Deals in my Fixture account and find the emails from Anna in my Work account",
+    "Archive the emails from Anna in my Work account and delete the emails from Bob in my Fixture account",
+    "Delete the emails from Bob in my notes in my Work account",
+    "Delete the emails from Bob unless they are in my Work account",
+    "Delete those files in my Work account",
     "Remove the email from Bob's contact card",
     "Reply to me in French",
+    # These name no connected mailbox.
+    "Delete the email from Weekly Deals about the new sign-in in my Google account",
+    "Delete the emails from Weekly Deals in my main account",
+    "Delete the email from GitHub about the new token in my work GitHub account",
+    "Delete the email from Chase about the alert in my fixture bank account",
+    # This one fits both.
+    "Delete the emails from Weekly Deals in my example account",
     "Yes", "Sure", "ok, go ahead",
     # Words for another thing than sending or answering mail.
     "Send me an email summary",

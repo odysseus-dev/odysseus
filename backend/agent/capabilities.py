@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import json
 import re
 
+from src.email_targets import connected_accounts, is_enabled, named_accounts
 from src.turn_contract import canonical_tool
 from src.tool_capabilities import (
     ToolEffect, capabilities_for_action,
@@ -327,6 +328,11 @@ _MAIL_TARGET = re.compile(
 _POINTER_TARGET = re.compile(
     r"(?:(?:all|both)\s+(?:of\s+)?)?(?:it|them|those|these|that|this|all|both|everything"
     r"|(?:" + _DETERMINER + r"\s+)+(?:ones?|messages?|threads?|\d+|two|three))" + _SHORT_TAIL, re.I)
+# "The emails from Bob in my Work account" names where the mail is. "The email in my
+# GitHub account" may be a setting of that account, so one bare "email" is not enough.
+_IN_ACCOUNT = re.compile(r"\s+in\s+(?:my|the)\s+(?:[\w&.@'-]+\s+){0,3}?account" + _SHORT_TAIL + r"$", re.I)
+_ACCOUNT = re.compile(r"\baccount\b", re.I)
+_SEVERAL_MAILS = re.compile(r"\b(?:e-?mails|mails|newsletters|from|by|about|them|those|these)\b", re.I)
 _ADDRESS = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 # A capitalized word is a person, unless it is a mail folder: "send that email to Trash".
 _NAME = r"(?!(?:trash|bin|junk|spam|archive|drafts?|inbox)\b)(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2})"
@@ -374,6 +380,9 @@ _HOLD = re.compile(
 
 def _mail_target(target, about_mail):
     """Whether the object of a change is mail, and not a note, a file or the like."""
+    account = _IN_ACCOUNT.search(target)
+    if account and not _UNCLEAR.search(account[0]) and _SEVERAL_MAILS.search(target[:account.start()]):
+        target = target[:account.start()]
     if about_mail and _POINTER_TARGET.fullmatch(target):
         return True
     # "That" in front of the noun points at a message. Elsewhere it starts a quotation.
@@ -440,7 +449,7 @@ def _change_order(clause, about_mail):
     return ('manage_email_state' if action == 'unarchive' else 'bulk_email'), action
 
 
-def requested_email_changes(text, history=()):
+def requested_email_changes(text, history=(), owner=None):
     """The mail changes the user's own message orders, as {tool: actions or None for every action}.
 
     ``email_mutation_scope`` decides what may be proposed, and the user still
@@ -455,6 +464,13 @@ def requested_email_changes(text, history=()):
     """
     text = normalize_request_text(text).strip()
     if explicitly_read_only_request(text):
+        return {}
+    accounts, kept_out = named_accounts(text, connected_accounts(owner)) if _ACCOUNT.search(text) else ((), ())
+    if len(accounts) > 1 or kept_out:
+        # A call does not say which part of the request it belongs to.
+        return {}
+    if accounts and [is_enabled(account) for account in accounts[0][1]] != [True]:
+        # "In my main account" fits no mailbox, and "in my Gmail account" can fit two, so the user confirms it.
         return {}
     about_mail = _history_is_about_mail(text, history)
     found, asks, rest = set(), False, text

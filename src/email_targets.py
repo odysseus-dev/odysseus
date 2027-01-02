@@ -7,10 +7,13 @@ the account and folder in which the conversation actually showed that UID.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 
 from src.turn_contract import canonical_tool
+
+logger = logging.getLogger(__name__)
 
 MOVE_TOOLS = frozenset({'delete_email', 'archive_email', 'bulk_email'})
 CHANGE_TOOLS = MOVE_TOOLS | {
@@ -74,6 +77,25 @@ _ORDERS = {action: re.compile(r"\b(?:" + verbs + r")\s+(?:(?!(?:and|then|et|und|
 _JUNK_ORDER = re.compile(r"\b(?:move|put|send|mark|report|flag)\b[^.;!?\n]*\b(?:junk|spam)\b|^\s*(?:please\s+)?junk\b", re.I)
 _READ_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bread\b", re.I)
 _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
+
+# "Delete the emails from Bob in my Work account" names where the emails are.
+_ACCOUNT_IN_REQUEST = re.compile(r"\bin\s+(?:my|the)\s+((?:[\w&.@'-]+\s+){0,3}?)account\b", re.I)
+# "My old Work account" is still Work. "My work GitHub account" is an account at GitHub.
+_DESCRIBED_ACCOUNT = re.compile(r"(?:(?:old|new|main|own)\s+)+", re.I)
+# "But not in my Work account" and "except the ones in my Work account" keep that account out.
+_KEPT_OUT = re.compile(
+    r"(?:\b(?:not|nor|never|except(?:\s+for)?|excluding|outside(?:\s+of)?|without|besides|(?:other|rather)\s+than|apart\s+from"
+    r"|aside\s+from|instead\s+of|unless\s+(?:it\s+is|they\s+are|it['’]s|they['’]re))"
+    r"|\b(?:do\s+not|don['’]?t|never)\s+(?:delete|remove|trash|archive|move|touch|change|mark|junk))"
+    r"\s+(?:(?:any\s+of\s+|all\s+of\s+)?(?:the\s+|any\s+|my\s+)?(?:ones?|those|them|e-?mails?|mails?|messages|any|anything|everything)\s+)?$",
+    re.I)
+# "Don't delete the emails in my Work account, archive them" keeps nothing out, and "leave the ones in my
+# Work account" can be said in too many ways. These ask, and no mailbox is guessed.
+_KEPT_ORDER = re.compile(r"(?:do\s+not|don['’]?t|never)\s+(?:delete|remove|trash|archive|move|mark|junk)\b", re.I)
+_UNCLEAR_ACCOUNT = re.compile(
+    r"(?:\b(?:leave|keep|skip|ignore|avoid|spare|nothing|(?:everywhere|everything|all)\s+but|(?:except|unless)\s+if"
+    r"|(?:do\s+not|never)\s+(?:delete|remove|trash|archive|move|mark|junk))\b|n['’]t\b)[^.;!?\n,]*$", re.I)
+_ANY_ACCOUNT = re.compile(r"\be-?mail\b|\bmail\b", re.I)
 
 # An answer that accepts the question as it was asked and adds nothing to it.
 _YES = re.compile(r"(?:yes|yeah|yep|yup|sure|ok|okay|go\s+ahead|do\s+it|please\s+do|confirmed|oui|ja|s[ií])\b", re.I)
@@ -272,13 +294,103 @@ def _describe(row):
         f' from {json.dumps(sender, ensure_ascii=False)}' if sender else '')
 
 
-class EmailTargets:
-    """Where this conversation has shown each email UID."""
+class Mailbox(str):
+    """A connected mailbox, written like the email server writes it."""
+    address = ''
+    id = ''
+    enabled = True
 
-    def __init__(self, observations=(), reader=None):
+
+def named_accounts(text, accounts):
+    """The accounts a request names as "in my ... account", as two lists of ``(name, mailboxes)``.
+
+    The second list holds the ones the user keeps out, as in "but not in my Work account".
+    "In my email account" names none, unless a mailbox is called that.
+    """
+    text = str(text or '').replace('\u2019', "'")
+    wanted, kept_out = {}, {}
+    for match in _ACCOUNT_IN_REQUEST.finditer(text):
+        name = ' '.join(match[1].split())
+        called = accounts_called(name, accounts)
+        if called or _without_mail(name):
+            before = text[:match.start()]
+            out, unclear = _KEPT_OUT.search(before), _UNCLEAR_ACCOUNT.search(before)
+            found = kept_out if out or unclear else wanted
+            if unclear and (not out or _KEPT_ORDER.match(out[0])):
+                called = []
+            found.setdefault(frozenset(called) or _without_mail(name).casefold(), (name, called))
+    return list(wanted.values()), list(kept_out.values())
+
+
+def connected_accounts(owner):
+    """The mailboxes of this user. One that is switched off is still the one its name stands for."""
+    from core.database import EmailAccount, SessionLocal
+    from src.owner_identity import auth_disabled, owner_key, record_owner_for
+
+    key = owner_key(record_owner_for(owner))
+    if not key and not auth_disabled():
+        return []
+    try:
+        with SessionLocal() as db:
+            rows = db.query(EmailAccount.id, EmailAccount.owner, EmailAccount.name, EmailAccount.imap_user,
+                            EmailAccount.from_address, EmailAccount.enabled).all()
+    except Exception:
+        logger.warning('Could not read the connected email accounts', exc_info=True)
+        return []
+    if key:
+        rows = [row for row in rows if owner_key(row.owner) == key]
+    elif any(owner_key(row.owner) for row in rows):
+        # Without sign-in the email server shows no mailbox once one of them belongs to a user.
+        return []
+    found = []
+    for row in sorted(rows, key=lambda row: not row.enabled):
+        mailbox = Mailbox(_label(f'{row.name or row.imap_user} <{row.imap_user or row.from_address or "?"}>'))
+        mailbox.address, mailbox.id, mailbox.enabled = row.from_address or '', row.id, bool(row.enabled)
+        found.append(mailbox)
+    return found
+
+
+def is_enabled(account):
+    return getattr(account, 'enabled', True)
+
+
+def _without_mail(name):
+    return ' '.join(_ANY_ACCOUNT.sub(' ', name).split())
+
+
+def _undescribed(name):
+    described = _DESCRIBED_ACCOUNT.match(name)
+    return name[described.end():] if described else name
+
+
+def accounts_called(name, accounts):
+    """The accounts a name can stand for: "Work", "me@work.example", "old Work", "work email"."""
+    full = _label(name).casefold()
+    wanted = _without_mail(full)
+    names = {account: {part.strip().casefold() for part in (*re.split(r'[<>]', account), getattr(account, 'address', ''))
+                       if part.strip()} for account in accounts}
+    exact = lambda short: [  # noqa: E731
+        account for account in accounts if short == account.casefold() or short in names[account]]
+    inside = lambda short: [  # noqa: E731
+        account for account in accounts if short and any(
+            re.search(rf'(?<!\w){re.escape(short)}(?!\w)', long) for long in (account.casefold(), *names[account]))]
+    found = exact(full)
+    if not found and wanted:
+        # With "Work" and "Bob Work Mail", "my work mail account" can be either.
+        close = [*exact(wanted), *(inside(full) if full != wanted else ())]
+        found = list(dict.fromkeys(close)) or inside(wanted) or exact(_undescribed(full)) or exact(_undescribed(wanted))
+    return [account for account in found if is_enabled(account)] or found
+
+
+class EmailTargets:
+    """Where this conversation has shown each email UID, and the mailboxes the user has."""
+
+    def __init__(self, observations=(), reader=None, accounts=()):
+        self.accounts = list(accounts)
         self.places = {}
         self.emails = {}
-        self.account_ids = {}
+        self.account_ids = {account.id.casefold(): str(account) for account in self.accounts
+                            if is_enabled(account) and getattr(account, 'id', '')}
         self.observations = list(observations)
         for seen in self.observations:
             if not seen.ok:
@@ -312,6 +424,48 @@ class EmailTargets:
                  or wanted in {part.strip().casefold() for part in re.split(r'[<>]', label) if part.strip()}]
         partial = exact or [label for label in known if wanted in label.casefold()]
         return partial[0] if len(partial) == 1 else _label(selector)
+
+    def _named_by(self, user_text):
+        """Every mailbox of the user, the names in the request, and the mailboxes a change may reach."""
+        shown = (place.account for places in self.places.values() for place in places if place.account)
+        known = {}
+        for label in (*self.accounts, *self.account_ids.values(), *shown):
+            known.setdefault(label.casefold(), label)
+        known = list(known.values())
+        wanted, kept_out = ([(name, called) for name, called in names if called]
+                            for names in named_accounts(user_text, known))
+        inside = {label.casefold() for _, called in wanted for label in called}
+        outside = {label.casefold() for _, called in kept_out for label in called} - inside
+        allowed = {label.casefold() for label in known if is_enabled(label)} - outside
+        said = ' and '.join(
+            [f'named the account "{name}"' for name, _ in wanted] + [f'kept out the account "{name}"' for name, _ in kept_out])
+        return known, said, (allowed & inside if wanted else allowed)
+
+    def outside_named_account(self, args, user_text):
+        """An error when the user named one of their mailboxes and the change is for another one.
+
+        "The sign-in in my Google account" may name no mailbox at all, so a name that fits none is no error.
+        """
+        account = str(args.get('account') or '').strip()
+        known, said, allowed = self._named_by(user_text)
+        if not account or not said:
+            return None
+        chosen = self._named_account(account)
+        if {label.casefold() for label in accounts_called(chosen, known) or [chosen]} <= allowed:
+            return None
+        return (f'The user {said}, and this change is for the account "{chosen}", {_UNCHANGED} '
+                'Use only emails from the account the user means. If it is not clear which one that is, ask the user.')
+
+    def missing_named_account(self, args, user_text):
+        """An error when the user named a mailbox and a change without an account could reach another one."""
+        known, said, allowed = self._named_by(user_text)
+        if str(args.get('account') or '').strip() or not said:
+            return None
+        enabled = {label.casefold() for label in known if is_enabled(label)}
+        if len(enabled) == 1 and enabled <= allowed:
+            return None
+        return (f'The user {said}, and this change names no account, {_UNCHANGED} '
+                'Pass the account the user means. If it is not clear which one that is, ask the user.')
 
     def bind(self, args, uids, user_text):
         """Return ``(args, error)`` with the account and folder these UIDs were shown in."""
@@ -480,7 +634,7 @@ def _after_failure(tool, args, failures, targets, user_text):
 
 
 def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None,
-                      reviewed=()):
+                      reviewed=(), owner=None):
     """Check one proposed email change. Returns ``(args, error)``.
 
     ``reviewed`` holds the selections the model was asked to check earlier in
@@ -492,10 +646,14 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     tool = canonical_tool(name)
     if tool not in CHANGE_TOOLS or not isinstance(args, dict):
         return args, None
-    targets = EmailTargets(observations, reader)
+    accounts = connected_accounts(owner) if _ACCOUNT_IN_REQUEST.search(str(user_text or '')) else ()
+    targets = EmailTargets(observations, reader, accounts)
     failures = _failed_moves(observations) if tool != 'reply_to_email' else []
     if failures and _after_failure(tool, args, failures, targets, user_text):
         return args, AFTER_FAILED_MOVE
+    outside = targets.outside_named_account(args, user_text)
+    if outside:
+        return args, outside
     request = _request(user_text, previous_answer)
     if tool in {'delete_email', 'bulk_email'} and args.get('permanent') and not _asks(_PERMANENT, request):
         return args, (f'The user did not ask to delete permanently, {_UNCHANGED} '
@@ -507,11 +665,13 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
         if not wanted:
             return args, (f'The user did not ask to change all unread emails, {_UNCHANGED} '
                           'Pass the uids of the emails the user means, or ask the user.')
-        return args, None
+        return args, targets.missing_named_account(args, user_text)
     uids = _uids(args)
     if not uids:
         return args, None
     bound, error = targets.bind(args, uids, user_text)
+    # The call may leave the account out, and binding then adds it.
+    error = error or targets.outside_named_account(bound, user_text)
     if not error and reviewed is not None and _operation(tool, args) in _REVIEWED:
         error = targets.review(bound, uids, user_text, reviewed)
     return bound, error
