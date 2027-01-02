@@ -1028,6 +1028,8 @@ function build() {
   });
   urlInput.addEventListener('blur', () => { selectUrlOnClick = false; });
   soundBtn.addEventListener('click', toggleAudio);
+  // A tap would take the focus first, which closes the keyboard before the click can see that it was open.
+  keyboardBtn?.addEventListener('mousedown', (e) => e.preventDefault());
   keyboardBtn?.addEventListener('click', () => {
     if (!running) return;
     setSoftKeyboard(document.activeElement !== softInput);
