@@ -520,3 +520,34 @@ def test_demo_teardown_promotes_replacement_in_same_transaction(
 
     assert demo_account.teardown() == 0
     assert _rows(account_db) == [("real", "", True)]
+
+
+def test_set_default_clears_case_and_whitespace_owner_variants(account_db):
+    from core.database import EmailAccount
+
+    _seed_account(account_db, "acct-1", " Fixture-User ", is_default=True)
+    _seed_account(account_db, "acct-2", "fixture-user", is_default=False)
+
+    set_default = _endpoint("POST", "/accounts/{account_id}/set-default")
+    assert asyncio.run(set_default("acct-2", owner="fixture-user")) == {"ok": True}
+    assert _rows(account_db) == [
+        ("acct-1", " Fixture-User ", False),
+        ("acct-2", "fixture-user", True),
+    ]
+
+    db = account_db()
+    try:
+        db.add(
+            EmailAccount(
+                id="acct-3",
+                owner=" FIXTURE-USER ",
+                name="acct-3",
+                is_default=True,
+                enabled=True,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+    finally:
+        db.close()

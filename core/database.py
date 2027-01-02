@@ -633,15 +633,20 @@ class EmailAccountOwnershipResolution(Base):
     resolved_at = Column(DateTime, nullable=False)
 
 
+def normalize_email_account_owner(owner: Optional[str]) -> str:
+    """Canonical owner key for email-account scoping, locking, and default uniqueness."""
+    return str(owner or "").strip().lower()
+
+
 _EMAIL_ACCOUNT_DEFAULT_INDEX = "ux_email_accounts_one_default_per_owner"
 _EMAIL_ACCOUNT_DEFAULT_INDEX_DDL = {
     "sqlite": (
         f"CREATE UNIQUE INDEX IF NOT EXISTS {_EMAIL_ACCOUNT_DEFAULT_INDEX} "
-        "ON email_accounts (COALESCE(owner, '')) WHERE is_default = 1"
+        "ON email_accounts (LOWER(TRIM(COALESCE(owner, '')))) WHERE is_default = 1"
     ),
     "postgresql": (
         f"CREATE UNIQUE INDEX IF NOT EXISTS {_EMAIL_ACCOUNT_DEFAULT_INDEX} "
-        "ON email_accounts ((COALESCE(owner, ''))) WHERE is_default IS TRUE"
+        "ON email_accounts ((LOWER(TRIM(COALESCE(owner, ''))))) WHERE is_default IS TRUE"
     ),
 }
 
@@ -671,7 +676,7 @@ def lock_email_account_owner_mutations(db, *owners: str) -> None:
     """
     from sqlalchemy.exc import IntegrityError
 
-    owner_keys = sorted({owner or "" for owner in owners} or {""})
+    owner_keys = sorted({normalize_email_account_owner(owner) for owner in owners} or {""})
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
         return
@@ -2670,7 +2675,7 @@ def _migrate_email_account_default_invariant():
                 FROM email_accounts
                 WHERE is_default IS TRUE
                 ORDER BY
-                    COALESCE(owner, ''),
+                    LOWER(TRIM(COALESCE(owner, ''))),
                     CASE WHEN created_at IS NULL THEN 1 ELSE 0 END,
                     created_at,
                     id
@@ -2678,7 +2683,7 @@ def _migrate_email_account_default_invariant():
             seen_owner_keys = set()
             duplicate_ids = []
             for row in default_rows:
-                owner_key = row["owner"] or ""
+                owner_key = normalize_email_account_owner(row["owner"])
                 if owner_key in seen_owner_keys:
                     duplicate_ids.append(row["id"])
                 else:
@@ -2689,6 +2694,21 @@ def _migrate_email_account_default_invariant():
                     text("UPDATE email_accounts SET is_default = :value WHERE id = :id"),
                     {"value": False, "id": account_id},
                 )
+
+            existing_index_sql = None
+            if dialect_name == "sqlite":
+                existing_index_sql = conn.execute(
+                    text("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = :name"),
+                    {"name": _EMAIL_ACCOUNT_DEFAULT_INDEX},
+                ).scalar()
+            elif dialect_name == "postgresql":
+                existing_index_sql = conn.execute(
+                    text("SELECT indexdef FROM pg_indexes WHERE indexname = :name"),
+                    {"name": _EMAIL_ACCOUNT_DEFAULT_INDEX},
+                ).scalar()
+            if existing_index_sql and "lower(trim(" not in existing_index_sql.lower():
+                conn.execute(text(f"DROP INDEX IF EXISTS {_EMAIL_ACCOUNT_DEFAULT_INDEX}"))
+
             conn.execute(text(index_ddl))
 
         if duplicate_ids:
