@@ -72,6 +72,7 @@ async function setup() {
     window._toolHasEmailResults = (0, eval)('(' + toolHasEmail + ')');
     window.buildFollowups = (0, eval)('(' + buildFollowups + ')');
     window.addMessage = (0, eval)('(' + addMessage + ')');
+    window.offerAnswerNow = () => {};
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
     let controller;

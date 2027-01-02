@@ -6999,8 +6999,11 @@ async def preview_model_response(
             await asyncio.sleep(0.1)
 
 
-async def preview_lines_until_finish(response, finish_event=None):
-    """Stop reading a later editor model pass as soon as Finish is requested."""
+async def preview_lines_until_finish(response, finish_event=None, answering=None):
+    """Stop reading a model pass as soon as Finish is requested.
+
+    A pass for which *answering* is true already writes the answer, so it is read to its end.
+    """
     if finish_event is None:
         async for line in response.aiter_lines():
             yield line
@@ -7013,6 +7016,14 @@ async def preview_lines_until_finish(response, finish_event=None):
                 return
             read_task = asyncio.create_task(iterator.__anext__())
             done, _ = await asyncio.wait({read_task, finish_task}, return_when=asyncio.FIRST_COMPLETED)
+            if finish_task in done and answering and answering():
+                try:
+                    yield await read_task
+                except StopAsyncIteration:
+                    return
+                async for line in iterator:
+                    yield line
+                return
             if finish_task in done:
                 read_task.cancel()
                 await asyncio.gather(read_task, return_exceptions=True)
@@ -7448,6 +7459,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     operation_thinking_rounds = []
     action_promise_recovery_attempts = 0
     citation_recovery_attempted = False
+    answer_now = False
     force_no_tools_next_round = False
     changes_after_failed_move = 0
     tool_markup_retry_used = False
@@ -7791,6 +7803,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     history.append({'role': 'assistant', 'content': answer})
                     yield event({'type': 'final_response', 'content': answer})
                     break
+                if (not answer_now and executions and not active_editor_target
+                        and agent_runs.should_finish(session_id)):
+                    # The user pressed "Answer now": no more tools, and two retries for a model that wants one.
+                    answer_now = True
+                    round_limit = min(round_limit, round_number + 2)
                 rounds_used = round_number
                 artifact_body_handoff_active_at_round_start = bool(
                     artifact_body_handoff_target
@@ -7803,6 +7820,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         required_artifacts and not successful_artifact_write
                     ),
                     'artifact_write_phase': artifact_write_phase,
+                    'can_answer_now': not answer_now and not active_editor_target,
                     # The route stores these names, so later turns stay guarded.
                     **({'_turn_sources': turn_sources} if round_number == 1 and turn_sources else {}),
                 })
@@ -7811,7 +7829,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # model could spend the last round emitting another tool call
                 # (or provider-native tool markup that was rendered as prose),
                 # leaving no opportunity to synthesize the result.
-                reserve_final_synthesis = bool(
+                reserve_final_synthesis = answer_now or bool(
                     round_number >= round_limit
                     and executions
                     and (not required_artifacts or successful_artifact_write)
@@ -7824,6 +7842,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'Do not emit tool-call markup, describe another planned action, or merely '
                         'repeat raw tool output. State any remaining uncertainty explicitly.'
                     )
+                    if answer_now:
+                        final_instruction = (
+                            'The user pressed "Answer now". The work stops here: no tool runs any more, and '
+                            'unfinished steps stay unfinished. Write the answer now from the results above. '
+                            'Start with what was found or done. Then say in one sentence what was not finished '
+                            'or not checked. Never present a partial result as the complete one, and never announce a next step.'
+                        )
                     if history and history[-1].get('_harness_control'):
                         history[-1]['content'] = (
                             str(history[-1].get('content') or '') + ' ' + final_instruction
@@ -8441,9 +8466,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     response.raise_for_status()
                     finish_event = (
                         agent_runs.get_finish_event(session_id)
-                        if active_editor_target and successful_write else None
+                        if (successful_write if active_editor_target
+                            else executions and round_number < round_limit) else None
                     )
-                    async for line in preview_lines_until_finish(response, finish_event):
+                    async for line in preview_lines_until_finish(
+                        response, finish_event,
+                        None if active_editor_target else lambda: streamed_round_text and not pending,
+                    ):
                         if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                             finish_during_stream = True
                             break
@@ -8578,6 +8607,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                              'kind': editor_progress_kind,
                                              'proposed': proposed_edits, 'round': round_number})
                                 editor_progress_last = now
+                if (finish_event is not None and finish_event.is_set() and not active_editor_target
+                        and (pending or not streamed_round_text)):
+                    # Answer now: drop the next lookup that the model was about to make.
+                    continue
                 if (forced_search_tool_name and not pending and not content.strip()
                         and str(direct_user_text or '').strip()):
                     # The forced call came back empty: run the search the
@@ -9492,6 +9525,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 for index, call in enumerate(proposed):
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     if terminal_suppression_violation and canonical(name) in permanently_suppressed_tools:
+                        skipped_calls.add(index)
+                        continue
+                    if index and not active_editor_target and agent_runs.should_finish(session_id):
                         skipped_calls.add(index)
                         continue
                     arguments = call['function']['arguments']
