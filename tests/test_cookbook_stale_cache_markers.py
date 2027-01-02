@@ -86,3 +86,20 @@ def test_generated_inventory_agrees_without_mutating_cache(cache, state):
         assert row["nb_files"] == 1
         assert row["size_bytes"] == len(b"completed model data")
     assert {path.name: path.read_bytes() for path in blobs.iterdir()} == before
+
+
+def test_completed_sibling_does_not_mask_stalled_attempt_and_unlinked_leftover_stays_complete(cache):
+    blobs, argument, env, _ = cache
+    (blobs / "sha_cfg").write_bytes(b"config")
+    (blobs / "sha_cfg.3b246339.incomplete").write_bytes(b"old")
+    (blobs / "sha_weights.deadbeef.incomplete").write_bytes(b"partial")
+
+    res_complete = subprocess.run([sys.executable, "-c", HF_CACHE_COMPLETE_PROBE, _REPO, argument],
+                                  env=env, capture_output=True, text=True, timeout=15)
+    assert res_complete.returncode == 1
+
+    # Evaluating is_partial_blob on an already-unlinked attempt leftover beside a completed blob stays False.
+    from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
+    ns = {"os": os, "re": __import__("re")}
+    exec(HF_PARTIAL_BLOB_HELPER, ns)
+    assert ns["is_partial_blob"](str(blobs / "sha_cfg.deadbeef.incomplete")) is False

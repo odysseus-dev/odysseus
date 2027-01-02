@@ -19,10 +19,10 @@ HF_PARTIAL_BLOB_HELPER = """def is_partial_blob(path):
         return False
     try:
         completed = path[:-len('.incomplete')]
-        attempt = re.search('[.][0-9a-f]{8}$', completed)
+        attempt = re.search('[.][0-9a-f]{8}\\\\Z', completed)
         if attempt:
             completed = completed[:attempt.start()]
-        return ((os.path.getsize(path) != 0 and not attempt) or not os.path.isfile(completed)
+        return ((not attempt and os.path.getsize(path) != 0) or not os.path.isfile(completed)
                 or os.path.getsize(completed) == 0)
     except OSError:
         return True
