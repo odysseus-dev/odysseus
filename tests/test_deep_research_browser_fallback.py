@@ -212,3 +212,27 @@ def test_fetch_and_extract_uses_private_browser_when_text_extraction_is_weak(mon
     assert researcher.navigation_trace[0]["status"] == "low_quality"
     assert researcher.navigation_trace[-1]["tool"] == "browser_read"
     assert researcher.navigation_trace[-1]["status"] == "ok"
+
+
+def test_fetch_and_extract_drops_blank_replies_after_browser_retry(monkeypatch):
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True)
+
+    researcher = _researcher_for_fetch(_WeakFetchNavigator())
+    replies = iter(["", " \n\t"])
+
+    async def _fake_llm(messages, **kwargs):
+        return next(replies)
+
+    researcher._llm = _fake_llm
+
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app",
+        "What does the app do?",
+        "Example App",
+    ))
+
+    assert finding is None
+    assert [(entry["tool"], entry["status"]) for entry in researcher.navigation_trace] == [
+        ("web_fetch", "low_quality"),
+        ("browser_read", "low_quality"),
+    ]
