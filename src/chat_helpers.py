@@ -77,6 +77,8 @@ _VISION_MODEL_KEYWORDS = (
 # Catches the "*-VL-*" / "*VL*" family not covered by a literal keyword above
 # (e.g. Qwen2.5-VL and various tags): a standalone "vl" token, plus "vlm".
 _VISION_VL_RE = re.compile(r'(?<![a-z])vl(?![a-z])|vlm')
+# Qwen3.6 includes a vision encoder even on tags without a VL suffix.
+_VISION_QWEN36_RE = re.compile(r'qwen3[._]?6(?![a-z0-9])', re.IGNORECASE)
 # OpenAI's models accept images from GPT-5 on, except for the small "spark" coding
 # models. "gpt-oss" has no number and does not either.
 _VISION_GPT_RE = re.compile(r'gpt-(?:[5-9]|\d{2,})(?!.*spark)')
@@ -97,6 +99,11 @@ def is_vision_model(model_name: str) -> bool:
     swapped for a separate caption. Err toward True, since a false negative
     drops the image entirely. See issue #124.
     """
+    return _vision_name_skips_probe(model_name) or bool(_VISION_QWEN36_RE.search(model_name or ""))
+
+
+def _vision_name_skips_probe(model_name: str) -> bool:
+    """Bare Qwen3.6 names are a fallback only. A local text-only server may reject images."""
     m = (model_name or "").lower()
     if not m:
         return False
@@ -440,7 +447,7 @@ def model_supports_vision(
             advertised = _ask_endpoint(report, target_url, model_name or "", headers)
             if advertised is not None:
                 return advertised
-        if not is_vision_model(model_name):
+        if not _vision_name_skips_probe(model_name):
             probed = _ask_endpoint(probe_endpoint_supports_vision, target_url, model_name or "", headers)
             if probed is not None:
                 return probed

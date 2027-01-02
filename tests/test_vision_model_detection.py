@@ -43,6 +43,14 @@ def test_recognizes_multimodal_families_without_vision_in_name():
         assert is_vision_model(name), f"{name!r} should be detected as vision-capable"
 
 
+def test_qwen36_without_a_vl_suffix(monkeypatch):
+    monkeypatch.delenv("ODYSSEUS_VISION_MODELS", raising=False)
+    for name in ("Qwen/Qwen3.6-27B", "qwen3.6-35b-a3b", "qwen3.6:27b", "qwen3_6-27b", "qwen36-27b-mlx"):
+        assert is_vision_model(name), name
+    for name in ("qwen3:8b", "qwen3-6b", "qwen3.60", "qwen3.6x-internal"):
+        assert not is_vision_model(name), name
+
+
 def test_new_keywords_do_not_overmatch_text_models():
     # The added families must not flag their text-only siblings.
     for name in ["gemma2:9b", "gemma:7b", "llama3.3", "mistral-small", "phi-3-mini"]:
