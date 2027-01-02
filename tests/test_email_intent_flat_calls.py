@@ -636,3 +636,12 @@ def test_preview_dsml_still_strips_when_no_tools_on_wire(monkeypatch):
     finals = [item["content"] for item in events if item.get("type") == "final_response"]
     assert executed == []
     assert finals and "DSML" not in finals[-1]
+
+
+def test_flat_json_after_malformed_json_on_same_line_is_still_recovered():
+    text = '{"bad": x} {"name": "ask_user", "arguments": {"q": 1}}'
+    blocks = parse_tool_blocks(text, additional_tool_names=['ask_user'])
+    assert [(b.tool_type, json.loads(b.content)) for b in blocks] == [
+        ('ask_user', {'q': 1}),
+    ]
+    assert strip_tool_blocks(text, additional_tool_names=['ask_user']) == '{"bad": x}'

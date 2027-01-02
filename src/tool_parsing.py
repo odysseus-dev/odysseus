@@ -1229,11 +1229,11 @@ def _iter_raw_json_tool_calls(text: str, declared_names, *, allow_flat: bool, sk
             except (json.JSONDecodeError, RecursionError, ValueError) as exc:
                 position = _skip_invalid_json(text, start, exc)
             continue
-        except (RecursionError, ValueError):
-            position = _skip_invalid_json(text, start, None)
-            continue
         except json.JSONDecodeError as exc:
             position = _skip_invalid_json(text, start, exc)
+            continue
+        except (RecursionError, ValueError):
+            position = _skip_invalid_json(text, start, None)
             continue
         blocks = _raw_json_tool_blocks(parsed, declared_names, allow_flat)
         if blocks:
