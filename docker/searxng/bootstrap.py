@@ -12,6 +12,7 @@ from pathlib import Path
 
 CONFIG = Path("/etc/searxng/settings.yml")
 TEMPLATE = Path("/tmp/searxng-settings.yml.template")
+CACHE_ROOT = Path("/var/cache/searxng")
 LEGACY_SECRET_PLACEHOLDERS = (
     "odysseus-local-searxng-json-2026-05-30",
     "__SEARXNG_SECRET__",
@@ -21,6 +22,10 @@ LEGACY_SECRET_PLACEHOLDERS = (
 def initialize():
     if os.getuid() == 0 or os.getgid() == 0:
         raise ValueError("SearXNG requires a non-root service UID/GID")
+    # The image entrypoint checks the data path, while Python caches use TMPDIR.
+    cache = tempfile.mkdtemp(dir=CACHE_ROOT)
+    os.environ["__SEARXNG_DATA_PATH"] = cache
+    os.environ["TMPDIR"] = cache
     try:
         info = CONFIG.lstat()
     except FileNotFoundError:
@@ -61,7 +66,8 @@ if __name__ == "__main__":
     except (OSError, ValueError):
         print(
             "SearXNG initialization failed. Check that the selected UID/GID can read "
-            "settings.yml and write /etc/searxng. See docs/searxng-trust-image.md.",
+            "settings.yml and write /etc/searxng and /var/cache/searxng. "
+            "See docs/searxng-trust-image.md.",
             file=sys.stderr,
         )
         sys.exit(1)

@@ -147,7 +147,8 @@ services:
       - ./scripts/migrate_searxng_settings.py:/tmp/migrate-searxng-settings.py:ro,z
       - ./docker/searxng/bootstrap.py:/tmp/searxng-bootstrap.py:ro,z
     tmpfs:
-      - /var/cache/searxng:uid=${SEARXNG_UID:-977},gid=${SEARXNG_GID:-977},mode=0700
+      # Podman rejects uid/gid on tmpfs. Bootstrap creates a private directory inside.
+      - /var/cache/searxng:mode=1733
     environment:
       - SEARXNG_BASE_URL=http://localhost:8080/
       - SEARXNG_SECRET=${SEARXNG_SECRET:-}

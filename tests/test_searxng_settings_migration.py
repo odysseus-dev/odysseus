@@ -350,6 +350,30 @@ def test_replace_failure_preserves_original_and_removes_temporary_file(
     assert list(tmp_path.iterdir()) == [settings]
 
 
+def test_bootstrap_uses_private_cache_on_portable_tmpfs(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("searxng_bootstrap", ROOT / "docker/searxng/bootstrap.py")
+    bootstrap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bootstrap)
+    for path in COMPOSE_FILES:
+        service = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["searxng"]
+        assert service["tmpfs"] == [f"{bootstrap.CACHE_ROOT}:mode=1733"], path.name
+
+    bootstrap.CACHE_ROOT = tmp_path
+    bootstrap.CONFIG = tmp_path / "settings.yml"
+    bootstrap.CONFIG.write_text("use_default_settings: true\n", encoding="utf-8")
+    monkeypatch.setattr(os, "getuid", lambda: 977)
+    monkeypatch.setattr(os, "getgid", lambda: 977)
+    monkeypatch.setattr(os, "environ", {})
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(os, "execv", lambda *args: None)
+    bootstrap.initialize()
+
+    cache = Path(os.environ["__SEARXNG_DATA_PATH"])
+    assert cache == Path(os.environ["TMPDIR"])
+    assert cache.parent == tmp_path
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o700
+
+
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES, ids=lambda path: path.name)
 def test_compose_runs_migration_for_all_variants(compose_file):
     text = compose_file.read_text(encoding="utf-8")
