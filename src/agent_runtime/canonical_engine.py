@@ -1014,6 +1014,10 @@ async def stream_execution(options, profile):
             if options.get('fallbacks'):
                 raise RunValidationError('A sealed provider submission is bound to one candidate')
             round_limit = 1
+        # Only an interactive finite per-message cap can be extended. Tool
+        # budgets, approval state, evidence, history and policy checks stay.
+        pause = options.get('round_pause') if hook is None and d13 is None else None
+        round_increment = round_limit
 
         route_context_lengths = {}
         defer_context = bool(options.get('defer_context_shaping'))
@@ -1531,6 +1535,29 @@ async def stream_execution(options, profile):
                     break
                 if (round_limit is not None and state.rounds >= round_limit
                         and not resend and not recovering_answer):
+                    if (pause is not None and round_increment
+                            and not options.get('_is_teacher_run')
+                            and options.get('workload', 'foreground') == 'foreground'
+                            and not unattended_native_runtime(options.get('client_runtime_context'))
+                            and (tool_limit is None or state.tool_calls < tool_limit)):
+                        resumed = False
+                        with pause.checkpoint() as token:
+                            if token is not None:
+                                yield event({'type': 'round_pause', 'rounds': state.rounds,
+                                             'increment': round_increment,
+                                             'workspace': pause.workspace,
+                                             'checkpoint': token, 'seconds': pause.timeout})
+                                async for accepted in pause.wait():
+                                    if accepted:
+                                        resumed = True
+                                        round_limit += round_increment
+                                        break
+                                    yield event({'type': 'round_wait'})
+                                yield event({'type': 'round_pause_end', 'resumed': resumed})
+                        if resumed:
+                            if pause.current():
+                                continue
+                            break
                     stop_at(f'step limit ({round_limit})')
                     if not recovering_answer:
                         break
