@@ -42,6 +42,11 @@ def probe_command(names: list[str]) -> str:
     return shlex.join(["python3", "-c", _PROBE, *names])
 
 
+def probe_source_bytes() -> bytes:
+    """The probe for `python -` on stdin. Windows shells break on its quotes."""
+    return _PROBE.encode("utf-8")
+
+
 def read_report(output: str) -> dict:
     """The report in the output of a probe, which may follow other text."""
     for line in reversed(output.splitlines()):

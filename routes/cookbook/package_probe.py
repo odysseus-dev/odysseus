@@ -1,7 +1,8 @@
 """Print which optional packages this Python environment has, as one JSON line.
 
-This file runs where the packages would be used: on another server as
-``python3 -c <this text> NAME...`` over SSH, and here in a process of its own.
+This file runs where the packages would be used: on another POSIX server as
+``python3 -c <this text> NAME...`` over SSH, on Windows as ``python -X utf8 - NAME...``
+with this text on stdin, and here in a process of its own.
 It uses the standard library only and has to work on older Pythons.
 
 ``--load`` also imports what is installed. Some packages import only with the
@@ -51,6 +52,15 @@ def add_command_folders():
         "/opt/homebrew/bin",
         "/usr/local/bin",
     ]
+    if os.name == "nt":
+        # pip --user scripts and winget's llama.cpp, can be missing from PATH over ssh
+        user_scripts = os.path.join(os.path.dirname(site.getusersitepackages()), "Scripts")
+        folders.append(user_scripts)
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        if local_app_data:
+            winget = os.path.join(local_app_data, "Microsoft", "WinGet")
+            folders.append(os.path.join(winget, "Links"))
+            folders.extend(glob.glob(os.path.join(glob.escape(os.path.join(winget, "Packages")), "ggml.llamacpp*")))
     present = [part for part in os.environ.get("PATH", "").split(os.pathsep) if part]
     os.environ["PATH"] = os.pathsep.join([f for f in folders if f not in present] + present)
 

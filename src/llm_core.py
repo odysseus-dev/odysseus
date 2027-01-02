@@ -2023,6 +2023,25 @@ def _openrouter_refused_disabled_reasoning(raw, payload, model, target):
     return True
 
 
+def _default_output_budget_with_window(
+    url: str, model: str, max_tokens: Optional[int]
+) -> Tuple[Optional[int], int]:
+    """Resolve a default local tool-router output budget and its known context window."""
+    if (max_tokens and max_tokens > 0) or not (
+            _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url)
+            and _detect_provider(url) != "ollama"):
+        return max_tokens, 0
+    if _is_host_dead(url):
+        return 8192, 0
+    try:
+        window, known = get_context_length_known(url, model)
+    except Exception:
+        window, known = 0, False
+    if known and window:
+        return min(8192, max(1024, window // 8)), window
+    return 8192, 0
+
+
 def _default_output_budget(url: str, model: str, max_tokens: Optional[int]) -> Optional[int]:
     """Give a local tool-router request that names no output budget one that fits its window.
 
@@ -2032,15 +2051,8 @@ def _default_output_budget(url: str, model: str, max_tokens: Optional[int]) -> O
 
     This waits for the network, so async code calls it through ``asyncio.to_thread``.
     """
-    if (max_tokens and max_tokens > 0) or not (
-            _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url)
-            and _detect_provider(url) != "ollama"):
-        return max_tokens
-    try:
-        window, known = get_context_length_known(url, model)
-    except Exception:
-        window, known = 0, False
-    return min(8192, max(1024, window // 8)) if known and window else 8192
+    budget, _ = _default_output_budget_with_window(url, model, max_tokens)
+    return budget
 
 
 def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> None:
@@ -3199,7 +3211,20 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     else:
         messages_copy = non_sys
 
-    max_tokens = _default_output_budget(url, model, max_tokens)
+    default_budget, default_window = _default_output_budget_with_window(url, model, max_tokens)
+    if default_budget != max_tokens:
+        max_tokens = default_budget
+        if default_window > 0:
+            try:
+                from src.generation_budget import fit_output_token_budget
+
+                max_tokens = fit_output_token_budget(
+                    max_tokens,
+                    default_window,
+                    messages_copy,
+                )
+            except Exception:
+                pass
     provider = _detect_provider(url)
     if _must_identify_ollama(url, model, thinking_mode):
         _identify_ollama(url)
@@ -3586,14 +3611,19 @@ async def llm_call_async(
     # default even when the selected local endpoint exposed a smaller context
     # window.  Streaming requests already apply this bound; enforce the same
     # invariant here before cache-key construction and payload creation.
-    max_tokens = await asyncio.to_thread(_default_output_budget, url, model, max_tokens)
-    if max_tokens and max_tokens > 0:
+    orig_max_tokens = max_tokens
+    max_tokens, default_window = await asyncio.to_thread(
+        _default_output_budget_with_window, url, model, max_tokens
+    )
+    used_default = max_tokens != orig_max_tokens
+    if max_tokens and max_tokens > 0 and not _is_host_dead(url) and (not used_default or default_window > 0):
         try:
             from src.generation_budget import fit_output_token_budget
 
+            window = default_window or await asyncio.to_thread(get_context_length, url, model)
             max_tokens = fit_output_token_budget(
                 max_tokens,
-                await asyncio.to_thread(get_context_length, url, model),
+                window,
                 messages_copy,
             )
         except Exception:
@@ -4468,7 +4498,27 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      _d13_submission=None, _completion=StreamCompletion.TEXT_COMPATIBILITY,
                      _strict_retry=None, _retry_silent_local: bool = True,
                      _report_unreadable_calls: bool = False):
-    max_tokens = await asyncio.to_thread(_default_output_budget, url, model, max_tokens)
+    default_budget, default_window = await asyncio.to_thread(
+        _default_output_budget_with_window, url, model, max_tokens
+    )
+    if default_budget != max_tokens:
+        max_tokens = default_budget
+        if default_window > 0:
+            try:
+                from src.generation_budget import fit_output_token_budget
+
+                try:
+                    fit_messages = _sanitize_llm_messages(messages)
+                except ValueError:
+                    fit_messages = messages
+                max_tokens = fit_output_token_budget(
+                    max_tokens,
+                    default_window,
+                    fit_messages,
+                    tools,
+                )
+            except Exception:
+                pass
     target_url = _stream_target_url(url)
     try:
         async with _local_model_slot(target_url, model, workload), AsyncExitStack() as stack:
@@ -6220,17 +6270,21 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
             )
         except (TypeError, ValueError):
             requested_max_tokens = 0
-        default_budget = await asyncio.to_thread(_default_output_budget, url, model, requested_max_tokens)
-        if default_budget != requested_max_tokens:
+        default_budget, default_window = await asyncio.to_thread(
+            _default_output_budget_with_window, url, model, requested_max_tokens
+        )
+        used_default = default_budget != requested_max_tokens
+        if used_default:
             requested_max_tokens = default_budget
             candidate_kwargs = {**candidate_kwargs, "max_tokens": default_budget}
-        if requested_max_tokens > 0:
+        if requested_max_tokens > 0 and not _is_host_dead(url) and (not used_default or default_window > 0):
             try:
                 from src.generation_budget import fit_output_token_budget
 
+                window = default_window or await asyncio.to_thread(get_context_length, url, model)
                 bounded_max_tokens = fit_output_token_budget(
                     requested_max_tokens,
-                    await asyncio.to_thread(get_context_length, url, model),
+                    window,
                     candidate_messages,
                     candidate_kwargs.get("tools"),
                 )
