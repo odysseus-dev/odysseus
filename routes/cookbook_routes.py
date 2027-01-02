@@ -69,7 +69,7 @@ from routes.cookbook_helpers import (
     _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, OLLAMA_MISSING_HINT,
     _append_engine_setup_lines, _append_windows_llama_setup_lines, _windows_llama_setup_ps_lines,
     _append_llama_cpp_python_check_lines, _llama_cpp_python_check_ps_lines, runs_llama_cpp_python,
-    windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
+    WINDOWS_FIND_PYTHON, windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
     save_stored_hf_token,
@@ -1260,17 +1260,18 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" } else { Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }')
             else:
                 # Try hf CLI, fall back to Python huggingface_hub, then auto-install
+                ps_lines.append(WINDOWS_FIND_PYTHON)
                 ps_lines.append('try {')
                 ps_lines.append('  if (Get-Command hf -ErrorAction SilentlyContinue) {')
                 # Pipe $null to stdin to suppress interactive "update available? [Y/n]" prompt
                 ps_lines.append(f'    $null | {hf_cmd}')
-                ps_lines.append('  } elseif (Get-Command python -ErrorAction SilentlyContinue) {')
-                ps_lines.append('    python -c "import huggingface_hub" 2>$null')
+                ps_lines.append('  } elseif ($python) {')
+                ps_lines.append('    & $python -c "import huggingface_hub" 2>$null')
                 ps_lines.append('    if ($LASTEXITCODE -ne 0) {')
                 ps_lines.append('      Write-Host "Installing huggingface-hub..."')
-                ps_lines.append('      python -m pip install -q huggingface-hub')
+                ps_lines.append('      & $python -m pip install -q huggingface-hub')
                 ps_lines.append('    }')
-                ps_lines.append(f"    python -c \"from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
+                ps_lines.append(f"    & $python -c \"from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
                 ps_lines.append('  } else {')
                 ps_lines.append('    throw "Python is missing on this PC. Install it from https://www.python.org/downloads/ with Add python.exe to PATH ticked, then try again"')
                 ps_lines.append('  }')
