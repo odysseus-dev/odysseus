@@ -18,7 +18,7 @@ def extract_pdf_text(file_path: str) -> str:
     try:
         from pypdf import PdfReader
         reader = PdfReader(file_path)
-        pages = (page.extract_text() for page in reader.pages)
+        pages = ((page.extract_text() or "").strip() for page in reader.pages)
         return "\n\n".join(text for text in pages if text)
     except ImportError:
         logger.warning("pypdf not installed, cannot extract PDF text")

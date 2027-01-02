@@ -56,3 +56,23 @@ def test_blank_pdf_pages_produce_no_text(tmp_path):
     path = tmp_path / "blank.pdf"
     writer.write(path)
     assert personal_docs.extract_pdf_text(str(path)) == ""
+
+
+def test_whitespace_only_pdf_pages_are_skipped(tmp_path):
+    writer = PdfWriter()
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    for text in ("orchard", "   ", "harvest"):
+        page = writer.add_blank_page(width=300, height=300)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 20 200 Td ({text}) Tj ET".encode("ascii"))
+        page.replace_contents(stream)
+    path = tmp_path / "spaced.pdf"
+    writer.write(path)
+    assert personal_docs.extract_pdf_text(str(path)) == "orchard\n\nharvest"
