@@ -1852,13 +1852,22 @@ class DeepResearcher:
         except json.JSONDecodeError:
             pass
 
+        def recover_strings(fragment: str) -> List[str]:
+            items = []
+            for match in re.finditer(r'"(?:[^"\\]|\\.)*"', fragment):
+                try:
+                    items.append(json.loads(match.group()))
+                except json.JSONDecodeError:
+                    items.append(match.group()[1:-1])
+            return items
+
         # Handle truncated arrays — e.g. '["query one", "query two", "query thr'
         # Repair from the LAST array start so an echoed example array earlier
         # in the reply is not harvested into the real query set.
         last_start = text.rfind('[')
         truncated = last_start != -1 and ']' not in text[last_start:]
         if truncated:
-            complete_items = re.findall(r'"([^"]*)"', text[last_start:])
+            complete_items = recover_strings(text[last_start:])
             if complete_items:
                 logger.info(f"Repaired truncated JSON array: recovered {len(complete_items)} items")
                 return complete_items
@@ -1891,9 +1900,7 @@ class DeepResearcher:
         # Last resort: harvest quoted strings from the first array start
         arr_start = text.find('[')
         if arr_start != -1:
-            fragment = text[arr_start:]
-            # Find the last complete quoted string
-            complete_items = re.findall(r'"([^"]*)"', fragment)
+            complete_items = recover_strings(text[arr_start:])
             if complete_items:
                 logger.info(f"Repaired truncated JSON array: recovered {len(complete_items)} items")
                 return complete_items
