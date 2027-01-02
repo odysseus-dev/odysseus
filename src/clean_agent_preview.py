@@ -48,7 +48,12 @@ from src.tool_schemas import (
 from src.tool_types import ToolBlock
 from src.email_targets import AFTER_FAILED_MOVE, SelectionReview
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
-from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
+from src.tool_parsing import (
+    _parse_raw_openai_tool_call_json,
+    _strip_raw_openai_tool_call_json,
+    parse_tool_blocks,
+    strip_tool_blocks,
+)
 from src.text_scanning import iter_prefixed_token_matches
 from src.ajax_loop_helpers import (
     contains_detailed_sequence_request,
@@ -5133,7 +5138,7 @@ def document_draft_allowed(security):
 
 
 def question_events(card, *, run_id, call=None, proposed=(), settled=(), content='', reasoning='',
-                    route=()):
+                    route=(), replace_turn_draft=False):
     """End the turn on a question to the user, with the events and saved state of the main engine."""
     from src.agent_runtime.canonical_engine import _DEFERRED_NOTICE
     from src.agent_runtime.invocation import current_invocation
@@ -5162,7 +5167,10 @@ def question_events(card, *, run_id, call=None, proposed=(), settled=(), content
     question = str(card.get('question') or '').strip()
     if question:
         trace.append({'role': 'assistant', 'content': question})
-        events.append(event({'delta': ('\n\n' if content else '') + question}))
+        delta_payload = {'delta': ('\n\n' if content else '') + question}
+        if replace_turn_draft:
+            delta_payload.update(render_owner='streamed', replacement_scope='turn')
+        events.append(event(delta_payload))
     return [*events, event({'type': 'ask_user', 'data': card})], trace
 
 
@@ -8595,19 +8603,32 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if proposed and streamed_round_text:
                     replace_streamed_draft_on_finish = True
                 unexecutable_dsml_completion = False
+                wire_tools = request.get('tools') or ()
+                tools_allowed_on_wire = bool(wire_tools) and request.get('tool_choice') != 'none'
+                recovery_tools = wire_tools if tools_allowed_on_wire else ()
+                flat_json_prose = '"name"' in content and '"arguments"' in content
+                dsml_prose = 'DSML' in content
+                flat_json_recovery = flat_json_prose and tools_allowed_on_wire
                 if (not proposed and not _spec_direct_empty_menu
                         and _driver_round_kind != 'answer_directly'
-                        and 'DSML' in content):
+                        and (dsml_prose or flat_json_recovery)):
                     offered_by_canonical = {
                         canonical(schema['function']['name']): schema['function']['name']
-                        for schema in round_offered
+                        for schema in recovery_tools
                     }
-                    parsed_dsml_blocks = parse_tool_blocks(
-                        content,
-                        skip_fenced=True,
-                        additional_tool_names=offered_by_canonical.values(),
-                        additional_tool_schemas=round_offered,
-                    )
+                    if dsml_prose:
+                        parsed_dsml_blocks = parse_tool_blocks(
+                            content,
+                            skip_fenced=True,
+                            additional_tool_names=offered_by_canonical.values(),
+                            additional_tool_schemas=recovery_tools,
+                        )
+                    else:
+                        parsed_dsml_blocks = _parse_raw_openai_tool_call_json(
+                            content,
+                            additional_tool_names=offered_by_canonical.values(),
+                            skip_fenced=True,
+                        )
                     recovered = []
                     for index, block in enumerate(parsed_dsml_blocks):
                         actual_name = offered_by_canonical.get(canonical(block.tool_type))
@@ -8630,20 +8651,27 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     if recovered:
                         proposed = recovered
                     if parsed_dsml_blocks:
-                        content = strip_tool_blocks(
-                            content,
-                            skip_fenced=True,
-                            additional_tool_names=offered_by_canonical.values(),
-                        ).strip()
+                        if dsml_prose:
+                            content = strip_tool_blocks(
+                                content,
+                                skip_fenced=True,
+                                additional_tool_names=offered_by_canonical.values(),
+                            ).strip()
+                        else:
+                            content = _strip_raw_openai_tool_call_json(
+                                content,
+                                additional_tool_names=offered_by_canonical.values(),
+                                skip_fenced=True,
+                            ).strip()
                         replace_streamed_draft_on_finish = True
                         if recovered:
                             yield event({
                                 'type': 'tool_markup_recovery',
-                                'format': 'deepseek_dsml',
+                                'format': 'deepseek_dsml' if dsml_prose else 'flat_json',
                                 'round': round_number,
                                 'calls': len(recovered),
                             })
-                        else:
+                        elif dsml_prose:
                             unexecutable_dsml_completion = True
                 if not proposed and not round_offered and is_ajax_model(model) and '<tool_call' in content:
                     # Ajax wanted another tool in a step without tools. The markup is not an answer.
@@ -10177,10 +10205,20 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         record_tool_execution(executions, tool_event)
                         yield event(tool_event)
                         history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                        replace_question_draft = False
+                        if replace_streamed_draft_on_finish:
+                            if content:
+                                yield event({
+                                    'type': 'final_response', 'content': content,
+                                    'render_owner': 'streamed', 'replacement_scope': 'turn',
+                                })
+                            else:
+                                replace_question_draft = True
+                            replace_streamed_draft_on_finish = False
                         chunks, trace = question_events(
                             result['ask_user'], run_id=security.run_id, call=call, proposed=proposed,
                             settled=settled_calls, content=content, reasoning=round_reasoning,
-                            route=(endpoint_url, model))
+                            route=(endpoint_url, model), replace_turn_draft=replace_question_draft)
                         history.extend(trace)
                         for chunk in chunks:
                             yield chunk

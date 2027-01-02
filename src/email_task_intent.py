@@ -1,9 +1,13 @@
 """Semantic email-task scope; narrows capabilities, never grants permissions."""
 import json
+import math
+import os
 import time
 import copy
 import re
 from dataclasses import dataclass, replace
+
+import httpx
 
 
 @dataclass(frozen=True)
@@ -23,7 +27,7 @@ _DEPENDENCIES = {
     'contacts': {'resolve_contact', 'manage_contact'},
     'documents': {'search_documents', 'read_document'},
 }
-_DRAFT_TOOLS = {'ask_user', 'update_plan', 'draft_email', 'draft_email_reply',
+_DRAFT_TOOLS = {'update_plan', 'draft_email', 'draft_email_reply',
                 'ai_draft_email_reply', 'create_document', 'update_document',
                 'edit_document', 'suggest_document'}
 _OPEN_EDITOR_TOOLS = {'manage_documents', 'create_document', 'update_document',
@@ -115,13 +119,20 @@ def parse_email_task_intent(value):
 
 
 def scope_email_tools(schemas, intent, *, active_editor=False):
+    if intent.needs_clarification:
+        # Missing essential content: offer only clarification and read lookups.
+        # Draft/send/editor mutations stay withheld until the user supplies it.
+        allowed = {tool for dependency in intent.dependencies
+                   for tool in _DEPENDENCIES[dependency]}
+        allowed.add('ask_user')
+        allowed.discard('manage_contact')
+        return [schema for schema in schemas
+                if schema['function']['name'].removeprefix('mcp__email__') in allowed]
     if intent.operation == 'read' and intent.dependencies:
         allowed = {tool for dependency in intent.dependencies
                    for tool in _DEPENDENCIES[dependency]}
         if active_editor and intent.dependencies:
             allowed.update(_OPEN_EDITOR_TOOLS)
-        if intent.needs_clarification:
-            allowed.add('ask_user')
         return [schema for schema in schemas
                 if schema['function']['name'].removeprefix('mcp__email__') in allowed]
     if intent.operation not in {'draft', 'revise'}:
@@ -132,8 +143,6 @@ def scope_email_tools(schemas, intent, *, active_editor=False):
     allowed.discard('manage_contact')
     if active_editor:
         allowed.update(_OPEN_EDITOR_TOOLS)
-    if not intent.needs_clarification:
-        allowed.discard('ask_user')
     if intent.destination != 'mailbox':
         allowed.difference_update({'draft_email', 'draft_email_reply', 'ai_draft_email_reply'})
     if not active_editor:
@@ -206,6 +215,17 @@ EMAIL_TASK_RESPONSE_FORMAT = {
 }
 
 
+def email_intent_timeout_seconds() -> float:
+    raw = os.getenv("ODYSSEUS_EMAIL_INTENT_TIMEOUT", "180")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 180.0
+    if not math.isfinite(value) or value <= 0:
+        return 180.0
+    return max(5.0, min(value, 300.0))
+
+
 async def classify_email_task(client, *, endpoint_url, headers, model, history,
                               supplied_context=None, accounting=None):
     # Use conversational text only, not retrieved pages or tool outputs. Keep
@@ -236,7 +256,9 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
     if len(payload.encode('utf-8')) > CLASSIFIER_CONTEXT_BYTES:
         raise ValueError('Email task context exceeds classifier budget')
     started = time.monotonic()
-    response = await client.post(endpoint_url, headers=headers, timeout=20, json={
+    timeout_seconds = email_intent_timeout_seconds()
+    response = await client.post(endpoint_url, headers=headers,
+                                 timeout=httpx.Timeout(timeout_seconds, connect=min(10.0, timeout_seconds)), json={
         'model': model, 'stream': False, 'temperature': 0, 'max_tokens': 500,
         'chat_template_kwargs': {'enable_thinking': False},
         'response_format': EMAIL_TASK_RESPONSE_FORMAT,
@@ -278,6 +300,12 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
             'Clarification is needed only for essential missing content, not optional subject, '
             'signature, recipient address for an unsent draft, or permission to start writing. '
             'Do not ask again for a recipient or content already provided in the conversation. '
+            'A supplied email address fills the recipient directly; do not add contacts for it. '
+            'For revision, edit the existing draft instead of creating another; keep its '
+            'operation, destination and dependencies. Send requires words like send or deliver; '
+            'drafting or preparing a reply is not send. A reply to a clarification question '
+            'completes the earlier task and inherits its operation, destination and dependencies '
+            'unless the user changes or cancels it. '
             'For a multi-step task, operation is the FINAL requested outcome, not the first '
             'step. Retrieving an unseen email and drafting a reply is draft with email dependency. '
             'Researching then drafting is draft with web dependency. Read is only for reading '
