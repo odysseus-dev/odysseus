@@ -44,7 +44,49 @@ _INSPECT_MEDIA_ARGUMENTS = {
     "export_path", "export", "observe", "time_range", "timing",
     "frames_per_page", "queries",
 }
-_WHISPER_MODELS: dict[str, object] = {}
+_WHISPER_MODELS: dict[tuple[str, str, str], object] = {}
+
+
+def _whisper_device() -> tuple[str, str]:
+    """Pick the fastest device faster-whisper can load on this machine."""
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda", "float16"
+    except Exception:
+        pass
+    return "cpu", "int8"
+
+
+def _whisper_model_key(model_name: str) -> tuple[str, str, str]:
+    device, compute_type = _whisper_device()
+    return model_name, device, compute_type
+
+
+def _load_whisper_model(model_name: str):
+    key = _whisper_model_key(model_name)
+    model = _WHISPER_MODELS.get(key)
+    if model is not None:
+        return model
+    from faster_whisper import WhisperModel
+
+    device, compute_type = key[1], key[2]
+    try:
+        model = WhisperModel(model_name, device=device, compute_type=compute_type)
+    except Exception:
+        if device == "cpu":
+            raise
+        key = (model_name, "cpu", "int8")
+        model = _WHISPER_MODELS.get(key)
+        if model is None:
+            model = WhisperModel(model_name, device="cpu", compute_type="int8")
+            _WHISPER_MODELS[key] = model
+        return model
+    _WHISPER_MODELS[key] = model
+    return model
+
+
 _WHISPER_LANGUAGE_ALIASES = {
     "auto": "",
     "automatic": "",
@@ -2254,11 +2296,7 @@ class TranscribeMediaTool:
                     }
 
         def _transcribe() -> tuple[list, object]:
-            model = _WHISPER_MODELS.get(model_name)
-            if model is None:
-                from faster_whisper import WhisperModel
-                model = WhisperModel(model_name, device="cpu", compute_type="int8")
-                _WHISPER_MODELS[model_name] = model
+            model = _load_whisper_model(model_name)
             kwargs = {
                 "language": language,
                 "beam_size": 5,

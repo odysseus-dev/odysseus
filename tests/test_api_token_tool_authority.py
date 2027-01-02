@@ -111,7 +111,7 @@ async def test_delegated_adjacent_tools_cannot_read_workspace(tmp_path, monkeypa
     monkeypatch.setattr(ocr_engine, "extract_image_text", ocr)
     monkeypatch.setattr(PdfExtractTool, "_positioned_table_evidence", staticmethod(lambda *args: ""))
     monkeypatch.setattr(PdfExtractTool, "_local_text_evidence", staticmethod(pdf))
-    monkeypatch.setitem(media_tools._WHISPER_MODELS, "tiny", Whisper())
+    monkeypatch.setitem(media_tools._WHISPER_MODELS, media_tools._whisper_model_key("tiny"), Whisper())
     args = {"path": "/workspace/secret.png"}
     if tool == "pdf_extract":
         args = {"url": "/workspace/secret.pdf", "query": "fixture"}
