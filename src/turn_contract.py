@@ -1027,14 +1027,73 @@ def creation_container_tool(message: str) -> str | None:
     return 'manage_tasks' if re.match(r'(?:task|automation|scheduled)', container) else 'manage_notes'
 
 
+# "then" after "and" or "then" belongs to the same step, and reading it again
+# made a long run of "then then then" quadratic.
+_NEXT_REQUEST = re.compile(
+    r"([;\n]|[.!?]\s+|(?:\band|(?<!\band\s)(?<!\bthen\s)\bthen)\s+(?=" + _ACTION_REQUEST + r"))", re.I)
+_WEB_SEARCH_FOR = re.compile(
+    r"^(?P<lead>\s*" + _REQUEST_PREFIX + r")(?:"
+    r"(?:search|browse|check|look)\s+(?:(?:on|in|through)\s+)?(?:(?:the\s+)?(?:web|internet)|online)\s+(?:for|about)"
+    r"|(?:do|run|perform)\s+an?\s+(?:quick\s+)?(?:web|internet|online)\s+search\s+(?:for|about|on)"
+    # An article or question word makes "google" a verb. "Google Calendar" stays a product.
+    r"|google(?=\s+(?:the|an?|some|how|what|which|who|when|where|why)\b)"
+    r"|(?:请|帮我|麻烦你?)*(?:在)?(?:上网|网上|联网)(?:搜索|搜一下|查一下|查找|查询|搜|查|找)(?:一下)?"
+    r")\s*(?P<query>\S.*)$",
+    re.I | re.S,
+)
+_LOOK_UP = re.compile(r"^\s*" + _REQUEST_PREFIX + r"(?:look\s+(?:up|for)|search\s+for|find)\s+(?=\S)", re.I)
+_ON_THE_WEB = re.compile(r"\b(?:online|(?:on|from)\s+the\s+(?:web|internet))[\s.!?]*$", re.I)
+_NAMES_THE_WEB = re.compile(r"web|internet|online|google|上网|网上|联网", re.I)
+
+
+def _web_query(clause: str) -> tuple[str, str] | None:
+    """Split an explicit web search into its lead and what it looks for."""
+    if match := _WEB_SEARCH_FOR.match(clause):
+        return match["lead"], match["query"]
+    lead, place = _LOOK_UP.match(clause), _ON_THE_WEB.search(clause)
+    if not lead or not place or place.start() <= lead.end():
+        return None
+    query = clause[lead.end():place.start()]
+    # "Find my note about it online" still names the user's own store.
+    return None if names_personal_store(query) else ("", query)
+
+
+@lru_cache(maxsize=16)
+def _without_web_queries(text: str) -> str:
+    """Hide the product nouns in what an explicit web search looks for.
+
+    Where to search is an instruction; what to search for is data. "Search the
+    internet for the best calendar app" names the web, so "calendar" must not
+    route the turn to the calendar. Later requests in the message are kept.
+    """
+    if not _NAMES_THE_WEB.search(text):
+        return text
+    parts = _NEXT_REQUEST.split(text)
+    for index in range(0, len(parts), 2):
+        found = _web_query(parts[index])
+        if found is None or "://" in found[1]:
+            continue
+        lead, query = found
+        masked = query
+        for family, pattern in _FAMILY_WORDS.items():
+            if family != "search_browser":
+                masked = re.sub(pattern, "something", masked, flags=re.I)
+        if classify_tool_intent(masked).category not in {"", "web"}:
+            masked = "something "
+        if masked != query:
+            parts[index] = f"{lead}search the web for {masked}"
+    return "".join(parts)
+
+
 _WEB_SEARCH_CLAUSE = re.compile(
     r"^\s*" + _REQUEST_PREFIX + r"(?:search|look\s+up|find|check)\b"
     r"(?=[^\n]*\b(?:online|the\s+(?:web|internet))(?:\s+(?:for|about|to)\b|\s*(?:[,:.]|$)))",
     re.I,
 )
 _CREATE_RECORD_CLAUSE = re.compile(
-    r"^\s*" + _REQUEST_PREFIX + r"(?:create|write|draft|make)\s+"
+    r"^\s*" + _REQUEST_PREFIX + r"(?:(?:create|write|draft|make)\s+"
     r"(?:(?:me|a|an|the|new|short|brief|quick|simple|detailed|summary|report)\s+){0,5}"
+    r"|save\s+(?:\S+\s+){1,4}?(?:as|to|in|into)\s+(?:(?:a|an|my|new)\s+){1,2})"
     r"(?P<record>documents?|docs?|notes?)\b",
     re.I,
 )
@@ -1049,8 +1108,7 @@ def web_search_then_create_families(message: str) -> frozenset[str]:
     text = _normalize_request_lead(message)
     if lead := _CONVERSATIONAL_ACTION_LEAD.fullmatch(text):
         text = lead["request"]
-    search, *rest = re.split(
-        r"[;\n]|[.!?]\s+|\b(?:and|then)\s+(?=" + _ACTION_REQUEST + r")", text, flags=re.I)
+    search, *rest = _NEXT_REQUEST.split(text)[::2]
     if not _WEB_SEARCH_CLAUSE.match(search) or names_personal_store(search):
         return frozenset()
     records = [match["record"].lower() for clause in rest
@@ -1194,7 +1252,7 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
     Full matching intentionally excludes compound instructions, sends, and
     mailbox-content requests. Account discovery needs only local metadata.
     """
-    message = _routing_email_scope(editor_request_instructions(message))
+    message = _without_web_queries(_routing_email_scope(editor_request_instructions(message)))
     raw_text = str(message or "").strip()
     if inline_text_transformation(raw_text):
         return frozenset()
@@ -3259,7 +3317,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
     Do not invent identifiers, resolve relative dates, extract a read from a
     compound request, or turn a summary/search into an obligatory operation.
     """
-    return _required_read_operation_for_request(message, history)
+    return _required_read_operation_for_request(_without_web_queries(str(message or "")), history)
 
 
 def _required_read_operation_for_request(
@@ -4957,6 +5015,14 @@ _PERSONAL_STORE_SUBJECT = re.compile(
 )
 
 
+# "Search my email for the online course" looks in the mailbox, not online.
+_SEARCH_OWN_STORE = re.compile(
+    r"^\s*" + _REQUEST_PREFIX + r"(?:search|look|check|browse|scan)\s+(?:(?:in|on|at|through)\s+)?"
+    rf"(?:my|our)\s+(?:\w+\s+){{0,2}}{_PERSONAL_STORE_NOUNS}\s+for\b",
+    re.I,
+)
+
+
 _PERSONAL_STORE_FAMILY = (
     (("email", "emails", "mail", "mails", "inbox", "mailbox"), "email"),
     (("calendar", "calender", "event", "events", "appointment", "appointments",
@@ -5096,7 +5162,7 @@ _MAILBOX_LOCATION_REPLY = re.compile(
 
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
-    message = _routing_email_scope(editor_request_instructions(message))
+    message = _without_web_queries(_routing_email_scope(editor_request_instructions(message)))
     raw_text = str(message or "").strip()
     text = _normalize_request_lead(message)
     if lead := _CONVERSATIONAL_ACTION_LEAD.fullmatch(text):
@@ -5239,6 +5305,7 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
             text,
             re.I,
         )
+        and not _SEARCH_OWN_STORE.match(text)
     ):
         # Explicitly asking Odysseus to look online is sufficient web intent,
         # including referential follow-ups such as "Can you look online?".
