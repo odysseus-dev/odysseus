@@ -1,0 +1,6 @@
+# Specs Maintenance Checkpoints
+
+Append one entry only after a latest upstream `dev` reconciliation and its validation are complete. Each entry records the durable comparison basis for the next run; detailed scratch notes and environment-specific paths do not belong here.
+
+- 2026-08-25: reconciled against upstream `dev` commit `e71f8ceb653aeca7ce39d98bd7c2b98a152c3291` (author date 2026-08-25 10:26:18 +0100, `chore(release): align dev version with 1.0.3 (#6168)`). Bootstrapped 61 spec Markdown files (27 stamped `dev@e71f8ce`), replacing `specs/architecture-runtime-inventory.md`. Validation: not recorded in commit. Spec update commit: `7026cf40b5f96f166f6b76e4236527d7dce243b1`.
+- 2026-10-15: reconciled against upstream `dev` commit `c74f4756796a48780f02b2ca913528c013d9c60a` (author date 2026-10-15 13:08:58 +0300, `fix(upload): honor no-login mode after account setup (#6528)`), including the preceding `86b886c611338282af6d4a717246ea4e256f58df` (author date 2026-10-14 00:15:21 +0200, `feat(skills): remote-only tag hides skills from local endpoints (#6693)`) pass. Twenty-nine spec files were updated, including adding `specs/model-providers/featherless.md`. Validation: not recorded in commit. Spec update commit: `bead6a6797ff466005220002616953334a737db3`.
