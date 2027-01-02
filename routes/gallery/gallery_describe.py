@@ -5,8 +5,21 @@ import logging
 import random
 from pathlib import Path
 from typing import Optional
+from weakref import WeakKeyDictionary
 
 logger = logging.getLogger(__name__)
+
+_DESCRIBE_CONCURRENCY = 4
+_DESCRIBE_SEMAPHORES: "WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = WeakKeyDictionary()
+
+
+def _describe_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _DESCRIBE_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_DESCRIBE_CONCURRENCY)
+        _DESCRIBE_SEMAPHORES[loop] = sem
+    return sem
 
 # Thinking models spend part of the budget before they answer.
 DESCRIBE_MAX_TOKENS = 2000
@@ -67,24 +80,37 @@ def resolve_models(model: str, owner: Optional[str]) -> list:
     settings = _load_vl_settings()
     if not settings.get("vision_enabled", True):
         raise VisionDisabled()
+    allowed = allowed_models_for_owner(owner)
     model = (model or "").strip()
     if model:
         try:
             route = _resolve_vl_model(model, owner=owner)
         except ValueError:
             raise ModelNotFound() from None
-        if not is_model_allowed(route[1], allowed_models_for_owner(owner)):
+        if not is_model_allowed(route[1], allowed):
             raise ModelNotFound()
-        if not model_supports_vision(route[1], route[0]):
+        if not model_supports_vision(route[1], route[0], owner=owner):
             raise NotAVisionModel()
         return [route]
-    fallbacks = resolve_vision_fallback_candidates(owner=owner)
+    candidates = []
     try:
-        return [_resolve_vl_model(settings.get("vision_model", ""), owner=owner), *fallbacks]
+        candidates.append(_resolve_vl_model(settings.get("vision_model", ""), owner=owner))
     except ValueError:
-        if fallbacks:
-            return fallbacks
-        raise NoVisionModel() from None
+        pass
+    candidates.extend(resolve_vision_fallback_candidates(owner=owner))
+    routes = []
+    seen = set()
+    for route in candidates:
+        if not is_model_allowed(route[1], allowed):
+            continue
+        key = (route[0], route[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        routes.append(route)
+    if not routes:
+        raise NoVisionModel()
+    return routes
 
 
 def estimate_cost(photos: int, model: str, owner: Optional[str]) -> Optional[float]:
@@ -100,11 +126,36 @@ def estimate_cost(photos: int, model: str, owner: Optional[str]) -> Optional[flo
     return estimate_cost_usd(name, photos * 1500, photos * 400, url)
 
 
+_ALLOWED_PIL_FORMATS = frozenset({"JPEG", "PNG", "GIF", "WEBP"})
+
+
+def _encode_gallery_image(path: Path) -> str:
+    """Validate format, pixel limit, and pixel decode before base64 encoding."""
+    from PIL import Image
+    from src.document_processor import encode_image_data_url
+
+    max_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None) or 89_478_485
+    try:
+        with Image.open(path) as img:
+            if (img.format or "").upper() not in _ALLOWED_PIL_FORMATS:
+                raise UnsupportedImage()
+            if img.width * img.height > max_pixels:
+                raise UnsupportedImage()
+            img.load()
+    except FileNotFoundError:
+        raise
+    except UnsupportedImage:
+        raise
+    except (Image.DecompressionBombError, OSError, SyntaxError, ValueError):
+        raise UnsupportedImage() from None
+    data_url, _ = encode_image_data_url(str(path), _IMAGE_FORMATS[path.suffix.lower()])
+    return data_url
+
+
 async def describe_image(
     path: Path, owner: Optional[str], model: str = "", again: bool = False,
 ) -> tuple[str, str]:
     """Return (description, model that wrote it), or raise a DescribeError."""
-    from src.document_processor import encode_image_data_url
     from src.llm_core import llm_call_async
     from src.model_context import is_local_endpoint
     from src.text_helpers import strip_think
@@ -112,29 +163,30 @@ async def describe_image(
     if not can_describe(path.name):
         raise UnsupportedImage()
     routes = await asyncio.to_thread(resolve_models, model, owner)
-    data_url, _ = await asyncio.to_thread(
-        encode_image_data_url, str(path), _IMAGE_FORMATS[path.suffix.lower()])
-    messages = [{"role": "user", "content": [
-        {"type": "text", "text": DESCRIBE_PROMPT},
-        {"type": "image_url", "image_url": {"url": data_url}},
-    ]}]
     # Identical requests are answered from a cache, so a redo needs its own temperature.
     temperature = round(random.uniform(0.4, 0.9), 4) if again else 0.2
     error: DescribeError = DescribeError()
-    for url, name, headers in routes:
-        try:
-            answer = await llm_call_async(
-                url, name, messages, headers=headers, timeout=DESCRIBE_TIMEOUT,
-                max_tokens=DESCRIBE_MAX_TOKENS, temperature=temperature,
-                # A local thinking model takes minutes per photo and can run out of budget.
-                thinking_mode="off" if is_local_endpoint(url) else None,
-            )
-        except Exception as exc:
-            logger.warning("Gallery description with %s failed (%s)", name, type(exc).__name__)
-            continue
-        text = strip_think(answer or "").strip()
-        if text:
-            return text, name
-        logger.warning("Gallery description with %s came back empty", name)
-        error = EmptyAnswer()
+    async with _describe_semaphore():
+        data_url = await asyncio.to_thread(_encode_gallery_image, path)
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": DESCRIBE_PROMPT},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ]}]
+        for url, name, headers in routes:
+            local = await asyncio.to_thread(is_local_endpoint, url)
+            try:
+                answer = await llm_call_async(
+                    url, name, messages, headers=headers, timeout=DESCRIBE_TIMEOUT,
+                    max_tokens=DESCRIBE_MAX_TOKENS, temperature=temperature,
+                    # A local thinking model takes minutes per photo and can run out of budget.
+                    thinking_mode="off" if local else None,
+                )
+            except Exception as exc:
+                logger.warning("Gallery description with %s failed (%s)", name, type(exc).__name__)
+                continue
+            text = strip_think(answer or "").strip()
+            if text:
+                return text, name
+            logger.warning("Gallery description with %s came back empty", name)
+            error = EmptyAnswer()
     raise error

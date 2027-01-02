@@ -1,5 +1,6 @@
 # app.py — slim orchestrator
 import os
+import re
 import sys
 
 # A directly executed script is replayed by multiprocessing's spawn bootstrap
@@ -268,11 +269,14 @@ _TIMEOUT_EXEMPT_PREFIXES = (
 )
 
 
+_GALLERY_DESCRIBE_PATH_RE = re.compile(r"^/api/gallery/[^/]+/describe$")
+
+
 class _RequestTimeoutMiddleware(_BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path or ""
         # The image id comes first in a gallery path, so a prefix can't name this route.
-        describes_photo = path.startswith("/api/gallery/") and path.endswith("/describe")
+        describes_photo = request.method == "POST" and bool(_GALLERY_DESCRIBE_PATH_RE.match(path))
         if describes_photo or any(path.startswith(p) for p in _TIMEOUT_EXEMPT_PREFIXES):
             return await call_next(request)
         try:

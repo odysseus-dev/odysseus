@@ -156,6 +156,7 @@ let _items = [];
 let _total = 0;
 let _totalTagged = 0;
 let _totalDescribed = 0;
+let _activeDescribeRun = null;
 
 // Update the "X/Y tagged" badge in the AI-tagging settings header.
 function _updateTagCount() {
@@ -1556,6 +1557,7 @@ function _openDetail(img) {
     }
   }
 
+  detail.dataset.imageId = String(img.id);
   detail.innerHTML = `
     <div class="gallery-detail-header">
       <button class="gallery-detail-back" id="gallery-detail-back">&larr; Back</button>
@@ -1921,25 +1923,36 @@ function _openDetail(img) {
       if (getComputedStyle(stage).position === 'static') stage.style.position = 'relative';
       stage.appendChild(overlay);
     }
+    const wasInItems = _items.some(item => item.id === img.id);
     btn.disabled = true;
     try {
       const model = document.getElementById('gallery-describe-model')?.value || '';
       const url = describing
-        ? `${API_BASE}/api/gallery/${img.id}/describe?force=1&model=${encodeURIComponent(model)}`
-        : `${API_BASE}/api/gallery/${img.id}/ocr?mode=${encodeURIComponent(mode)}`;
+        ? `${API_BASE}/api/gallery/${encodeURIComponent(img.id)}/describe?force=1&model=${encodeURIComponent(model)}`
+        : `${API_BASE}/api/gallery/${encodeURIComponent(img.id)}/ocr?mode=${encodeURIComponent(mode)}`;
       const res = await fetch(url, {
         method: 'POST', credentials: 'same-origin',
       });
-      const data = await res.json();
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
       cleanup();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'no answer');
-      if (!img.caption) _totalDescribed++;
-      img.caption = data.caption || data.text || '';
-      img.caption_model = data.model || '';
+      if (!res.ok || !data.ok) throw new Error(data.error || data.detail || res.statusText || 'no answer');
+      const nextCaption = data.caption || data.text || '';
+      const current = _items.find(item => item.id === img.id);
+      const target = current || (!wasInItems ? img : null);
+      const hadCaption = Boolean(target ? target.caption : img.caption);
+      if (!hadCaption && nextCaption && target) _totalDescribed++;
+      if (current) current.caption = nextCaption;
+      img.caption = nextCaption;
       _updateDescribedCount();
-      _renderGrid(); // a photo's label in the grid can come from its caption
+      if (_open && document.getElementById('gallery-modal')) {
+        _renderGrid(); // a photo's label in the grid can come from its caption
+      }
       uiModule.showToast(describing ? 'Description added' : mode === 'local' ? 'Local OCR text added' : 'VL OCR text added');
-      _openDetail(img);
+      const detailEl = document.getElementById('gallery-detail');
+      if (_open && target && detailEl && detailEl.style.display !== 'none' && detailEl.dataset.imageId === String(img.id)) {
+        _openDetail(target);
+      }
     } catch (e2) {
       cleanup();
       uiModule.showError(`${describing ? 'Description' : 'OCR'} failed: ${e2.message || e2}`);
@@ -2842,15 +2855,14 @@ export function openGallery() {
     .then(data => describeModel.append(...describeModelIds(data.items).map(id => new Option(id, id))))
     .catch(() => {}); // the Settings model still works
 
-  let _describing = false;
-  let _describeCancelled = false;
   const describeAllBtn = document.getElementById('gallery-describe-all-btn');
   const _describeAllHTML = describeAllBtn.innerHTML;
   describeAllBtn.addEventListener('click', async () => {
     const statusEl = document.getElementById('gallery-describe-status');
     // While a run is active this button acts as Cancel.
-    if (_describing) {
-      _describeCancelled = true;
+    if (_activeDescribeRun) {
+      _activeDescribeRun.cancelled = true;
+      _activeDescribeRun.controller?.abort();
       statusEl.textContent = describeAllBtn.textContent = 'Cancelling…';
       describeAllBtn.disabled = true;
       return;
@@ -2862,14 +2874,14 @@ export function openGallery() {
     const model = describeModel.value;
     const params = new URLSearchParams({ model });
     if (_activeAlbum) params.set('album_id', _activeAlbum);
-    let queue;
+    let queue = {};
     describeAllBtn.disabled = true;
     try {
       const r = await fetch(`${API_BASE}/api/gallery/describe-batch?${params}`, {
         method: 'POST', credentials: 'same-origin',
       });
-      queue = await r.json();
-      if (!queue.ok) throw new Error(queue.error || 'could not list the photos');
+      try { queue = await r.json(); } catch (_) {}
+      if (!r.ok || !queue.ok) throw new Error(queue.error || queue.detail || r.statusText || 'could not list the photos');
     } catch (e) {
       uiModule.showError(`Description failed: ${e.message || e}`);
       return;
@@ -2886,40 +2898,54 @@ export function openGallery() {
         + formatBatchVisionCost(queue.estimated_cost_usd),
       { confirmText: 'Describe All' }
     )) return;
+    if (!_open || _activeDescribeRun) return;
 
     const bar = document.getElementById('gallery-describe-bar');
     const progEl = document.getElementById('gallery-describe-progress');
     bar.style.display = '';
     progEl.style.width = '0%';
     statusEl.textContent = `Describing 1/${total}`;
-    _describing = true;
-    _describeCancelled = false;
+    const run = { cancelled: false, controller: new AbortController() };
+    _activeDescribeRun = run;
     describeAllBtn.classList.add('active', 'gallery-tag-cancelling');
     describeAllBtn.textContent = 'Cancel';
 
-    let done = 0, failed = 0, lastError = '';
+    let done = 0, failed = 0, skipped = 0, lastError = '';
     for (const id of queue.image_ids) {
-      if (_describeCancelled) break;
+      if (run.cancelled || !_open) break;
       try {
-        const r = await fetch(`${API_BASE}/api/gallery/${id}/describe?model=${encodeURIComponent(model)}`, {
-          method: 'POST', credentials: 'same-origin',
+        const r = await fetch(`${API_BASE}/api/gallery/${encodeURIComponent(id)}/describe?model=${encodeURIComponent(model)}`, {
+          method: 'POST', credentials: 'same-origin', signal: run.controller.signal,
         });
-        const d = await r.json();
-        if (!d.ok) { failed++; lastError = d.error || ''; }
-      } catch (_) { failed++; }
+        let d = {};
+        try { d = await r.json(); } catch (_) {}
+        if (!r.ok || !d.ok) {
+          failed++;
+          lastError = d.error || d.detail || r.statusText || '';
+        } else if (d.skipped) {
+          skipped++;
+        }
+      } catch (err) {
+        if (run.cancelled || err?.name === 'AbortError') break;
+        failed++;
+      }
       done++;
+      const described = done - failed - skipped;
       progEl.style.width = `${Math.round((done / total) * 100)}%`;
-      statusEl.textContent = `Described ${done - failed}/${total}${failed ? ` — ${failed} failed` : ''}`;
+      statusEl.textContent = `Described ${described}/${total}${skipped ? ` (${skipped} skipped)` : ''}${failed ? ` — ${failed} failed` : ''}`;
     }
 
-    _describing = false;
+    if (_activeDescribeRun === run) _activeDescribeRun = null;
+    if (!describeAllBtn.isConnected) return;
     describeAllBtn.disabled = false;
     describeAllBtn.classList.remove('active', 'gallery-tag-cancelling');
     describeAllBtn.innerHTML = _describeAllHTML;
-    setTimeout(() => { if (!_describing) bar.style.display = 'none'; }, 3000);
+    setTimeout(() => { if (!_activeDescribeRun && bar.isConnected) bar.style.display = 'none'; }, 3000);
+    if (!_open) return;
     await _fetchLibrary(false);
+    const described = done - failed - skipped;
     if (failed && failed === done) uiModule.showError(`Description failed: ${lastError || 'no answer'}`);
-    else uiModule.showToast(`Described ${done - failed} photo${done - failed === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''}`);
+    else uiModule.showToast(`Described ${described} photo${described === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped` : ''}${failed ? `, ${failed} failed` : ''}`);
   });
 
   const clearCaptionsBtn = document.getElementById('gallery-clear-captions-btn');
@@ -3486,6 +3512,7 @@ function _doCloseGallery() {
     return;
   }
   _open = false;
+  if (_activeDescribeRun) { _activeDescribeRun.cancelled = true; _activeDescribeRun.controller?.abort(); _activeDescribeRun = null; }
   _searchDebounce.cancel();
   if (_galleryResizeHandler) {
     window.removeEventListener('resize', _galleryResizeHandler);

@@ -3639,6 +3639,16 @@ def setup_gallery_routes() -> APIRouter:
         finally:
             db.close()
 
+    def _active_owned_image(db, image_id: str, user: Optional[str]) -> GalleryImage:
+        q = db.query(GalleryImage).filter(
+            GalleryImage.id == image_id,
+            GalleryImage.is_active == True,
+        )
+        img = _owner_filter(q, user).first()
+        if not img:
+            raise HTTPException(404, "Image not found")
+        return img
+
     @router.post("/api/gallery/{image_id}/describe")
     async def describe_gallery_image(
         request: Request,
@@ -3650,7 +3660,7 @@ def setup_gallery_routes() -> APIRouter:
         user = get_current_user(request)
         db = SessionLocal()
         try:
-            img = _get_or_404_image(db, image_id, user)
+            img = _active_owned_image(db, image_id, user)
             if img.caption and not force:
                 return {"ok": True, "skipped": True, "caption": img.caption}
             path = _gallery_image_path(img.filename)
@@ -3662,6 +3672,8 @@ def setup_gallery_routes() -> APIRouter:
         # No database session is held while the model works: it can take minutes.
         try:
             text, model_name = await describe_image(path, user, model=model, again=force)
+        except FileNotFoundError:
+            raise HTTPException(404, "Image file not found") from None
         except DescribeError as err:
             return {"ok": False, "error": type(err).message}
         except Exception:
@@ -3670,7 +3682,7 @@ def setup_gallery_routes() -> APIRouter:
 
         db = SessionLocal()
         try:
-            img = _get_or_404_image(db, image_id, user)
+            img = _active_owned_image(db, image_id, user)
             if img.caption and not force:
                 # Someone added a caption in the meantime. Keep theirs.
                 return {"ok": True, "skipped": True, "caption": img.caption}

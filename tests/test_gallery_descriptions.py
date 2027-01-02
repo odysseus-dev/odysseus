@@ -298,3 +298,62 @@ def test_clearing_leaves_other_users_alone(gallery):
 def test_the_library_counts_described_photos(gallery):
     data = gallery.get("/api/gallery/library").json()
     assert (data["total"], data["total_described"]) == (3, 1)
+
+
+def test_model_supports_vision_receives_owner(models, monkeypatch):
+    seen = []
+
+    def check(name, url="", owner=None):
+        seen.append((name, url, owner))
+        return "vl" in name
+
+    monkeypatch.setattr(chat_helpers, "model_supports_vision", check)
+    assert describe.resolve_models("spare-vl", "alice") == [SPARE]
+    assert seen == [("spare-vl", SPARE[0], "alice")]
+
+
+def test_default_and_fallback_models_respect_owner_allowlist_and_dedupe(models, monkeypatch):
+    monkeypatch.setattr(endpoint_resolver, "resolve_vision_fallback_candidates", lambda owner=None: [MAIN, SPARE])
+    assert describe.resolve_models("", "alice") == [MAIN, SPARE]
+
+    monkeypatch.setattr(model_policy, "allowed_models_for_owner", lambda owner, **k: frozenset({"spare-vl"}))
+    assert describe.resolve_models("", "alice") == [SPARE]
+
+    monkeypatch.setattr(model_policy, "allowed_models_for_owner", lambda owner, **k: frozenset())
+    with pytest.raises(describe.NoVisionModel):
+        describe.resolve_models("", "alice")
+
+
+def test_corrupt_image_bytes_are_refused_before_calling_vision_model(models, answers, tmp_path):
+    bad = tmp_path / "broken.png"
+    bad.write_bytes(b"not a real png image")
+    with pytest.raises(describe.UnsupportedImage):
+        asyncio.run(describe.describe_image(bad, "alice"))
+    assert answers[1] == []
+
+
+def test_soft_deleted_photo_is_not_found_by_describe(gallery, models, answers):
+    db = gallery_routes.SessionLocal()
+    try:
+        img = db.query(GalleryImage).filter(GalleryImage.id == "new").first()
+        img.is_active = False
+        db.commit()
+    finally:
+        db.close()
+    assert gallery.post("/api/gallery/new/describe").status_code == 404
+    assert answers[1] == []
+
+
+def test_missing_image_file_raises_file_not_found_not_unsupported_image(models, answers, tmp_path):
+    missing = tmp_path / "gone.png"
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(describe.describe_image(missing, "alice"))
+    assert answers[1] == []
+
+
+def test_app_timeout_exemption_matches_only_single_segment_describe_path():
+    import app as app_mod
+
+    assert app_mod._GALLERY_DESCRIBE_PATH_RE.match("/api/gallery/abc123/describe")
+    assert not app_mod._GALLERY_DESCRIBE_PATH_RE.match("/api/gallery/a/b/describe")
+    assert not app_mod._GALLERY_DESCRIBE_PATH_RE.match("/api/gallery/describe")
