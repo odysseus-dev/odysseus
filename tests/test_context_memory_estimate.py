@@ -159,3 +159,48 @@ def test_the_scan_reads_downloaded_models(tmp_path):
 
 def test_a_missing_folder_gives_no_layout(tmp_path):
     assert layout_from_folder(str(tmp_path / "absent")) == {}
+
+
+def test_hybrid_layer_types_and_jamba_period_exclude_recurrent_layers_from_kv():
+    qwen_hybrid = {
+        "num_hidden_layers": 16,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 4,
+        "hidden_size": 2048,
+        "layer_types": ["linear_attention"] * 12 + ["full_attention"] * 4,
+    }
+    jamba_hybrid = {
+        "num_hidden_layers": 8,
+        "num_attention_heads": 8,
+        "num_key_value_heads": 2,
+        "hidden_size": 1024,
+        "attn_layer_period": 4,
+        "attn_layer_offset": 1,
+    }
+
+    assert layout_from_config(qwen_hybrid)["kv_values_per_token"] == 4 * 2 * 4 * 128
+    assert layout_from_config(jamba_hybrid)["kv_values_per_token"] == 2 * 2 * 2 * 128
+
+
+def test_gguf_mla_metadata_matches_deepseek_compressed_kv_layout():
+    deepseek_gguf = gguf(
+        deepseek2__block_count=61,
+        deepseek2__context_length=163840,
+        deepseek2__embedding_length=7168,
+        deepseek2__attention__head_count=128,
+        deepseek2__attention__head_count_kv=128,
+        deepseek2__attention__kv_lora_rank=512,
+        deepseek2__rope__dimension_count=64,
+    )
+    deepseek_key_diff_gguf = gguf(
+        deepseek2__block_count=61,
+        deepseek2__embedding_length=7168,
+        deepseek2__attention__head_count=128,
+        deepseek2__attention__head_count_kv=128,
+        deepseek2__attention__kv_lora_rank=512,
+        deepseek2__attention__key_length=192,
+        deepseek2__attention__value_length=128,
+    )
+
+    assert layout(deepseek_gguf) == {"context_length": 163840, "kv_values_per_token": 61 * 576}
+    assert layout(deepseek_key_diff_gguf) == {"kv_values_per_token": 61 * 576}
