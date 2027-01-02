@@ -2718,7 +2718,10 @@ export function _hwfitInit() {
     // Model dir add/remove
     const addDirBtn = entry.querySelector('.cookbook-modeldir-add');
     if (addDirBtn) addDirBtn.addEventListener('click', () => {
-      const raw = prompt('Model directory path:', entry.dataset.platform === 'windows' ? 'D:\\models' : '/data/models');
+      // The local row can be drawn before the host platform is known.
+      const isLocal = entry.querySelector('.cookbook-srv-host')?.readOnly;
+      const platform = isLocal ? _envState.hostPlatform : entry.dataset.platform;
+      const raw = prompt('Model directory path:', platform === 'windows' ? 'D:\\models' : '/data/models');
       const dir = normalizeCookbookModelDir(raw);
       if (!dir) return;
       // Don't add duplicates
