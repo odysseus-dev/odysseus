@@ -1169,13 +1169,27 @@ async def stream_execution(options, profile):
             from src.tools.system import scheduled_task_names
             return scheduled_task_names(owner)
 
+        resumed_continuation = getattr(getattr(exact_approval, 'pending', None), 'continuation', None)
+        resumed_route = resumed_continuation.get('route') if isinstance(resumed_continuation, dict) else None
+        resumed_model = (
+            resumed_route[1]
+            if isinstance(resumed_route, (tuple, list)) and len(resumed_route) >= 2 and resumed_route[1]
+            else None
+        )
+
         def task_run_key(block):
             """Which scheduled task this call would start for the user, or None.
 
             A scheduled run has no user to ask. Ajax starts tasks without this check, also when its turn
             continues here after an approval card.
             """
-            if options.get('workload', 'foreground') != 'foreground' or is_ajax_model(options['model']):
+            configured_model = (
+                state.pinned_route[1]
+                if state.pinned_route is not None
+                else (resumed_model if state.rounds == 0 and resumed_model is not None else options['model'])
+            )
+            ajax_route = is_ajax_model(configured_model) and (not state.actual_model or is_ajax_model(state.actual_model))
+            if (options.get('workload') or 'foreground') != 'foreground' or ajax_route:
                 return None
             try:
                 return task_to_run(block.tool_type, json.loads(block.content), task_names)
@@ -1190,9 +1204,13 @@ async def stream_execution(options, profile):
                 return ''
             if key in started_tasks:
                 return 'This task was already started for this request, so it was not started again.'
-            earlier = [event for message in getattr(options.get('history_session'), 'history', None) or ()
-                       for event in ((message.get('metadata') if isinstance(message, dict)
-                                      else getattr(message, 'metadata', None)) or {}).get('tool_events') or ()]
+            earlier = [
+                event
+                for message in getattr(options.get('history_session'), 'history', None) or ()
+                for metadata in [message.get('metadata') if isinstance(message, dict) else getattr(message, 'metadata', None)]
+                if isinstance(metadata, dict)
+                for event in metadata.get('tool_events') or ()
+            ]
             refusal = task_run_refusal(
                 block.tool_type, json.loads(block.content), user_text=last_user, task_names=task_names,
                 history=[*task_lists_from_events(earlier), *raw_history, *task_lists_from_events(state.tool_events)])
