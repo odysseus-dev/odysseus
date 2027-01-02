@@ -2487,6 +2487,25 @@ def tool_deliberation_reason(name, args):
     return ''
 
 
+# What is left of a tool call when the server could not read its start.
+_CUT_CALL_TAG = re.compile(r'</(?:parameter|function|tool_call|tool_response)>\Z', re.I)
+
+
+def without_cut_call(content):
+    """The text before the tail of an unreadable tool call, or None when there is no such tail."""
+    text = content.rstrip()
+    if not text.lower().endswith(('</tool_call>', '</tool_response>')) or re.search(
+            r'<tool_(?:call|response)>', text, re.I):
+        return None
+    while tag := _CUT_CALL_TAG.search(text):
+        text = text[:tag.start()].rstrip()
+    return text.lstrip()
+
+
+# Models whose server sends the thought inside the text instead of apart from it.
+_INLINE_THINKING = set()
+
+
 def visible_content_after_qwen_thinking(content):
     """Remove private Qwen reasoning when the server lacks a reasoning parser."""
 
@@ -8527,6 +8546,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if progressive_thinking:
                     if is_ajax_model(model) and not round_reasoning and '</think>' in content:
                         round_reasoning = content.split('</think>')[0].replace('<think>', '').strip()
+                    if '</think>' in content:
+                        _INLINE_THINKING.add((endpoint_url, model))
+                    elif (is_ajax_model(model) and (endpoint_url, model) in _INLINE_THINKING
+                            and not round_reasoning and not pending and content.strip()
+                            and '<tool_call' not in content):
+                        # The chat template opens the thought, so text that never closes it holds no answer.
+                        round_reasoning, content = content.strip(), ''
+                        thinking_runaway_seen = True
                     content = visible_content_after_qwen_thinking(content)
                     if think_answer_streamed or streamed_round_text:
                         # The answer already went out as live deltas during the
@@ -8613,6 +8640,17 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )})
                         continue
                     content = content or 'I could not finish this with the tools available. Please try again.'
+                cut_call_text = without_cut_call(content) if is_ajax_model(model) and not proposed else None
+                if cut_call_text is not None:
+                    replace_streamed_draft_on_finish = True
+                    if not tool_markup_retry_used and round_number < round_limit:
+                        tool_markup_retry_used = True
+                        history.append({'role': 'user', '_harness_control': True, 'content': (
+                            'Your last tool call could not be read, so nothing was done. Send the complete call again, '
+                            'or answer now if no tool is needed.'
+                        )})
+                        continue
+                    content = cut_call_text or 'I could not finish this. Please try again.'
                 if _spec_direct_empty_menu and content:
                     # Option B: show the answer text without any tool-call
                     # markup the model may still have written (nothing offered).
