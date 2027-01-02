@@ -16,7 +16,7 @@ CHAT_VERSION = asset_version("js/chat.js")
 RENDERER_VERSION = asset_version("js/chatRenderer.js")
 SHARED_VERSION = "20261231release104"
 TTS_VERSION = "20261231release104"
-CSS_VERSION = "20270102browserchat1"
+CSS_VERSION = "20270103editor1"
 APP_VERSION = CSS_VERSION
 
 
