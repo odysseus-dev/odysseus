@@ -594,6 +594,13 @@ export function createQuickEdit({
   // its controls stay tappable and the canvas fills the rest; restore it to
   // normal flow when the layers are expanded or on desktop.
   let _lastFooterDelta = 0;
+  // Top edge of the layers sheet once its slide has ended. Fitting the picture
+  // to the moving edge would resize it again and again under the finger.
+  const _restingSheetTop = (sheet) => {
+    const shown = sheet.classList.contains('minimized') ? 24
+      : parseFloat(getComputedStyle(sheet).getPropertyValue('--peek-height')) || 110;
+    return window.innerHeight - Math.min(sheet.offsetHeight, shown);
+  };
   const _placeMobileFooter = () => {
     const footer = document.querySelector('.ge-editor-footer');
     if (!footer) return;
@@ -617,10 +624,9 @@ export function createQuickEdit({
     if (window.innerWidth > 700) { _clear(); return; }
     const sheet = document.querySelector('.ge-right-panel');
     if (!sheet || sheet.classList.contains('expanded')) { _clear(); return; }
-    const r = sheet.getBoundingClientRect();
     const vh = window.innerHeight;
-    const sheetTop = Math.min(r.top, vh - _toolSheetHeight());
-    if (r.height <= 0 || sheetTop >= vh || sheetTop <= 140) { _clear(); return; }
+    const sheetTop = Math.min(_restingSheetTop(sheet), vh - _toolSheetHeight());
+    if (!sheet.offsetHeight || sheetTop >= vh || sheetTop <= 140) { _clear(); return; }
     footer.classList.add('ge-footer-floating');
     footer.style.position = 'fixed';
     footer.style.left = '0';
@@ -966,6 +972,7 @@ export function createQuickEdit({
     // The sheet animates (transform .22s), so a single sample lands mid-flight;
     // re-sample for a moment after it changes.
     const _settleMobileChrome = () => {
+      _syncMobileChrome();
       let n = 0;
       const t = setInterval(() => { _syncMobileChrome(); if (++n >= 14) clearInterval(t); }, 60);
     };

@@ -35,5 +35,5 @@ def test_css_squares_the_docked_footer_and_hides_the_grab():
 def test_canvas_fills_the_space_a_closed_layers_sheet_leaves():
     # The upper edge of the two bottom sheets counts, and a minimized layers
     # sheet no longer puts the footer back into the middle of the screen.
-    assert "const sheetTop = Math.min(r.top, vh - _toolSheetHeight());" in QUICK_EDIT
+    assert "const sheetTop = Math.min(_restingSheetTop(sheet), vh - _toolSheetHeight());" in QUICK_EDIT
     assert "if (!sheet || sheet.classList.contains('expanded')) { _clear(); return; }" in QUICK_EDIT
