@@ -115,10 +115,78 @@ const THEME_DEFAULT_FROSTED = {
 };
 
 // ── Custom theme persistence ──
+const CUSTOM_THEME_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const RESERVED_THEME_KEYS = new Set([
+  '__proto__', 'constructor', 'prototype', 'tostring', 'valueof', 'hasownproperty',
+]);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const ADVANCED_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const THEME_FONT_RE = /^[A-Za-z0-9 _.-]{1,64}$/;
+const VALID_DENSITIES = new Set(['comfortable', 'compact', 'spacious']);
+const VALID_BG_PATTERNS = new Set([
+  'none', 'dots', 'synapse', 'rain', 'constellations',
+  'perlin-flow', 'petals', 'sparkles', 'embers',
+  'starfield-depth', 'ascii-fireflies',
+]);
+const BASE_COLOR_KEYS = ['bg', 'fg', 'panel', 'border', 'red'];
+
+function _isValidCustomThemeName(name) {
+  return typeof name === 'string' && CUSTOM_THEME_NAME_RE.test(name) && !RESERVED_THEME_KEYS.has(name);
+}
+
+function _isValidHexColor(value) {
+  return typeof value === 'string' && HEX_COLOR_RE.test(value);
+}
+
+function _isValidAdvancedKey(key) {
+  return typeof key === 'string' && ADVANCED_KEY_RE.test(key) && !RESERVED_THEME_KEYS.has(key.toLowerCase());
+}
+
+function _isBoundedNumber(value, low, high) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high;
+}
+
+function _safeSwatchColor(value, fallback) {
+  return _isValidHexColor(value) ? value : fallback;
+}
+
+function _sanitizeCustomThemeEntry(theme) {
+  if (!theme || typeof theme !== 'object' || Array.isArray(theme)) return null;
+  const clean = {};
+  for (const key of BASE_COLOR_KEYS) {
+    if (_isValidHexColor(theme[key])) clean[key] = theme[key];
+  }
+  if (theme.advanced && typeof theme.advanced === 'object' && !Array.isArray(theme.advanced)) {
+    const cleanAdv = {};
+    let count = 0;
+    for (const [ak, av] of Object.entries(theme.advanced)) {
+      if (count >= 64) break;
+      if (_isValidAdvancedKey(ak) && _isValidHexColor(av)) {
+        cleanAdv[ak] = av;
+        count += 1;
+      }
+    }
+    if (count > 0) clean.advanced = cleanAdv;
+  }
+  if (typeof theme.font === 'string' && THEME_FONT_RE.test(theme.font)) clean.font = normalizeFont(theme.font);
+  if (typeof theme.density === 'string' && VALID_DENSITIES.has(theme.density)) clean.density = theme.density;
+  if (typeof theme.bgPattern === 'string' && VALID_BG_PATTERNS.has(theme.bgPattern)) clean.bgPattern = theme.bgPattern;
+  if (_isValidHexColor(theme.bgEffectColor)) clean.bgEffectColor = theme.bgEffectColor;
+  if (_isBoundedNumber(theme.bgEffectIntensity, 0, 1)) clean.bgEffectIntensity = theme.bgEffectIntensity;
+  if (_isBoundedNumber(theme.bgEffectSize, 0.2, 3)) clean.bgEffectSize = theme.bgEffectSize;
+  if (_isBoundedNumber(theme.bgEffectSpeed, 0.05, 2.5)) clean.bgEffectSpeed = theme.bgEffectSpeed;
+  if (typeof theme.frosted === 'boolean') clean.frosted = theme.frosted;
+  return clean;
+}
+
 function _loadCustomThemes() {
-  const themes = Storage.getJSON(CUSTOM_THEMES_KEY, {});
-  for (const theme of Object.values(themes)) {
-    if (theme && theme.font) theme.font = normalizeFont(theme.font);
+  const raw = Storage.getJSON(CUSTOM_THEMES_KEY, {});
+  const themes = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return themes;
+  for (const [name, theme] of Object.entries(raw)) {
+    if (!_isValidCustomThemeName(name)) continue;
+    const clean = _sanitizeCustomThemeEntry(theme);
+    if (clean) themes[name] = clean;
   }
   return themes;
 }
@@ -126,20 +194,64 @@ function _saveCustomThemes(obj) {
   Storage.setJSON(CUSTOM_THEMES_KEY, obj);
 }
 export function saveCustomTheme(name, colors, opts) {
+  if (!_isValidCustomThemeName(name) || Object.prototype.hasOwnProperty.call(THEMES, name)) {
+    return 'invalid';
+  }
+  if (!colors || typeof colors !== 'object' || Array.isArray(colors)) {
+    return 'invalid';
+  }
+  const entry = {};
+  for (const key of BASE_COLOR_KEYS) {
+    if (!_isValidHexColor(colors[key])) return 'invalid';
+    entry[key] = colors[key];
+  }
+  if (colors.advanced !== undefined) {
+    if (!colors.advanced || typeof colors.advanced !== 'object' || Array.isArray(colors.advanced)) {
+      return 'invalid';
+    }
+    const advEntries = Object.entries(colors.advanced);
+    if (advEntries.length > 64) return 'invalid';
+    const cleanAdv = {};
+    for (const [ak, av] of advEntries) {
+      if (!_isValidAdvancedKey(ak) || !_isValidHexColor(av)) return 'invalid';
+      cleanAdv[ak] = av;
+    }
+    if (advEntries.length > 0) entry.advanced = cleanAdv;
+  }
   const ct = _loadCustomThemes();
   // Enforce limit — allow overwriting existing, block new past max
-  if (!ct[name] && Object.keys(ct).length >= MAX_CUSTOM_THEMES) {
+  if (!Object.prototype.hasOwnProperty.call(ct, name) && Object.keys(ct).length >= MAX_CUSTOM_THEMES) {
     return 'limit';
   }
-  const entry = { ...colors };
   if (opts) {
-    if (opts.font) entry.font = normalizeFont(opts.font);
-    if (opts.density) entry.density = opts.density;
-    if (opts.bgPattern) entry.bgPattern = opts.bgPattern;
-    if (opts.bgEffectColor) entry.bgEffectColor = opts.bgEffectColor;
-    if (opts.bgEffectIntensity !== undefined) entry.bgEffectIntensity = opts.bgEffectIntensity;
-    if (opts.bgEffectSize !== undefined) entry.bgEffectSize = opts.bgEffectSize;
-    if (opts.bgEffectSpeed !== undefined) entry.bgEffectSpeed = opts.bgEffectSpeed;
+    if (opts.font !== undefined && opts.font !== null && opts.font !== '') {
+      if (typeof opts.font !== 'string' || !THEME_FONT_RE.test(opts.font)) return 'invalid';
+      entry.font = normalizeFont(opts.font);
+    }
+    if (opts.density !== undefined && opts.density !== null && opts.density !== '') {
+      if (typeof opts.density !== 'string' || !VALID_DENSITIES.has(opts.density)) return 'invalid';
+      entry.density = opts.density;
+    }
+    if (opts.bgPattern !== undefined && opts.bgPattern !== null && opts.bgPattern !== '') {
+      if (typeof opts.bgPattern !== 'string' || !VALID_BG_PATTERNS.has(opts.bgPattern)) return 'invalid';
+      entry.bgPattern = opts.bgPattern;
+    }
+    if (opts.bgEffectColor !== undefined && opts.bgEffectColor !== null && opts.bgEffectColor !== '') {
+      if (!_isValidHexColor(opts.bgEffectColor)) return 'invalid';
+      entry.bgEffectColor = opts.bgEffectColor;
+    }
+    if (opts.bgEffectIntensity !== undefined) {
+      if (!_isBoundedNumber(opts.bgEffectIntensity, 0, 1)) return 'invalid';
+      entry.bgEffectIntensity = opts.bgEffectIntensity;
+    }
+    if (opts.bgEffectSize !== undefined) {
+      if (!_isBoundedNumber(opts.bgEffectSize, 0.2, 3)) return 'invalid';
+      entry.bgEffectSize = opts.bgEffectSize;
+    }
+    if (opts.bgEffectSpeed !== undefined) {
+      if (!_isBoundedNumber(opts.bgEffectSpeed, 0.05, 2.5)) return 'invalid';
+      entry.bgEffectSpeed = opts.bgEffectSpeed;
+    }
     if (opts.frosted !== undefined) entry.frosted = !!opts.frosted;
   }
   ct[name] = entry;
@@ -436,6 +548,7 @@ const _ROUTE_FAVICON_SHAPES = {
 };
 
 function _updateFavicon(fg) {
+  fg = _isValidHexColor(fg) ? fg : '#e06c75';
   const path = (window.location.pathname || '').toLowerCase();
   const routeShape = _ROUTE_FAVICON_SHAPES[path];
   let svg;
@@ -476,9 +589,9 @@ function _injectFontFace(familyName, variants) {
 
 export function applyFontDensity(font, density) {
   const f = normalizeFont(font);
-  const d = density || DEFAULT_DENSITY;
-  let family = FONT_MAP[f];
-  if (!family && _customFonts[f]) {
+  const d = (typeof density === 'string' && VALID_DENSITIES.has(density)) ? density : DEFAULT_DENSITY;
+  let family = Object.prototype.hasOwnProperty.call(FONT_MAP, f) ? FONT_MAP[f] : null;
+  if (!family && Object.prototype.hasOwnProperty.call(_customFonts, f)) {
     // It's a custom font from the local folder
     _injectFontFace(f, _customFonts[f]);
     family = "'" + f + "', sans-serif";
@@ -500,7 +613,7 @@ const _CANVAS_PATTERNS = { synapse: _initSynapse, rain: _initRain, constellation
   'starfield-depth': _initStarfieldDepth, 'ascii-fireflies': _initAsciiFireflies };
 
 export function applyBgEffectColor(color) {
-  document.documentElement.style.setProperty('--bg-effect-color', color || '');
+  document.documentElement.style.setProperty('--bg-effect-color', _isValidHexColor(color) ? color : '');
 }
 
 export function applyBgEffectIntensity(v) {
@@ -543,12 +656,12 @@ function _getEffectSpeed() {
 const _STATIC_PATTERNS = new Set(['none', 'dots']);
 
 export function applyBgPattern(pattern) {
-  const p = pattern || 'none';
+  const p = (typeof pattern === 'string' && VALID_BG_PATTERNS.has(pattern)) ? pattern : 'none';
   document.body.classList.remove(..._BG_CLASSES);
   // Clean up any canvas backgrounds
   document.querySelectorAll('#synapse-canvas, #rain-canvas, #constellations-canvas, #perlin-flow-canvas, #petals-canvas, #sparkles-canvas, #embers-canvas, #starfield-depth-canvas, #ascii-fireflies-background').forEach(c => c.remove());
   if (p !== 'none') document.body.classList.add('bg-pattern-' + p);
-  if (_CANVAS_PATTERNS[p]) _CANVAS_PATTERNS[p]();
+  if (Object.prototype.hasOwnProperty.call(_CANVAS_PATTERNS, p)) _CANVAS_PATTERNS[p]();
   // Hide sliders that do nothing on static patterns.
   const hide = _STATIC_PATTERNS.has(p);
   const ig = document.getElementById('theme-bg-intensity-group');
@@ -571,30 +684,76 @@ window.addEventListener('memory-visual-state', (event) => {
 
 export function getSaved() {
   const obj = Storage.getJSON(LS_KEY, null);
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
   // Migration: 'chatgpt' preset was renamed to 'gpt'
-  if (obj && obj.name === 'chatgpt') obj.name = 'gpt';
+  if (obj.name === 'chatgpt') obj.name = 'gpt';
   // Migration: 'sakura' preset was renamed to 'ume'
-  if (obj && obj.name === 'sakura') obj.name = 'ume';
+  if (obj.name === 'sakura') obj.name = 'ume';
   // Migrate retired built-ins to their replacement themes, including colors.
   const replacement = { paper: 'monolith', copper: 'arcade', lavender: 'porcelain' };
-  if (obj && replacement[obj.name] && THEMES[replacement[obj.name]]) {
+  if (Object.prototype.hasOwnProperty.call(replacement, obj.name) && Object.prototype.hasOwnProperty.call(THEMES, replacement[obj.name])) {
     obj.name = replacement[obj.name];
     obj.colors = { ...THEMES[obj.name] };
   }
-  if (obj && obj.font) obj.font = normalizeFont(obj.font);
-  return obj;
+  const safeName = _isValidCustomThemeName(obj.name) ? obj.name : DEFAULT_THEME;
+  const sanitized = { name: safeName };
+  if (obj.colors && typeof obj.colors === 'object' && !Array.isArray(obj.colors)) {
+    sanitized.colors = _sanitizeThemeColors(obj.colors) || {};
+  }
+  const styleFields = _sanitizeCustomThemeEntry(obj);
+  if (styleFields) {
+    for (const key of ['font', 'density', 'bgPattern', 'bgEffectColor', 'bgEffectIntensity', 'bgEffectSize', 'bgEffectSpeed', 'frosted']) {
+      if (Object.prototype.hasOwnProperty.call(styleFields, key)) sanitized[key] = styleFields[key];
+    }
+  }
+  return sanitized;
+}
+
+function _sanitizeThemeColors(colors) {
+  if (!colors || typeof colors !== 'object' || Array.isArray(colors)) return null;
+  const clean = {};
+  for (const key of BASE_COLOR_KEYS) {
+    if (_isValidHexColor(colors[key])) clean[key] = colors[key];
+  }
+  if (colors.advanced && typeof colors.advanced === 'object' && !Array.isArray(colors.advanced)) {
+    const cleanAdv = {};
+    let count = 0;
+    for (const [ak, av] of Object.entries(colors.advanced)) {
+      if (count >= 64) break;
+      if (_isValidAdvancedKey(ak) && _isValidHexColor(av)) {
+        cleanAdv[ak] = av;
+        count += 1;
+      }
+    }
+    if (count > 0) clean.advanced = cleanAdv;
+  }
+  return clean;
 }
 
 export function save(name, colors, opts) {
-  const obj = { name, colors };
+  const safeName = _isValidCustomThemeName(name) ? name : DEFAULT_THEME;
+  const cleanColors = _sanitizeThemeColors(colors) || { ...THEMES[DEFAULT_THEME] };
+  const obj = { name: safeName, colors: cleanColors };
   if (opts) {
-    if (normalizeFont(opts.font) !== DEFAULT_FONT) obj.font = normalizeFont(opts.font);
-    if (opts.density && opts.density !== DEFAULT_DENSITY) obj.density = opts.density;
-    if (opts.bgPattern && opts.bgPattern !== 'none') obj.bgPattern = opts.bgPattern;
-    if (opts.bgEffectColor) obj.bgEffectColor = opts.bgEffectColor;
-    if (opts.bgEffectIntensity !== undefined && opts.bgEffectIntensity !== 1) obj.bgEffectIntensity = opts.bgEffectIntensity;
-    if (opts.bgEffectSize !== undefined && opts.bgEffectSize !== 1) obj.bgEffectSize = opts.bgEffectSize;
-    if (opts.bgEffectSpeed !== undefined && opts.bgEffectSpeed !== 1) obj.bgEffectSpeed = opts.bgEffectSpeed;
+    if (typeof opts.font === 'string' && THEME_FONT_RE.test(opts.font) && normalizeFont(opts.font) !== DEFAULT_FONT) {
+      obj.font = normalizeFont(opts.font);
+    }
+    if (typeof opts.density === 'string' && VALID_DENSITIES.has(opts.density) && opts.density !== DEFAULT_DENSITY) {
+      obj.density = opts.density;
+    }
+    if (typeof opts.bgPattern === 'string' && VALID_BG_PATTERNS.has(opts.bgPattern) && opts.bgPattern !== 'none') {
+      obj.bgPattern = opts.bgPattern;
+    }
+    if (_isValidHexColor(opts.bgEffectColor)) obj.bgEffectColor = opts.bgEffectColor;
+    if (_isBoundedNumber(opts.bgEffectIntensity, 0, 1) && opts.bgEffectIntensity !== 1) {
+      obj.bgEffectIntensity = opts.bgEffectIntensity;
+    }
+    if (_isBoundedNumber(opts.bgEffectSize, 0.2, 3) && opts.bgEffectSize !== 1) {
+      obj.bgEffectSize = opts.bgEffectSize;
+    }
+    if (_isBoundedNumber(opts.bgEffectSpeed, 0.05, 2.5) && opts.bgEffectSpeed !== 1) {
+      obj.bgEffectSpeed = opts.bgEffectSpeed;
+    }
     if (opts.frosted) obj.frosted = true;
   }
   Storage.setJSON(LS_KEY, obj);
@@ -765,41 +924,94 @@ export function initThemeUI() {
   const activeName = saved ? saved.name : DEFAULT_THEME;
   const customThemes = _loadCustomThemes();
 
+  function _createDeleteIconSvg() {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('width', '11');
+    svg.setAttribute('height', '11');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '3');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const line1 = document.createElementNS(svgNs, 'line');
+    line1.setAttribute('x1', '18');
+    line1.setAttribute('y1', '6');
+    line1.setAttribute('x2', '6');
+    line1.setAttribute('y2', '18');
+    const line2 = document.createElementNS(svgNs, 'line');
+    line2.setAttribute('x1', '6');
+    line2.setAttribute('y1', '6');
+    line2.setAttribute('x2', '18');
+    line2.setAttribute('y2', '18');
+    svg.appendChild(line1);
+    svg.appendChild(line2);
+    return svg;
+  }
+
+  function _createThemeSwatchNode(name, c, isCustom) {
+    const swatch = document.createElement('div');
+    swatch.className = 'theme-swatch' + (name === activeName ? ' active' : '');
+    swatch.dataset.theme = name;
+    if (isCustom) swatch.dataset.custom = '1';
+
+    const colorsBox = document.createElement('div');
+    colorsBox.className = 'theme-swatch-colors';
+    const fallbacks = THEMES[DEFAULT_THEME];
+    const swatchColors = [
+      _safeSwatchColor(c && c.bg, fallbacks.bg),
+      _safeSwatchColor(c && c.panel, fallbacks.panel),
+      _safeSwatchColor(c && c.fg, fallbacks.fg),
+      _safeSwatchColor(c && c.red, fallbacks.red),
+    ];
+    for (const hex of swatchColors) {
+      const dot = document.createElement('span');
+      dot.style.background = hex;
+      colorsBox.appendChild(dot);
+    }
+    swatch.appendChild(colorsBox);
+
+    if (isCustom) {
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'theme-swatch-name';
+      nameSpan.textContent = name;
+      swatch.appendChild(nameSpan);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'theme-delete-btn';
+      delBtn.dataset.delete = name;
+      delBtn.title = 'Delete theme';
+      delBtn.appendChild(_createDeleteIconSvg());
+      swatch.appendChild(delBtn);
+    } else {
+      const label = name === 'dark' ? 'original' : (name === 'gpt' ? 'GPT' : (THEME_DISPLAY_NAMES[name] || name));
+      swatch.appendChild(document.createTextNode(label));
+    }
+    return swatch;
+  }
+
   // Render preset swatches
-  grid.innerHTML = Object.entries(THEMES).map(([name, c]) => `
-    <div class="theme-swatch${name === activeName ? ' active' : ''}" data-theme="${name}">
-      <div class="theme-swatch-colors">
-        <span style="background:${c.bg}"></span>
-        <span style="background:${c.panel}"></span>
-        <span style="background:${c.fg}"></span>
-        <span style="background:${c.red}"></span>
-      </div>
-      ${name === 'dark' ? 'original' : (name === 'gpt' ? 'GPT' : (THEME_DISPLAY_NAMES[name] || name))}
-    </div>
-  `).join('');
+  grid.replaceChildren(
+    ...Object.entries(THEMES).map(([name, c]) => _createThemeSwatchNode(name, c, false))
+  );
 
   // Render custom theme swatches into separate card
   const userGrid = document.getElementById('themeUserGrid');
   const userCard = document.getElementById('themeUserCard');
   // Hide legacy custom copies after a theme graduates into the preset list.
   const customEntries = Object.entries(customThemes)
-    .filter(([name]) => !THEMES[name]);
+    .filter(([name]) => !THEMES[name])
+    .filter(([name]) => _isValidCustomThemeName(name) && !Object.prototype.hasOwnProperty.call(THEMES, name));
   if (customEntries.length > 0 && userGrid && userCard) {
     userCard.style.display = '';
-    userGrid.innerHTML = customEntries.map(([name, c]) => `
-      <div class="theme-swatch${name === activeName ? ' active' : ''}" data-theme="${name}" data-custom="1">
-        <div class="theme-swatch-colors">
-          <span style="background:${c.bg}"></span>
-          <span style="background:${c.panel}"></span>
-          <span style="background:${c.fg}"></span>
-          <span style="background:${c.red}"></span>
-        </div>
-        <span class="theme-swatch-name">${name}</span>
-        <button type="button" class="theme-delete-btn" data-delete="${name}" title="Delete theme"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-      </div>
-    `).join('');
-  } else if (userCard) {
-    userCard.style.display = 'none';
+    userGrid.replaceChildren(
+      ...customEntries.map(([name, c]) => _createThemeSwatchNode(name, c, true))
+    );
+  } else {
+    if (userGrid) userGrid.replaceChildren();
+    if (userCard) userCard.style.display = 'none';
   }
 
   // Helper: save with current font/density/bgPattern from UI selects
@@ -833,13 +1045,17 @@ export function initThemeUI() {
       sw.addEventListener('click', (e) => {
         if (e.target.closest('.theme-delete-btn')) return;
         const name = sw.dataset.theme;
-        const colors = sw.dataset.custom ? customThemes[name] : THEMES[name];
-        if (!colors) return;
+        const isCustom = !!sw.dataset.custom;
+        const rawColors = isCustom
+          ? (Object.prototype.hasOwnProperty.call(customThemes, name) ? customThemes[name] : null)
+          : (Object.prototype.hasOwnProperty.call(THEMES, name) ? THEMES[name] : null);
+        if (!rawColors) return;
+        const colors = isCustom ? Object.assign({}, THEMES[DEFAULT_THEME], rawColors) : rawColors;
         applyColors(colors);
         clearAllActive();
         sw.classList.add('active');
         syncPickers(colors);
-        const ct = sw.dataset.custom ? customThemes[name] : null;
+        const ct = isCustom ? rawColors : null;
         const f = normalizeFont(ct && ct.font);
         const d = ct && ct.density ? ct.density : DEFAULT_DENSITY;
         const p = ct && ct.bgPattern ? ct.bgPattern : (THEME_DEFAULT_PATTERN[name] || 'none');
@@ -1050,9 +1266,9 @@ export function initThemeUI() {
       saveError.style.display = 'none';
       const name = newNameInput.value.trim();
       if (!name) { saveError.textContent = 'Enter a name.'; saveError.style.display = 'block'; return; }
-      const slug = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-      if (!slug) { saveError.textContent = 'Invalid name.'; saveError.style.display = 'block'; return; }
-      if (THEMES[slug]) { saveError.textContent = 'Cannot overwrite a built-in theme.'; saveError.style.display = 'block'; return; }
+      const slug = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, '').replace(/^[^a-z0-9]+/, '').slice(0, 64);
+      if (!_isValidCustomThemeName(slug)) { saveError.textContent = 'Invalid name.'; saveError.style.display = 'block'; return; }
+      if (Object.prototype.hasOwnProperty.call(THEMES, slug)) { saveError.textContent = 'Cannot overwrite a built-in theme.'; saveError.style.display = 'block'; return; }
       const colors = {};
       const pickerIds2 = { bg: 'clr-bg', fg: 'clr-fg', panel: 'clr-panel', border: 'clr-border', red: 'clr-red' };
       Object.entries(pickerIds2).forEach(([k, pid]) => { colors[k] = document.getElementById(pid).value; });
@@ -1073,6 +1289,7 @@ export function initThemeUI() {
       if (hasAdv) colors.advanced = adv;
       const opts = _getOpts();
       const result = saveCustomTheme(slug, colors, opts);
+      if (result === 'invalid') { saveError.textContent = 'Invalid theme name or colors.'; saveError.style.display = 'block'; return; }
       if (result === 'limit') { saveError.textContent = 'Max ' + MAX_CUSTOM_THEMES + ' custom themes. Delete one first.'; saveError.style.display = 'block'; return; }
       save(slug, colors, opts);
       newNameInput.value = '';
@@ -1546,17 +1763,31 @@ export function initThemeUI() {
         if (!hexRe.test(colors[k])) { saveError.textContent = 'Bad hex for ' + k; saveError.style.display = 'block'; return; }
       }
       const colorData = { bg: colors.bg, fg: colors.fg, panel: colors.panel, border: colors.border, red: colors.red };
-      if (colors.advanced && typeof colors.advanced === 'object') colorData.advanced = colors.advanced;
-      const slug = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') || 'imported';
+      if (colors.advanced && typeof colors.advanced === 'object' && !Array.isArray(colors.advanced)) {
+        const cleanAdv = {};
+        let advCount = 0;
+        for (const [ak, av] of Object.entries(colors.advanced)) {
+          if (advCount >= 64) break;
+          if (_isValidAdvancedKey(ak) && hexRe.test(av)) {
+            cleanAdv[ak] = av;
+            advCount += 1;
+          }
+        }
+        if (advCount > 0) colorData.advanced = cleanAdv;
+      }
+      const rawSlug = String(name).toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, '').replace(/^[^a-z0-9]+/, '').slice(0, 64);
+      const slug = (_isValidCustomThemeName(rawSlug) && !Object.prototype.hasOwnProperty.call(THEMES, rawSlug)) ? rawSlug : 'imported';
       const opts = {};
-      if (parsed.font) opts.font = parsed.font;
-      if (parsed.density) opts.density = parsed.density;
-      if (parsed.bgPattern) opts.bgPattern = parsed.bgPattern;
-      if (parsed.bgEffectColor) opts.bgEffectColor = parsed.bgEffectColor;
-      if (parsed.bgEffectIntensity !== undefined) opts.bgEffectIntensity = parsed.bgEffectIntensity;
-      if (parsed.bgEffectSize !== undefined) opts.bgEffectSize = parsed.bgEffectSize;
-      if (parsed.bgEffectSpeed !== undefined) opts.bgEffectSpeed = parsed.bgEffectSpeed;
+      if (typeof parsed.font === 'string' && THEME_FONT_RE.test(parsed.font)) opts.font = parsed.font;
+      if (typeof parsed.density === 'string' && VALID_DENSITIES.has(parsed.density)) opts.density = parsed.density;
+      if (typeof parsed.bgPattern === 'string' && VALID_BG_PATTERNS.has(parsed.bgPattern)) opts.bgPattern = parsed.bgPattern;
+      if (parsed.bgEffectColor && hexRe.test(parsed.bgEffectColor)) opts.bgEffectColor = parsed.bgEffectColor;
+      if (_isBoundedNumber(parsed.bgEffectIntensity, 0, 1)) opts.bgEffectIntensity = parsed.bgEffectIntensity;
+      if (_isBoundedNumber(parsed.bgEffectSize, 0.2, 3)) opts.bgEffectSize = parsed.bgEffectSize;
+      if (_isBoundedNumber(parsed.bgEffectSpeed, 0.05, 2.5)) opts.bgEffectSpeed = parsed.bgEffectSpeed;
+      if (typeof parsed.frosted === 'boolean') opts.frosted = parsed.frosted;
       const result = saveCustomTheme(slug, colorData, opts);
+      if (result === 'invalid') { saveError.textContent = 'Invalid theme name or colors.'; saveError.style.display = 'block'; return; }
       if (result === 'limit') { saveError.textContent = 'Max ' + MAX_CUSTOM_THEMES + ' custom themes. Delete one first.'; saveError.style.display = 'block'; return; }
       save(slug, colorData, opts);
       applyColors(colorData);
@@ -2436,27 +2667,45 @@ async function _initWithSync() {
   // If no local theme, try loading from server (cross-device sync)
   if (!getSaved()) {
     const serverTheme = await _loadFromServer();
-    if (serverTheme && serverTheme.colors) {
-      if (serverTheme.name === 'sakura') serverTheme.name = 'ume';
+    if (serverTheme && typeof serverTheme === 'object' && !Array.isArray(serverTheme) && serverTheme.colors) {
+      let themeName = serverTheme.name;
+      if (themeName === 'sakura') themeName = 'ume';
       const replacement = { paper: 'monolith', copper: 'arcade', lavender: 'porcelain' };
-      if (replacement[serverTheme.name] && THEMES[replacement[serverTheme.name]]) {
-        serverTheme.name = replacement[serverTheme.name];
-        serverTheme.colors = { ...THEMES[serverTheme.name] };
+      let themeColors = serverTheme.colors;
+      if (Object.prototype.hasOwnProperty.call(replacement, themeName) && Object.prototype.hasOwnProperty.call(THEMES, replacement[themeName])) {
+        themeName = replacement[themeName];
+        themeColors = { ...THEMES[themeName] };
       }
-      Storage.setJSON(LS_KEY, serverTheme);
-      applyColors(serverTheme.colors);
+      const cleanName = _isValidCustomThemeName(themeName) ? themeName : DEFAULT_THEME;
+      const cleanColors = _sanitizeThemeColors(themeColors);
+      if (cleanColors) {
+        const mergedColors = Object.assign({}, THEMES[DEFAULT_THEME], cleanColors);
+        const sanitized = { name: cleanName, colors: mergedColors };
+        const styleFields = _sanitizeCustomThemeEntry(serverTheme);
+        if (styleFields) {
+          for (const key of ['font', 'density', 'bgPattern', 'bgEffectColor', 'bgEffectIntensity', 'bgEffectSize', 'bgEffectSpeed', 'frosted']) {
+            if (Object.prototype.hasOwnProperty.call(styleFields, key)) sanitized[key] = styleFields[key];
+          }
+        }
+        Storage.setJSON(LS_KEY, sanitized);
+        applyColors(mergedColors);
+      }
     }
   }
   // Also sync custom themes from server
   try {
     const res = await fetch('/api/prefs/custom-themes', { credentials: 'same-origin' });
     const data = await res.json();
-    if (data.value && typeof data.value === 'object') {
+    if (data.value && typeof data.value === 'object' && !Array.isArray(data.value)) {
       const local = _loadCustomThemes();
       // Merge: server themes fill in missing local ones
       let changed = false;
       for (const [name, colors] of Object.entries(data.value)) {
-        if (!local[name]) { local[name] = colors; changed = true; }
+        if (!_isValidCustomThemeName(name) || Object.prototype.hasOwnProperty.call(THEMES, name)) continue;
+        if (!Object.prototype.hasOwnProperty.call(local, name)) {
+          const clean = _sanitizeCustomThemeEntry(colors);
+          if (clean) { local[name] = clean; changed = true; }
+        }
       }
       if (changed) _saveCustomThemes(local);
     }

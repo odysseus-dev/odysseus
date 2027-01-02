@@ -943,7 +943,11 @@ async function handleSetupWizard(mode, input) {
     const name = input.trim().toLowerCase();
     const tm = themeModule;
     const custom = tm && tm.getCustomThemes ? tm.getCustomThemes() : {};
-    const colors = (tm && tm.THEMES && tm.THEMES[name]) || custom[name];
+    const hasPreset = !!(tm && tm.THEMES && Object.prototype.hasOwnProperty.call(tm.THEMES, name));
+    const hasCustom = Object.prototype.hasOwnProperty.call(custom, name);
+    const colors = hasPreset
+      ? tm.THEMES[name]
+      : (hasCustom ? Object.assign({}, tm.THEMES.dark, custom[name]) : null);
     if (tm && colors) {
       tm.applyColors(colors);
       tm.save(name, colors);
@@ -952,7 +956,7 @@ async function handleSetupWizard(mode, input) {
       tm.applyTheme(name);
       await typewriterReply(`Theme switched to "${name}".`);
     } else {
-      slashReply(`Unknown theme "${name}". Try /theme to see available themes.`);
+      slashReply(`Unknown theme "${uiModule.esc(name)}". Try /theme to see available themes.`);
     }
     return;
   }
@@ -1539,16 +1543,18 @@ async function _cmdTheme(args, ctx) {
   const customNames = Object.keys(custom);
   const presetNames = tm && tm.THEMES ? Object.keys(tm.THEMES) : [];
   if (!sub || !tm || !tm.THEMES) {
-    const customLabel = customNames.length ? `\nCustom: ${customNames.join(', ')}` : '';
+    const customLabel = customNames.length ? `\nCustom: ${customNames.map(n => ctx.esc(n)).join(', ')}` : '';
     slashReply(`Usage:\n  /theme &lt;name&gt; — Apply a preset or custom theme\n  /theme save &lt;name&gt; — Save current colors as a custom theme\n  /theme delete &lt;name&gt; — Delete a custom theme\nPresets: ${presetNames.join(', ')}${customLabel}`);
     return true;
   }
   if (sub === 'save' && args[1]) {
     const saveName = args[1].toLowerCase().replace(/\s+/g, '-');
-    if (tm.THEMES[saveName]) { slashReply('Cannot overwrite a built-in theme.'); return true; }
+    if (Object.prototype.hasOwnProperty.call(tm.THEMES, saveName)) { slashReply('Cannot overwrite a built-in theme.'); return true; }
     const s = tm.getSaved();
     const colors = s ? s.colors : tm.THEMES.dark;
-    tm.saveCustomTheme(saveName, colors);
+    const status = tm.saveCustomTheme(saveName, colors);
+    if (status === 'limit') { slashReply('Custom theme limit reached. Delete one first.'); return true; }
+    if (status !== 'ok') { slashReply(`Invalid theme name "${ctx.esc(saveName)}". Use letters, digits, hyphens, or underscores.`); return true; }
     tm.save(saveName, colors);
     await typewriterReply(`Custom theme "${saveName}" saved`);
     return true;
@@ -1567,20 +1573,25 @@ async function _cmdTheme(args, ctx) {
     return true;
   }
   const name = sub;
-  const colors = tm.THEMES[name] || custom[name];
+  const hasPreset = Object.prototype.hasOwnProperty.call(tm.THEMES, name);
+  const hasCustom = Object.prototype.hasOwnProperty.call(custom, name);
+  const colors = hasPreset
+    ? tm.THEMES[name]
+    : (hasCustom ? Object.assign({}, tm.THEMES.dark, custom[name]) : null);
   if (!colors) {
-    const customLabel = customNames.length ? ` | Custom: ${customNames.join(', ')}` : '';
-    slashReply(`Unknown theme "${name}". Available: ${presetNames.join(', ')}${customLabel}`);
+    const customLabel = customNames.length ? ` | Custom: ${customNames.map(n => ctx.esc(n)).join(', ')}` : '';
+    slashReply(`Unknown theme "${ctx.esc(name)}". Available: ${presetNames.join(', ')}${customLabel}`);
     return true;
   }
   tm.applyColors(colors);
   tm.save(name, colors);
-  const grid = document.getElementById('themeGrid');
-  if (grid) {
+  ['themeGrid', 'themeUserGrid'].forEach(gridId => {
+    const grid = document.getElementById(gridId);
+    if (!grid) return;
     grid.querySelectorAll('.theme-swatch').forEach(s => s.classList.remove('active'));
-    const sw = grid.querySelector(`[data-theme="${name}"]`);
+    const sw = Array.from(grid.querySelectorAll('.theme-swatch')).find(s => s.dataset.theme === name);
     if (sw) sw.classList.add('active');
-  }
+  });
   await typewriterReply(`Theme: ${name}`);
   return true;
 }
@@ -5109,14 +5120,18 @@ async function _cmdSetup(args, ctx) {
       // One-shot: /setup theme <name> -> apply directly
       const themeName = topicArgs.join(' ').trim().toLowerCase().replace(/\s+/g, '-');
       if (themeName && tm) {
-        const colors = (tm.THEMES && tm.THEMES[themeName]) || customObj[themeName];
+        const hasPreset = !!(tm.THEMES && Object.prototype.hasOwnProperty.call(tm.THEMES, themeName));
+        const hasCustom = Object.prototype.hasOwnProperty.call(customObj, themeName);
+        const colors = hasPreset
+          ? tm.THEMES[themeName]
+          : (hasCustom ? Object.assign({}, tm.THEMES.dark, customObj[themeName]) : null);
         if (colors) {
           tm.applyColors(colors);
           tm.save(themeName, colors);
           await typewriterReply(`Theme: ${themeName}`);
         } else {
-          const customLabel = customKeys.length ? ` | Custom: ${customKeys.join(', ')}` : '';
-          slashReply(`Unknown theme "${themeName}". Available: ${presets.join(', ')}${customLabel}`);
+          const customLabel = customKeys.length ? ` | Custom: ${customKeys.map(k => uiModule.esc(k)).join(', ')}` : '';
+          slashReply(`Unknown theme "${uiModule.esc(themeName)}". Available: ${presets.join(', ')}${customLabel}`);
         }
         return true;
       }

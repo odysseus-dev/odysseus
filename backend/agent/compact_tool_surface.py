@@ -344,7 +344,7 @@ def compact_schemas(schemas, *, model=None, dependencies=None):
             )
             name.pop('enum', None)
             name['description'] = (
-                'Panel name; built-in theme name for set_theme; arbitrary custom name for create_theme.'
+                'Panel name; built-in theme name for set_theme; custom theme slug (ASCII letters, digits, hyphens, underscores, or spaces converted to hyphens, 1-64 chars, not a built-in preset name) for create_theme.'
             )
             view['description'] = (
                 'Optional open_panel subview, especially calendar day/week/month/year/agenda.'

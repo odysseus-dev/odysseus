@@ -292,6 +292,19 @@ def _validate_private_style_update(request, user, updates):
         raise HTTPException(400, "style must be a string of at most 8000 characters")
 
 
+def _validate_custom_themes_update(updates):
+    if "custom-themes" not in updates and "theme" not in updates:
+        return
+    from src.theme_palette import validate_custom_themes_pref, validate_theme_pref
+    try:
+        if "custom-themes" in updates:
+            validate_custom_themes_pref(updates["custom-themes"])
+        if "theme" in updates:
+            validate_theme_pref(updates["theme"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 # Browser preferences affect the server-shared live browser, so only
 # administrators (or single-user installs) may modify them.
 _ADMIN_BROWSER_PREF_KEYS = frozenset({
@@ -381,6 +394,7 @@ def setup_prefs_routes():
         value = body.get("value") if isinstance(body, dict) else None
         updates = _prepare_browser_pref_updates(user, {key: value}, allow_none_delete=False)
         _validate_private_style_update(request, user, updates)
+        _validate_custom_themes_update(updates)
         prefs = await _update_off_loop(user, updates)
         await _apply_browser_pref_updates(prefs, (key,))
         return {"key": key, "value": prefs.get(key)}
@@ -405,6 +419,7 @@ def setup_prefs_routes():
         _reject_reserved_updates(values)
         updates = _prepare_browser_pref_updates(user, values, allow_none_delete=True)
         _validate_private_style_update(request, user, updates)
+        _validate_custom_themes_update(updates)
         prefs = await _update_off_loop(user, updates)
         await _apply_browser_pref_updates(prefs, updates.keys())
         return {"values": {key: prefs.get(key) for key in values}}
