@@ -47,7 +47,7 @@ from .provider_stream import UsageAccumulator, parse_usage_observation
 from .reminder import CALL_REMINDER, after_reminder, announces_a_call
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
-from .tool_menu import asked_tools, fitting, menu_order, tool_menus, used_tools
+from .tool_menu import fitting, menu_order, split_asked_tools, tool_menus, used_tools
 from .tool_task import ToolTask
 from .tool_transport import (TextCallError, read_text_calls, remember_native_tools_rejected, takes_tools_as_text,
                              text_tools_prompt, tries_a_text_call, without_text_calls)
@@ -878,24 +878,34 @@ async def stream_execution(options, profile):
                           if allowed_native is not None else set())
         submission = None
         resolution = options.get('context_resolution')
-        context_budget = (resolution.budget_limit if resolution is not None
-                          and resolution.applies_to(options['endpoint_url'], options['model'])
-                          else options.get('context_length', 0))
+        raw_context_budget = (resolution.budget_limit if resolution is not None
+                              and resolution.applies_to(options['endpoint_url'], options['model'])
+                              else options.get('context_length', 0))
+        context_budget = max(0, int(raw_context_budget or 0))
         menu = schemas
         menu_room, wanted = None, ()
-        if schemas and context_budget and hook is None and d13 is None and not forced:
+        if schemas and context_budget > 0 and hook is None and d13 is None and not forced:
             # The conversation and the answer need the rest: half of a small context, 16k of a large one.
             menu_room = max(context_budget // 2, context_budget - 16384)
-            wanted = dict.fromkeys(required, 1), asked_tools(schemas, last_user), used_tools(raw_history)
+            direct_asked, hinted_asked = split_asked_tools(schemas, last_user)
+            offered_canonical = {canonical_tool(schema['function']['name']) for schema in schemas}
+            recent_used = {
+                name: score
+                for name, score in used_tools(raw_history, recent_turns=2).items()
+                if name in offered_canonical
+            }
+            wanted = (
+                dict.fromkeys(required, 1),
+                direct_asked,
+                recent_used,
+                hinted_asked,
+                used_tools(raw_history),
+            )
         if steady_menu and schemas:
-            from src.generation_budget import estimate_tool_schema_tokens
-
             menu = tool_menus.present(
                 chat, schemas,
                 still_available=lambda earlier: filter_schemas(
                     earlier, effective_authority, approval_supported=approval_supported, request_scoped=False),
-                fits=lambda extra: not options.get('context_length')
-                or estimate_tool_schema_tokens(extra) <= options['context_length'] // 16,
                 room=menu_room, wanted=wanted,
             )
         elif menu_room is not None:
@@ -1055,12 +1065,26 @@ async def stream_execution(options, profile):
 
         requested_output_tokens = options.get('max_tokens', 4096)
 
-        def message_room():
-            """What the messages may take of the context: all but the listed tools and room for an answer."""
+        def _text_tools_overhead(for_text: bool) -> int:
+            if not (for_text and shown_schemas):
+                return 0
+            from src.generation_budget import estimate_tool_schema_tokens
+            from src.model_context import estimate_tokens
+
+            return max(
+                0,
+                estimate_tokens([{'role': 'system', 'content': text_tools_prompt('', shown_schemas)}])
+                - estimate_tool_schema_tokens(shown_schemas),
+            )
+
+        def trim_messages(messages, *, tools=None, extra_tokens: int = 0):
+            """Trim messages to fit the context left after listed tools and room for an answer."""
             from src.generation_budget import answer_reserve, estimate_tool_schema_tokens
 
-            return max(1, int(context_budget) - answer_reserve(context_budget, requested_output_tokens)
-                       - estimate_tool_schema_tokens(shown_schemas))
+            counted_tools = shown_schemas if tools is None else tools
+            available = max(1, int(context_budget) - estimate_tool_schema_tokens(counted_tools) - max(0, extra_tokens))
+            reserve = min(max(0, available - 1), answer_reserve(context_budget, requested_output_tokens))
+            return trim_for_context(messages, available, reserve_tokens=reserve)
 
         recovering_answer = None
         reminded = False
@@ -1123,8 +1147,13 @@ async def stream_execution(options, profile):
                     prefix['content'] += '\nThe session has an attached workspace at /workspace.'
                     messages = [prefix, *messages[1:]]
                     break
-            if approval_exchange is not None and context_budget and not defer_context:
-                messages = trim_for_context(messages, message_room())
+            if context_budget > 0 and not defer_context and (d13 is None or approval_exchange is not None):
+                carries_tools = bool(route_takes_tools and keeps_tools and shown_schemas)
+                messages = trim_messages(
+                    messages,
+                    tools=shown_schemas if carries_tools else (),
+                    extra_tokens=_text_tools_overhead(bool(as_text and carries_tools)),
+                )
             if as_text and route_takes_tools and keeps_tools and shown_schemas:
                 prefix = dict(messages[0])
                 prefix['content'] = text_tools_prompt(prefix['content'], shown_schemas)
@@ -1582,8 +1611,6 @@ async def stream_execution(options, profile):
                     yield event({'type': 'agent_step', 'round': state.rounds,
                                  **({'_turn_sources': turn_sources} if state.rounds == 1 and turn_sources else {}),
                                  **({'images_as_links': True} if security.images_as_links else {})})
-                if context_budget and d13 is None and not defer_context and approval_exchange is None:
-                    history = trim_for_context(history, message_room())
                 provider_options = {}
                 if state.pinned_route is not None:
                     route_url, route_model, route_headers, descriptor = state.pinned_route

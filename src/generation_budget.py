@@ -86,8 +86,8 @@ def answer_reserve(context_length: int, max_tokens: Optional[int]) -> int:
     ``max_tokens`` is a limit, not a forecast. It can be as large as the whole
     context, and reserving all of it would leave nothing for the history.
     """
-
-    return min(int(max_tokens or 0) or 4096, int(context_length) // 8)
+    requested = max(0, int(max_tokens or 0))
+    return min(requested or 4096, max(0, int(context_length)) // 8)
 
 
 def estimate_tool_schema_tokens(tools: Optional[List[Dict]]) -> int:

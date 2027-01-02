@@ -282,7 +282,11 @@ def nondestructive_context_projection(
     projected = copy.deepcopy(list(messages))
 
     if context_budget and context_budget > 0:
-        projected = trim_for_context(projected, int(context_budget) - answer_reserve(context_budget, max_tokens))
+        projected = trim_for_context(
+            projected,
+            int(context_budget),
+            reserve_tokens=answer_reserve(context_budget, max_tokens),
+        )
 
     return projected
 
