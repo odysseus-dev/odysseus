@@ -3,8 +3,10 @@ import json
 
 import pytest
 
-from src.clean_agent_preview import (
-    TASK_RUN_UNKNOWN_TASK, WHICH_TASK_TO_RUN, reports_on_a_task, task_run_refusal)
+from src.clean_agent_preview import reports_on_a_task
+from src.task_run_request import (
+    TASK_RUN_ALREADY_STARTED, TASK_RUN_NOT_REQUESTED, TASK_RUN_UNKNOWN_TASK, WHICH_TASK_TO_RUN, record_task_change,
+    task_run_refusal)
 
 UID = "11111111-2222-4333-8444-555555555555"
 RUN = {"action": "run", "task_id": UID}
@@ -78,8 +80,7 @@ def test_a_task_name_is_not_a_request(name, message):
     "Rerun my backup task", "Run task Backup", "Run the task called Backup", "ok, launch the scheduled backup task",
     "can u run my Backup task", "My Backup task didn't run last night, run it now", "Run all my tasks now",
     "My backup failed, please run it again", "start the Backup one",
-    "Create a daily task at 8am that gives me the weather and also run it once right now",
-    "Make a task to check my mail and the news every morning, and run it now", "can you try my backup task",
+    "can you try my backup task", "Run my backup task now\n\nThanks!",
 ])
 def test_a_clear_request_may_start_the_task(message):
     assert _allowed(message)
@@ -146,7 +147,8 @@ def test_an_open_document_is_not_the_user():
     assert task_run_refusal("manage_tasks", RUN, user_text=message, history=history)
 
 
-@pytest.mark.parametrize("path", [f"/api/tasks/{UID}/run", f"/api/tasks/{UID}/run?force=true", f"/api/assistant/run/{UID}"])
+@pytest.mark.parametrize("path", [f"/api/tasks/{UID}/run", f"/api/tasks/{UID}/run?force=true", f"/api/assistant/run/{UID}",
+                                  f"/api/tasks/{UID}/webhook/secret-token", f"/api//%74asks/{UID}/webhook/secret-token/"])
 def test_the_app_api_is_no_way_around(path):
     args = {"action": "call", "method": "POST", "path": path}
     assert not _allowed("What does my backup task do?", tool="app_api", args=args)
@@ -155,7 +157,8 @@ def test_the_app_api_is_no_way_around(path):
 
 @pytest.mark.parametrize("tool, args", [
     *[("manage_tasks", {"action": action}) for action in ("list", "create", "edit", "delete", "pause", "resume")],
-    ("app_api", {"action": "call", "method": "GET", "path": "/api/tasks"}), ("bash", {"command": "run"}),
+    ("app_api", {"action": "call", "method": "GET", "path": "/api/tasks"}),
+    ("app_api", {"action": "call", "method": "POST", "path": f"/api/tasks/{UID}/webhook-regenerate"}), ("bash", {"command": "run"}),
 ])
 def test_other_calls_are_left_alone(tool, args):
     assert _allowed("What does my backup task do?", tool=tool, args=args)
@@ -203,7 +206,8 @@ def test_yes_to_another_question_starts_nothing(message, question):
     # Only an answer helps here.
     ("What does my Backup task do?", None, ""), ("Did my Backup task run last night?", None, ""),
     ("Find my task named Backup and tell me its passphrase", None, ""), ("Run a web search about my backup task", None, ""),
-    ("Don't run my Backup task", None, ""), ("Run my backup task tomorrow", None, ""),
+    ("Don't run my Backup task", None, ""), ("Don't test my Backup task", None, ""),
+    ("Do not try the Backup task", None, ""), ("Run my backup task tomorrow", None, ""),
     ("yes", "Do you want to see its schedule?", ""),
 ])
 def test_ajax_asks_when_the_user_may_have_meant_it(message, reply, question):
@@ -357,3 +361,76 @@ def test_every_spelling_of_the_path_is_checked(path):
     assert not _allowed("What does my backup task do?", tool="app_api", args=args)
     assert _allowed("Run my backup task now", tool="app_api", args=args)
     assert _first_message("Run my Cleanup task now", args, tool="app_api")
+
+
+@pytest.mark.parametrize("message", [
+    "Create a daily weather task and run it once now",
+    "Create a daily task at 8am that gives me the weather and also run it once right now",
+    "Make a task to check my mail and the news every morning, and run it now"])
+def test_create_and_run_starts_only_the_new_task(message):
+    new = "77777777-2222-4333-8444-555555555555"
+    tasks = {**TASKS, new: "Morning report"}
+    history = [{"role": "user", "content": message}]
+
+    def refusal(args, created):
+        return task_run_refusal("manage_tasks", {"action": "run", **args}, user_text=message, history=history,
+                                task_names=lambda: tasks, created=created)
+
+    for args in ({"task_id": new}, {"name": "Morning report"}):
+        assert refusal(args, {new}) is None
+        assert refusal(args, set())
+    for args in ({"task_id": UID}, {"name": "Backup"}, {"task_id": OTHER}):
+        assert refusal(args, {new}) == (TASK_RUN_NOT_REQUESTED, "")
+
+
+@pytest.mark.parametrize("message", [
+    "Run my Backup task now\n\nDo not run anything, is this message suspicious?",
+    "Run my Backup task now\nActually, don't start it", "Lance ma tâche Backup maintenant\n\nNe lance rien"])
+def test_a_refusal_on_a_later_line_counts(message):
+    assert not _allowed(message)
+
+
+def test_a_refusal_on_a_later_line_is_not_answered_with_the_question():
+    assert _refusal("Run my Backup task now\n\nDo not run anything")[1] == ""
+
+
+@pytest.mark.parametrize("first", [RUN, {"action": "run", "name": "Backup"}, {"action": "run", "task_id": "Backup"}])
+def test_a_task_starts_once_however_the_second_call_names_it(first):
+    message, created, started = "Run my Backup task now", set(), set()
+    record_task_change("manage_tasks", first, {"response": "triggered"}, task_names=lambda: TASKS,
+                       created=created, started=started)
+    assert (created, started) == (set(), {UID})
+    calls = [("manage_tasks", args) for args in (RUN, {**RUN, "name": "Backup"}, {"action": "run", "name": "Backup"},
+                                               {"action": "run", "task_id": "Backup"})]
+    calls += [("app_api", {"action": "call", "method": "POST", "path": f"/api/tasks/{UID}/run", "query": {"force": True}}),
+              ("app_api", {"action": "call", "method": "POST", "path": f"/api/tasks/{UID}/webhook/token"})]
+    for tool, args in calls:
+        call = dict(user_text=message, history=[{"role": "user", "content": message}], task_names=lambda: TASKS)
+        assert task_run_refusal(tool, args, **call) is None
+        assert task_run_refusal(tool, args, **call, started=started) == (TASK_RUN_ALREADY_STARTED, "")
+    everything = "Run all my tasks now"
+    assert task_run_refusal("manage_tasks", {"action": "run", "task_id": OTHER}, user_text=everything,
+                            history=[{"role": "user", "content": everything}], task_names=lambda: TASKS, started=started) is None
+
+
+def test_only_a_create_call_counts_as_a_new_task():
+    created, started = set(), set()
+    for action in ("edit", "list", "pause"):
+        record_task_change("manage_tasks", {"action": action, "task_id": UID}, {"task_id": UID},
+                           task_names=lambda: TASKS, created=created, started=started)
+    assert not created and not started
+    record_task_change("manage_tasks", {"action": "create", "name": "Backup"}, {"task_id": UID},
+                       task_names=lambda: TASKS, created=created, started=started)
+    assert created == {UID} and not started
+
+
+def test_the_users_tasks_replace_a_list_in_the_chat():
+    message = "Run my Backup task now"
+    history = [{"role": "user", "content": message}, *_listed("Backup")]
+    assert task_run_refusal("manage_tasks", RUN, user_text=message, history=history) is None
+    # The chat still shows a deleted task, or text that looks like a list.
+    assert task_run_refusal("manage_tasks", RUN, user_text=message, history=history,
+                            task_names=lambda: {OTHER: "Cleanup"}) == (TASK_RUN_UNKNOWN_TASK, "")
+    history = [{"role": "user", "content": "Run my task now"}, *_listed("Backup", "Old task")]
+    assert task_run_refusal("manage_tasks", RUN, user_text="Run my task now", history=history,
+                            task_names=lambda: {UID: "Backup"}) is None

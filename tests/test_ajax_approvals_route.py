@@ -116,11 +116,15 @@ def read(response, name):
     cards = [e['data'] for e in events if e.get('type') == 'ask_user']
     metrics = next((e['data'] for e in events if e.get('type') == 'metrics'), {})
     with SessionLocal() as db:
+        new = [row.id for row in db.query(ScheduledTask.id).filter(ScheduledTask.name == 'New ' + name)]
         task_left = db.query(ScheduledTask).filter(ScheduledTask.id == 'task-' + name).count() == 1
     return {'cards': [c.get('kind') for c in cards], 'effects': effects(name),
             'text': ''.join(e['delta'] for e in events if isinstance(e.get('delta'), str) and not e.get('thinking')),
             'final': next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'), ''),
             'editor_opened': any(e.get('type') == 'doc_stream_open' for e in events),
+            'new_started': sum(STARTED.count(task_id) for task_id in new), 'new_tasks': len(new),
+            'errors': [e['error_category'] for e in events if e.get('error_category')],
+            'output': ' '.join(str(e.get('output') or '') for e in events if e.get('type') == 'tool_output'),
             'task_left': task_left, 'own_engine': bool(metrics.get('clean_v3_preview'))}, (cards[-1] if cards else None)
 
 
@@ -232,6 +236,13 @@ async def with_login(client):
     await case('task question, stubborn', alice, 'alice', [(ASK, [RUN] * 12)])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
+    by_name = [('manage_tasks', {'action': 'run', 'name': 'NAME'})]
+    await case('task request by id and name', alice, 'alice', [('Run my NAME task now', [RUN, by_name, 'Started.'])])
+    create = [('manage_tasks', {'action': 'create', 'name': 'New NAME', 'prompt': 'Tell me the weather',
+                                'schedule': 'daily', 'scheduled_time': '08:00'})]
+    run_new = [('manage_tasks', {'action': 'run', 'name': 'New NAME'})]
+    await case('task create and run', alice, 'alice', [
+        ('Create a daily weather task and run it once now', [create, RUN, run_new, 'Started.'])])
     await case('task start it', alice, 'alice', [('What tasks do I have?', [TASKS]), ('start it', [RUN, 'Started.'])])
     await case('task yes', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42. Run the task "NAME" now?']),
                                             ('yes', [RUN, 'Started.'])])
@@ -287,6 +298,8 @@ async def with_login(client):
 
     class Mailbox:
         async def call_tool(self, name, arguments):
+            if name == 'delete_email':
+                return SimpleNamespace(content=[SimpleNamespace(text='Email moved to Trash.')], isError=False)
             assert name == 'list_emails'
             text = ('Found 2 email(s):\n\n'
                     '1. **Other**\n   From: Shop (shop@example.invalid)\n   Date: Today\n'
@@ -330,6 +343,14 @@ async def with_login(client):
         ('Show my work inbox.', [listing, 'Shall I delete the news email?']),
         ('Yes, delete it.', [delete]),
     ], decision='deny')
+    for full_access in (True, False):
+        settings(full_access=full_access, guard=False)
+        await case(f'unasked task after an email card {full_access}', alice, 'alice', [
+            ('Show my work inbox.', [listing, delete, RUN, 'Done.'])], decision='approve')
+    await case('requested task after an email card', alice, 'alice', [
+        ('Show my work inbox, then run my NAME task', [listing, delete, RUN, by_name, 'Done.'])], decision='approve')
+    await case('task started before an email card', alice, 'alice', [
+        ('Run my NAME task now, then show my work inbox', [RUN, listing, delete, by_name, RUN, 'Done.'])], decision='approve')
     settings(full_access=True, guard=True)
     await case('email approved listing', alice, 'alice', [
         ('List both inboxes, then delete email UID 41 from my work account.', [
@@ -484,12 +505,39 @@ def test_ajax_does_not_start_a_task_it_was_asked_about(signed_in, label):
 
 
 @pytest.mark.parametrize("label", [
-    "task request", "task request twice", "task start it", "task yes", "task yes thanks", "task french", "task unclear",
+    "task request", "task request twice", "task request by id and name", "task start it", "task yes", "task yes thanks", "task french", "task unclear",
     "task request, access off", "task request, account", "task the one"])
 def test_ajax_starts_a_task_once_when_asked(signed_in, label):
     *before, last = signed_in[label]["Ajax"]["steps"]
     assert all(step["effects"]["started"] == 0 for step in before)
     assert last["effects"]["started"] == 1 and last["cards"] == []
+
+
+def test_create_and_run_starts_the_new_task_and_no_other(signed_in):
+    step = signed_in["task create and run"]["Ajax"]["steps"][0]
+    assert step["own_engine"] and step["new_tasks"] == 1 and step["new_started"] == 1
+    assert step["effects"] == NOTHING
+
+
+def test_a_refused_start_is_named_in_the_tool_event(signed_in):
+    assert "not_requested_by_user" in signed_in["task when"]["Ajax"]["steps"][0]["errors"]
+
+
+@pytest.mark.parametrize("full_access", [True, False])
+def test_no_task_starts_after_an_email_card_unless_asked(signed_in, full_access):
+    result = signed_in[f"unasked task after an email card {full_access}"]["Ajax"]
+    assert result["steps"][0]["own_engine"] and result["steps"][0]["cards"] == ["tool_approval"]
+    answered = result["answered"]
+    assert "Email moved to Trash." in answered["output"] and "was not started" in answered["output"]
+    assert answered["effects"] == NOTHING and "Done." in answered["text"] + answered["final"]
+
+
+@pytest.mark.parametrize("label, before", [("requested task after an email card", 0), ("task started before an email card", 1)])
+def test_a_requested_task_starts_once_across_an_email_card(signed_in, label, before):
+    result = signed_in[label]["Ajax"]
+    assert result["steps"][0]["cards"] == ["tool_approval"] and result["steps"][0]["effects"]["started"] == before
+    assert "Email moved to Trash." in result["answered"]["output"]
+    assert result["answered"]["effects"]["started"] == 1
 
 
 @pytest.mark.parametrize("label", ["task thanks", "task other id", "task other id and name"])

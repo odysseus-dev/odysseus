@@ -41,7 +41,7 @@ from .canonical_results import (
 from .durability.contracts import Conflict, DurabilityError
 from .invocation import current_invocation
 from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime, unattended_native_runtime
-from .journal import execute_action
+from .journal import execute_action, record_action
 from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
 from .reminder import CALL_REMINDER, after_reminder, announces_a_call
@@ -54,8 +54,10 @@ from .tool_transport import (TextCallError, read_text_calls, remember_native_too
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
 from core.note_agent_scope import SHARED_NOTE_RESULT_KEY
+from src.ajax_model import is_ajax_model
 from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
+from src.task_run_request import WHICH_TASK_TO_RUN, record_task_change, task_run_refusal
 from src.tool_history import flatten_tool_history, supports_native_history
 
 logger = logging.getLogger(__name__)
@@ -613,6 +615,13 @@ def check_supported(options):
         raise RunValidationError('Canonical candidate cohort is not validated for: ' + ', '.join(unsupported))
 
 
+@record_action
+async def _refuse_task_run(block, *, reason, **_dispatch):
+    """Settle a task start that the user did not ask for, without running it."""
+    return f'{block.tool_type}: BLOCKED', {
+        'error': reason, 'exit_code': 1, 'blocked': True, 'failure_kind': 'not_requested_by_user'}
+
+
 async def stream_execution(options, profile):
     """Run under exactly one existing completion gate, in its owning task."""
     from backend.agent.capabilities import MAIL_UNAVAILABLE_NOTICE, constrain_contract, filter_schemas, partially_unavailable_mail
@@ -1152,9 +1161,54 @@ async def stream_execution(options, profile):
             if active_run is not None and active_run.task is asyncio.current_task() and acting_owner(active_run.owner) == acting:
                 finish_event = active_run.finish_event
 
+        task_run_question = ''  # asked by the app when the user may have meant to start a task
+        created_tasks, started_tasks = set(), set()
+        # An Ajax turn continues here after an approval card, with the same check as in its own engine.
+        # A scheduled run has no user to ask.
+        checks_task_runs = options.get('workload', 'foreground') == 'foreground' and is_ajax_model(options['model'])
+
+        def task_names():
+            from src.tools.system import scheduled_task_names
+            return scheduled_task_names(owner)
+
+        def tool_arguments(block):
+            try:
+                args = json.loads(block.content)
+            except ValueError:
+                return {}
+            return args if isinstance(args, dict) else {}
+
+        def task_run_refused(block):
+            """Why this call may not start a scheduled task, or ''."""
+            nonlocal task_run_question
+            if not checks_task_runs:
+                return ''
+            refusal = task_run_refusal(
+                block.tool_type, tool_arguments(block), user_text=last_user, history=raw_history,
+                task_names=task_names, created=created_tasks, started=started_tasks)
+            if refusal is None:
+                return ''
+            reason, question = refusal
+            if question and question != WHICH_TASK_TO_RUN:
+                from .authority import ExactOperation
+
+                operation = ExactOperation.normalize(block.tool_type, block.content)
+                if not invocation.authority.permits(operation) and effective_authority.permits_approval(operation):
+                    # Without a grant the call cannot run before its card is approved. The card asks the same question.
+                    return ''
+            task_run_question = task_run_question or question
+            return reason
+
+        def record_task(block, action, output):
+            if checks_task_runs and action.operation_succeeded:
+                record_task_change(block.tool_type, tool_arguments(block), output, task_names=task_names,
+                                   created=created_tasks, started=started_tasks)
+
         @asynccontextmanager
         async def _canonical_tool_task(block, action, *, tool_exact_approval=None):
             nonlocal next_editor_revision, editor_saved
+            # An approved card is the user's own answer about this exact call.
+            refused = task_run_refused(block) if tool_exact_approval is None else ''
             extra = {'exact_approval': tool_exact_approval} if tool_exact_approval is not None else {}
             if editor_revision is not None:
                 from .owned_resources import EDITOR_REVISION_TOOLS
@@ -1165,6 +1219,8 @@ async def stream_execution(options, profile):
                 extra['mailbox_message'] = mailbox_message
 
             async def dispatch(progress, block=block, action=action):
+                if refused:
+                    return await execute_action(_refuse_task_run, action, block, reason=refused)
                 return await execute_action(
                     execute_block, action, block, session_id=session_id, owner=owner,
                     disabled_tools=disabled, tool_policy=policy, security_context=security,
@@ -1256,6 +1312,8 @@ async def stream_execution(options, profile):
                 'text': text,
                 'reasoning': reasoning,
                 'recovered_failures': recovered_failures,
+                'created_tasks': frozenset(created_tasks),
+                'started_tasks': frozenset(started_tasks),
             }
 
         async def run_operation(run, *, round_num, native, continuation_for):
@@ -1273,6 +1331,7 @@ async def stream_execution(options, profile):
                 while (progress := await tool.next_progress()) is not None:
                     yield event({'type': 'tool_progress', 'tool': block.tool_type, **progress})
                 description, output = await tool.result()
+            record_task(block, action, output)
             run.succeeded = action.operation_succeeded
             if (action.execution_attempted and not action.operation_succeeded and (
                     output.get('effect_uncertain')
@@ -1348,6 +1407,9 @@ async def stream_execution(options, profile):
                                [{'id': call_id, 'name': approved.tool_name, 'arguments': approved.content}])
                 approved_call = next(call for call in batch_calls if call['id'] == call_id)
                 recovered_failures = continuation['recovered_failures'] if continuation else 0
+                if continuation:
+                    created_tasks.update(continuation.get('created_tasks', ()))
+                    started_tasks.update(continuation.get('started_tasks', ()))
                 state.tool_calls += 1
                 if continuation is None or batch_native:
                     state.dispatched_ids.update(call['id'] for call in batch_calls)
@@ -1377,6 +1439,7 @@ async def stream_execution(options, profile):
                     while (progress := await tool.next_progress()) is not None:
                         yield event({'type': 'tool_progress', 'tool': approved_block.tool_type, **progress})
                     description, approved_result = await tool.result()
+                record_task(approved_block, action, approved_result)
                 security.observe_tool_result(approved_block.tool_type, approved_result, approved_block.content)
                 text, fields = result_projection(approved_block, approved_result, call_id)
                 execution_path = resolve_canonical_execution_path(action, hook)
@@ -1525,6 +1588,11 @@ async def stream_execution(options, profile):
                 }})
                 awaiting = True
             while not awaiting and not stop_after_approval:
+                if task_run_question:
+                    # Ask here instead of leaving it to the model, so that a yes can be matched to this task.
+                    answer = task_run_question
+                    yield event({'type': 'final_response', 'content': answer})
+                    break
                 if editor_saved and finish_event is not None and finish_event.is_set():
                     finished_editor = True
                     break

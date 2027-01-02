@@ -338,7 +338,7 @@ _LOOKUP_TARGET = re.compile(
     r"(?:" + _DETERMINER + r"\s+)*" + _DESCRIBED + r"(?:" + _NOUN + r"|inbox|mailbox)(?:\s+(?:from|by|about|regarding|in|of|for)\s+\S.*)?"
     + _SHORT_TAIL, re.I)
 _CHANGE = re.compile(r"(delete|remove|trash|discard|erase|archive|junk|unarchive)\s+(.+)", re.I)
-_MOVE = re.compile(r"(?:move|put|send)\s+(.+?)\s+(?:to|in|into)\s+(?:the\s+|my\s+)?(trash|bin|junk|spam|archive)(?:\s+folder)?"
+_MOVE = re.compile(r"(?:move|put|send|bring)\s+(.+?)\s+(?:to|in|into)\s+(?:the\s+|my\s+)?(trash|bin|junk|spam|archive)(?:\s+folder)?"
                    + _SHORT_TAIL, re.I)
 # Archived mail goes back to the inbox: "put it back".
 _PUT_BACK = re.compile(r"(?:(?:put|move|bring)\s+(.+?)\s+back(?:\s+(?:in|into|to)\s+(?:the\s+|my\s+)?inbox)?"
