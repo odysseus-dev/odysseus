@@ -52,7 +52,7 @@ KINDS = {
 }
 
 
-def _turn(monkeypatch, kind, message, *, max_rounds=8):
+def _turn(monkeypatch, kind, message, *, max_rounds=8, return_events=False):
     """Run the real engine loop with a scripted model and scripted tool results."""
     capability, tool, list_args, listed, open_args, opened, _question, _plain = KINDS[kind]
     script = [(list_args, listed)] + ([(open_args, opened)] if open_args else [])
@@ -102,14 +102,16 @@ def _turn(monkeypatch, kind, message, *, max_rounds=8):
                 32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=ENDPOINT, model="Ajax"))]
 
     text = ""
+    events = []
     for chunk in asyncio.run(run()):
         if chunk.startswith("data: {"):
             data = json.loads(chunk[6:])
+            events.append(data)
             if data.get("type") == "final_response":
                 text = data["content"]
             elif isinstance(data.get("delta"), str) and not data.get("thinking"):
                 text += data["delta"]
-    return text, requests, ran
+    return (text, requests, ran, events) if return_events else (text, requests, ran)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -161,3 +163,103 @@ def test_plain_list_requests(message):
 ])
 def test_anything_else_goes_back_to_the_model(message):
     assert not preview.plain_list_request(message)
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"error": "Provider error", "image_edit_status": 404}, "doesn't support"),
+    ({"error": "Provider error", "image_edit_status": 429}, "busy"),
+    ({"error": "Provider error", "image_edit_status": 502}, "HTTP 502"),
+    ({"error": "Provider error", "image_edit_rejected": True}, "rejected"),
+])
+def test_prompt_edit_finishes_without_regeneration(monkeypatch, result, expected):
+    args = {"action": "prompt", "image_id": UID, "prompt": "Make the cube blue"}
+    monkeypatch.setitem(KINDS, "edit", ("image_editing", "edit_image", args, result, None, None, "", ""))
+    text, requests, ran = _turn(monkeypatch, "edit", "Edit this image to make the cube blue")
+    assert ran == ["prompt"]
+    assert len(requests) == 1
+    assert expected in text
+
+
+def test_prompt_edit_success_preserves_image_id_and_allows_followup_answer(monkeypatch):
+    edited_id = "22222222-2222-2222-2222-222222222222"
+    args = {"action": "prompt", "image_id": UID, "prompt": "Make the cube blue"}
+    result = {"image_url": "/api/generated-image/example.png", "image_id": edited_id}
+    monkeypatch.setitem(KINDS, "edit", ("image_editing", "edit_image", args, result, None, None, "", ""))
+    text, requests, ran, events = _turn(
+        monkeypatch, "edit", "Make the cube blue and explain what colors pair well with it", return_events=True
+    )
+    assert ran == ["prompt"]
+    assert len(requests) == 2
+    assert text == "MODEL ANSWER"
+    metrics = next(e for e in events if e.get("type") == "metrics")
+    tool_msgs = [m for m in metrics["data"]["clean_v3_turn"] if m.get("role") == "tool"]
+    assert any(edited_id in str(m.get("content") or "") for m in tool_msgs)
+
+
+def test_prompt_edit_failure_in_multicall_batch_stops_before_recovery(monkeypatch):
+    calls_made = []
+    requests = []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        requests.append(request)
+        delta = {"tool_calls": [
+            {"index": 0, "id": "c1", "type": "function", "function": {
+                "name": "ui_control", "arguments": json.dumps({"action": "open_panel", "name": "notes"})}},
+            {"index": 1, "id": "c2", "type": "function", "function": {
+                "name": "edit_image", "arguments": json.dumps({"action": "prompt", "image_id": UID, "prompt": "Make it blue"})}},
+            {"index": 2, "id": "c3", "type": "function", "function": {
+                "name": "ui_control", "arguments": json.dumps({"action": "open_panel", "name": "settings"})}},
+        ]}
+
+        class Response:
+            status_code = 200
+            def raise_for_status(self): pass
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]})
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        calls_made.append(block.tool_type)
+        if block.tool_type == "ui_control":
+            return "ui_control", {"status": "opened", "exit_code": 0}
+        return "edit_image", {"error": "Unsupported", "image_edit_status": 404, "exit_code": 1}
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    contract = resolve_turn_contract(
+        capabilities={"image_editing", "ui"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=ENDPOINT, model="Ajax",
+            messages=[{"role": "user", "content": "Open notes and edit this image to make the cube blue"}],
+            headers={}, turn_contract=contract,
+            session_id=None, owner="tester", disabled_tools=set(), tool_policy=None, max_rounds=4,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test", endpoint_url=ENDPOINT, model="Ajax"))]
+
+    events = [json.loads(c[6:]) for c in asyncio.run(run()) if c.startswith("data: {")]
+    assert calls_made == ["ui_control", "edit_image"]
+    assert len(requests) == 1
+    assert not any(e.get("type") == "tool_loop_recovery" for e in events)
+    assert any("doesn't support" in (e.get("delta") or "") for e in events)
+    metrics = next(e for e in events if e.get("type") == "metrics")
+    turn_msgs = metrics["data"]["clean_v3_turn"]
+    assistant_calls = [tc["id"] for m in turn_msgs if m.get("role") == "assistant" for tc in m.get("tool_calls") or []]
+    tool_ids = [m["tool_call_id"] for m in turn_msgs if m.get("role") == "tool"]
+    assert assistant_calls == ["c1", "c2"]
+    assert tool_ids == ["c1", "c2"]
+
+
+def test_gallery_lookup_can_still_correct_the_image_id(monkeypatch):
+    args = {"action": "prompt", "image_id": "cube", "prompt": "Make the cube blue"}
+    lookup = {"error": f"Image not found. Try {UID}"}
+    monkeypatch.setitem(KINDS, "edit", ("image_editing", "edit_image", args, lookup, None, None, "", ""))
+    text, requests, ran = _turn(monkeypatch, "edit", "Edit this image to make the cube blue")
+    assert ran == ["prompt"]
+    assert len(requests) == 2
+    assert text == "MODEL ANSWER"

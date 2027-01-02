@@ -998,6 +998,27 @@ def _image_response_error(data: dict, model_id: str) -> Optional[str]:
     return None
 
 
+def _image_response_error_status(data: dict) -> Optional[int]:
+    errors = [data.get("error")]
+    errors.extend(choice.get("error") for choice in data.get("choices") or [])
+    for error in errors:
+        if not error:
+            continue
+        if not isinstance(error, dict):
+            return None
+        code = error.get("code")
+        if type(code) is int and 400 <= code < 600:
+            return code
+        if isinstance(code, str):
+            stripped = code.strip()
+            if stripped.isascii() and stripped.isdigit():
+                parsed = int(stripped)
+                if 400 <= parsed < 600:
+                    return parsed
+        return None
+    return None
+
+
 async def do_generate_image(content: str, session_id: Optional[str] = None, owner: Optional[str] = None, *, incognito: bool = False) -> Dict:
     """Generate an image using an image-capable model (e.g. gpt-image-1).
 
@@ -1623,6 +1644,7 @@ async def do_edit_image(
                 except Exception:
                     pass
                 return {
+                    "image_edit_status": fallback_resp.status_code,
                     "error": f"Image edit fallback failed ({fallback_resp.status_code}): {error_text}",
                     "untrusted_content": True,
                 }
@@ -1812,6 +1834,7 @@ async def do_edit_image(
                     pass
                 if is_grok_image and resp.status_code in (404, 405):
                     return {
+                        "image_edit_status": resp.status_code,
                         "error": (
                             f"Grok image editing is not supported by this endpoint ({resp.status_code}). "
                             "Use text-to-image generation or choose an image-edit model."
@@ -1824,6 +1847,7 @@ async def do_edit_image(
                         return fallback
                     if resp.status_code == 404:
                         return {
+                            "image_edit_status": resp.status_code,
                             "error": (
                                 f"The configured endpoint returned 404 for image editing with '{model_id}'. "
                                 "Use it without an attached image for text-to-image generation, or serve an edit/img2img "
@@ -1831,6 +1855,7 @@ async def do_edit_image(
                             )
                         }
                 return {
+                    "image_edit_status": resp.status_code,
                     "error": f"Image edit failed ({resp.status_code}): {error_text}",
                     "untrusted_content": True,
                 }
@@ -1838,7 +1863,13 @@ async def do_edit_image(
             data = resp.json()
             provider_error = _image_response_error(data, model_id)
             if provider_error:
-                return {"error": provider_error, "untrusted_content": True}
+                result_error = {"error": provider_error, "untrusted_content": True}
+                provider_status = _image_response_error_status(data)
+                if provider_status is not None:
+                    result_error["image_edit_status"] = provider_status
+                else:
+                    result_error["image_edit_rejected"] = True
+                return result_error
             images = (_chat_image_results(data)
                       if is_openrouter and _uses_openrouter_chat_images(model_id)
                       else data.get("data", []))

@@ -1123,6 +1123,23 @@ def page_listing_response(entries, user_text, max_items=10):
     return ('In page order:\n\n' + '\n'.join(rows)) if rows else ''
 
 
+def image_edit_failure_response(result):
+    """Only stop on provider failures. Gallery lookup errors can supply a corrected image ID."""
+    status = result.get('image_edit_status')
+    if type(status) is int:
+        if status in (404, 405):
+            return "This endpoint doesn't support the requested image edit. Check the image editing model in Settings."
+        if status == 429:
+            return "The image editor is busy or rate limited. Please try again later."
+        if status == 415:
+            return "The editor couldn't read the image. Try a PNG, JPEG or WebP."
+        if 400 <= status < 600:
+            return f"The image editor returned HTTP {status}. I couldn't complete the edit."
+    if result.get('image_edit_rejected'):
+        return "The image editor rejected the request. I couldn't complete the edit."
+    return ''
+
+
 def calendar_terminal_response(raw, *, user_text='', max_items=8):
     """Render linked calendar evidence compactly without another LLM pass."""
     from src.ajax_loop import _calendar_list_summary_from_tool_output
@@ -9415,6 +9432,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 terminal_search_budget_violation = False
                 terminal_budget_violation = False
                 structured_terminal_response = ''
+                image_edit_terminal_failure = False
                 round_recovery_messages = []
                 # Keep an OpenAI-compatible tool-call batch contiguous.  A
                 # multimodal user message inserted between sibling tool
@@ -10951,6 +10969,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         round_recovery_messages.append(
                             'The panel is open, but the request itself is not done. '
                             'Do it now with the tool that adds or changes the item.')
+                    if (execution_attempted and block is not None and block.tool_type == 'edit_image'
+                            and args.get('action') == 'prompt' and not policy_denied):
+                        failure = image_edit_failure_response(result) if failed else ''
+                        if failure:
+                            structured_terminal_response = failure
+                            image_edit_terminal_failure = True
+                            skipped_calls.update(range(index + 1, len(proposed)))
+                            break
                     if policy_denied:
                         refused_calls += 1
                         # The refused call never ran. Ajax sees the error and may try another way, as in its benchmark.
@@ -10969,6 +10995,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'Skipped %d calls to suppressed tools in round %d', len(skipped_calls), round_number,
                     )
                 if awaiting_user:
+                    break
+                if image_edit_terminal_failure:
+                    history.append({'role': 'assistant', 'content': structured_terminal_response})
+                    yield event({'delta': structured_terminal_response})
                     break
                 if round_visual_blocks:
                     visual_message = untrusted_context_message(

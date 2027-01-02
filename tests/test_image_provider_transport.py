@@ -276,3 +276,41 @@ def test_unreadable_image_does_not_call_provider(image_transport):
     result = asyncio.run(ai_interaction.do_edit_image('Edit', str(source), model_spec='openai/gpt-5-image'))
     assert 'dimensions' in result['error']
     assert not requests
+
+
+def test_unsupported_image_edit_reports_status_after_local_fallback(image_transport):
+    configure, source, requests, rows = image_transport
+    configure('https://images.invalid/v1', 404, {'detail': 'Not found'}, model='local-image')
+    result = asyncio.run(ai_interaction.do_edit_image('Make it blue', str(source), model_spec='local-image'))
+    assert [r.url.path for r in requests] == ['/v1/images/edits', '/v1/images/harmonize']
+    assert result['image_edit_status'] == 404
+    assert result['error']
+    assert not rows
+
+
+def test_http_200_provider_error_sets_image_edit_status(image_transport):
+    configure, source, requests, rows = image_transport
+    configure(
+        'https://openrouter.ai/api/v1',
+        200,
+        {'choices': [{'error': {'code': 502, 'message': 'Upstream image provider failed'}}]},
+        model='openai/gpt-5-image',
+    )
+    result = asyncio.run(ai_interaction.do_edit_image('Make it blue', str(source), model_spec='openai/gpt-5-image'))
+    assert result['image_edit_status'] == 502
+    assert 'Upstream image provider failed' in result['error']
+    assert not rows
+
+
+def test_http_200_provider_error_without_http_code_sets_rejected_flag(image_transport):
+    configure, source, requests, rows = image_transport
+    configure(
+        'https://openrouter.ai/api/v1',
+        200,
+        {'error': {'message': 'Content policy violation'}},
+        model='openai/gpt-5-image',
+    )
+    result = asyncio.run(ai_interaction.do_edit_image('Make it blue', str(source), model_spec='openai/gpt-5-image'))
+    assert result.get('image_edit_rejected') is True
+    assert 'Content policy violation' in result['error']
+    assert not rows
