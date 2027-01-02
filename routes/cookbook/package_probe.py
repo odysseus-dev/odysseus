@@ -53,8 +53,7 @@ def add_command_folders():
         "/usr/local/bin",
     ]
     if os.name == "nt":
-        # pip --user scripts and winget-installed llama.cpp live outside the
-        # non-interactive OpenSSH PATH on Windows.
+        # pip --user scripts and winget's llama.cpp, can be missing from PATH over ssh
         user_scripts = os.path.join(os.path.dirname(site.getusersitepackages()), "Scripts")
         folders.append(user_scripts)
         local_app_data = os.environ.get("LOCALAPPDATA", "")
@@ -94,11 +93,7 @@ def versions(names):
 def command_version(command, dist):
     """Version of ``dist`` in the environment that owns ``command``, which may not be this one."""
     root = os.path.dirname(os.path.dirname(os.path.realpath(command or "")))
-    patterns = [
-        os.path.join(glob.escape(root), "lib", "python3*", "site-packages", dist + "-*.dist-info"),
-        os.path.join(glob.escape(root), "Lib", "site-packages", dist + "-*.dist-info"),
-    ]
-    found = sorted({match for pattern in patterns for match in glob.glob(pattern)})
+    found = glob.glob(os.path.join(glob.escape(root), "lib", "python3*", "site-packages", dist + "-*.dist-info"))
     return os.path.basename(found[0])[len(dist) + 1:-len(".dist-info")] if command and len(found) == 1 else ""
 
 

@@ -147,9 +147,7 @@ def _venv_activate_prefix(venv: str | None) -> str:
     return f". {act} && "
 
 
-# Windows OpenSSH may hand commands to cmd.exe or PowerShell depending on the
-# account's DefaultShell. Probes send one ASCII -EncodedCommand line so both
-# login shells run the same PowerShell script.
+# ssh lands in cmd.exe or PowerShell, depends on DefaultShell. -EncodedCommand works in both
 _WINDOWS_PROBE_PREFIX = "$ProgressPreference = 'SilentlyContinue'; "
 _PROBE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
 
@@ -180,7 +178,7 @@ def _windows_venv_python_candidates(venv: str) -> list[str]:
     if not path or any(ord(char) < 32 for char in path):
         raise ValueError("invalid venv path")
     if path.lower().endswith(".exe"):
-        # The user pointed straight at the environment's python.exe
+        # already a python.exe
         return [path]
     lower = path.lower()
     for suffix in ("\\scripts\\activate.ps1", "\\scripts\\activate"):
@@ -188,19 +186,17 @@ def _windows_venv_python_candidates(venv: str) -> list[str]:
             path = path[:-len(suffix)]
             break
     path = path.rstrip("\\") or path
-    # Virtualenvs keep python.exe under Scripts; conda environments keep it at the root
+    # venv, then conda
     return [path + "\\Scripts\\python.exe", path + "\\python.exe"]
 
 
 def _windows_package_probe_script(venv: str | None, names: list[str]) -> str:
-    """PowerShell script that runs the package probe from stdin on Windows.
+    """PowerShell script that runs the package probe from stdin.
 
-    The probe program is piped into `python -X utf8 -` as stdin so PowerShell
-    never parses its quotes or newlines. A configured environment's python.exe
-    is invoked directly, so PowerShell execution policy does not matter.
+    Calls the environment's python.exe directly, execution policy can block Activate.ps1.
 
-    Example: with no venv, `python -X utf8 - 'llama_cpp' 'sglang'` runs the
-    probe against the default Python on PATH.
+    Example: no venv, names llama_cpp and sglang, ends with
+    `& $python -X utf8 - 'llama_cpp' 'sglang'` on the Python from PATH.
     """
     for name in names:
         if not _PROBE_TOKEN_RE.fullmatch(name):
@@ -1521,8 +1517,7 @@ def setup_shell_routes() -> APIRouter:
         if host and remote_names:
             try:
                 if windows_target:
-                    # Encode the PowerShell wrapper so cmd.exe and PowerShell logins both run it;
-                    # the probe itself arrives on stdin as `python -X utf8 -`
+                    # no sh on Windows. the probe goes in through stdin
                     script = _windows_package_probe_script(venv, remote_names)
                     argv = _ssh_powershell_argv(host, ssh_port, script)
                     probe_stdin = package_status.probe_source_bytes()
@@ -1732,7 +1727,7 @@ def setup_shell_routes() -> APIRouter:
                 # Suppress the "missing build deps" hint when the package
                 # itself is installed — build deps are only relevant if
                 # the user would need to recompile from source.
-                # On Windows the ready-made build is used, nothing is compiled.
+                # On Windows the ready-made build is installed, nothing is compiled.
                 if (
                     pkg.get("installed")
                     or (IS_WINDOWS and not on_remote and pkg["name"] == "llama_cpp")
@@ -1778,8 +1773,7 @@ def setup_shell_routes() -> APIRouter:
                 pkg["applicable"] = status.applicable
                 pkg["install_hint"] = status.install_hint
             if windows_target and on_remote and pkg["name"] == "tmux":
-                # Cookbook runs Windows background jobs as Windows processes,
-                # and its system-deps installer is POSIX-only, so no apt install
+                # not used on Windows, and the installer only knows apt, brew etc
                 pkg["applicable"] = False
                 pkg["install_hint"] = "tmux is not used on Windows; Cookbook runs downloads and serves as Windows PowerShell jobs there."
                 pkg["status_note"] = pkg["install_hint"]

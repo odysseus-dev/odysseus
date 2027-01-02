@@ -43,11 +43,7 @@ def probe_command(names: list[str]) -> str:
 
 
 def probe_source_bytes() -> bytes:
-    """The probe program itself, for shells that run it from standard input.
-
-    Remote Windows probes pipe it into `python -X utf8 -` inside an encoded
-    PowerShell wrapper, so neither cmd.exe nor PowerShell parses its quotes.
-    """
+    """The probe for `python -` on stdin. Windows shells break on its quotes."""
     return _PROBE.encode("utf-8")
 
 

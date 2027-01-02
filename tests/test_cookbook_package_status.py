@@ -16,7 +16,7 @@ import pytest
 
 from routes import shell_routes
 from routes.cookbook import package_status
-from routes.cookbook.package_probe import PACKAGES, command_version, probe
+from routes.cookbook.package_probe import PACKAGES, probe
 
 LOGIN_SHELL = Path(__file__).parent / "helpers/login_shell.py"
 
@@ -177,13 +177,12 @@ async def test_windows_server_runs_probes_in_powershell(packages, monkeypatch, t
     assert rows["tmux"]["installed"] is False
     assert rows["tmux"]["applicable"] is False
     assert "not used on Windows" in rows["tmux"]["status_note"]
-    # Windows uses ready-made llama-server builds, so missing cmake/g++ is not a warning
+    # prebuilt on Windows, no cmake or g++ needed
     assert "build_deps_missing" not in rows["llama_cpp"]
     assert "build deps" not in (rows["llama_cpp"].get("status_note") or "")
-    # Nothing is imported on the Windows target either.
     assert packages.imported() == []
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    # One package probe and one system probe, no POSIX `sh -c` or extra llama-server probe
+    # one package probe, one system probe
     assert len(calls) == 2
     package_call, system_call = calls
     assert all(call["command"].startswith(_POWERSHELL_COMMAND_PREFIX) for call in calls)
@@ -286,23 +285,12 @@ def test_a_report_may_follow_other_output():
         package_status.read_report("Traceback")
 
 
-def test_command_version_reads_windows_layout(tmp_path):
-    scripts = tmp_path / "venv" / "Scripts"
-    scripts.mkdir(parents=True)
-    command = scripts / "vllm.exe"
-    command.write_text("")
-    dist_info = tmp_path / "venv" / "Lib" / "site-packages" / "vllm-0.9.2.dist-info"
-    dist_info.mkdir(parents=True)
-    assert command_version(str(command), "vllm") == "0.9.2"
-
-
 def test_the_check_runs_on_older_pythons():
     import ast
     from pathlib import Path
     source = Path(package_status.__file__).with_name("package_probe.py").read_text()
     ast.parse(source, feature_version=(3, 8))
-    # Windows `python -` decodes stdin with its ANSI code page (UTF-8 mode is
-    # requested, but keeping the probe ASCII makes older/slower setups safe too).
+    # keep it ascii, it goes through stdin on Windows
     assert package_status.probe_source_bytes().decode("ascii")
     assert len(package_status.probe_command(["vllm"])) < 32_000
     json.dumps(probe("vllm"))
