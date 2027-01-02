@@ -1211,17 +1211,17 @@ def _strip_raw_openai_tool_call_json(
         return text
     pieces = []
     position = 0
+    first_bracket = text.find("[")
     for start, end, raw in spans:
         if start < position:
             continue
         pieces.append(text[position:start])
         position = end
-        is_legacy_function = raw.lstrip().startswith('{"function"')
-        if is_legacy_function:
+        if raw.lstrip().startswith('{"function"'):
             skipped_end = position
             while skipped_end < len(text) and text[skipped_end] in " \t\r\n":
                 skipped_end += 1
-            if _legacy_orphan_array_closer(text, start, skipped_end):
+            if _legacy_orphan_array_closer(text, start, skipped_end, first_bracket):
                 position = skipped_end + 1
         else:
             while position < len(text) and text[position] in " \t\r\n":
@@ -1230,11 +1230,13 @@ def _strip_raw_openai_tool_call_json(
     return "".join(pieces)
 
 
-def _legacy_orphan_array_closer(text: str, start: int, position: int) -> bool:
+def _legacy_orphan_array_closer(text: str, start: int, position: int, first_bracket: int) -> bool:
     if position >= len(text) or text[position] != "]":
         return False
+    if first_bracket >= 0 and first_bracket < start:
+        return False
     line_start = text.rfind("\n", 0, start) + 1
-    return not text[line_start:start].strip() and "[" not in text[:start]
+    return not text[line_start:start].strip()
 
 
 def _iter_qwen_python_args(raw_args: str):

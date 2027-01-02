@@ -365,3 +365,57 @@ def test_preview_recovers_flat_json_tool_call_and_hides_prose_payload(monkeypatc
                and item.get('format') == 'flat_json' for item in events)
     assert any(item.get('type') == 'tool_output'
                and item.get('tool') == 'manage_notes' for item in events)
+
+
+def test_preview_does_not_recover_flat_json_when_tool_choice_none(monkeypatch):
+    endpoint = "http://model.invalid/v1/chat/completions"
+    executed = []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        content = (
+            'Let me list them.\n'
+            '{"name": "manage_notes", "arguments": {"action": "list"}}'
+        )
+        delta = {"content": content}
+
+        class Response:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]})
+                yield "data: " + json.dumps({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "stop"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        executed.append(block.tool_type)
+        return block.tool_type, {"results": "- [id] **Router**", "exit_code": 0}
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    monkeypatch.setattr(preview, "spec_direct_no_tools_p", lambda *a, **k: 0.97)
+    monkeypatch.setenv("ODYSSEUS_SPEC_DIRECT_MODE", "tool_choice_none")
+    contract = resolve_turn_contract(
+        capabilities={"notes"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+    contract = preview.replace(contract, required=frozenset())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=endpoint, model="Ajax",
+            messages=[{"role": "user", "content": "Show my notes"}], headers={},
+            turn_contract=contract, session_id=None, owner="tester",
+            disabled_tools=set(), tool_policy=None, max_rounds=4,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test",
+                endpoint_url=endpoint, model="Ajax"))]
+
+    events = [json.loads(chunk[6:]) for chunk in asyncio.run(run())
+              if chunk.startswith("data: {")]
+    assert executed == []
+    assert not any(item.get('type') == 'tool_markup_recovery' for item in events)
