@@ -164,6 +164,12 @@ if _hv2_activation:
         )
     except BlockingIOError as error:
         raise Conflict("Harness V2 persistence domain is already held") from error
+elif engine.dialect.name == "sqlite":
+    # DATABASE_URL can place the database outside DATA_DIR. Leave file: URIs
+    # to SQLite, which also uses them for in-memory and read-only databases.
+    _sqlite_file = engine.url.database
+    if _sqlite_file and _sqlite_file != ":memory:" and not _sqlite_file.lower().startswith("file:"):
+        Path(_sqlite_file).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
 # Sidecar files SQLite can create next to the main DB. -journal is the default
