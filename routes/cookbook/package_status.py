@@ -42,6 +42,15 @@ def probe_command(names: list[str]) -> str:
     return shlex.join(["python3", "-c", _PROBE, *names])
 
 
+def probe_source_bytes() -> bytes:
+    """The probe program itself, for shells that run it from standard input.
+
+    Remote Windows probes pipe it into `python -X utf8 -` inside an encoded
+    PowerShell wrapper, so neither cmd.exe nor PowerShell parses its quotes.
+    """
+    return _PROBE.encode("utf-8")
+
+
 def read_report(output: str) -> dict:
     """The report in the output of a probe, which may follow other text."""
     for line in reversed(output.splitlines()):

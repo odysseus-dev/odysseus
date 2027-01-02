@@ -756,6 +756,7 @@ async function _fetchServeRuntimePackage(panel, backend) {
     params.set('host', target.host);
     if (target.port) params.set('ssh_port', target.port);
   }
+  if (target.platform) params.set('platform', target.platform);
   if (target.venv) params.set('venv', target.venv);
   if (repo) params.set('model_hint', repo);
   params.set('only', packageName);
