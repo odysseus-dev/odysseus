@@ -2496,8 +2496,9 @@ def without_cut_call(content):
     """The text before the tail of an unreadable tool call, or None when there is no such tail."""
     text = content.rstrip()
     if not text.lower().endswith(('</tool_call>', '</tool_response>')) or re.search(
-            r'<tool_(?:call|response)>', text, re.I):
+            r'<tool_(?:call|response)\b[^>]*>', text, re.I):
         return None
+    text = re.sub(r'<(?:function|parameter)\b[^>]*>[\s\S]*\Z', '', text, flags=re.I).rstrip()
     while tag := _CUT_CALL_TAG.search(text):
         text = text[:tag.start()].rstrip()
     return text.lstrip()
@@ -8375,6 +8376,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 )
                 think_split_state = {'think_emitted': 0, 'answer_emitted': 0, 'closed': False}
                 round_reasoning_seen = False
+                structured_reasoning_seen = False
                 think_answer_streamed = False
                 round_last_delta = None
                 if warming_up.get():
@@ -8449,6 +8451,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             or ''
                         )
                         if reasoning:
+                            structured_reasoning_seen = True
                             round_reasoning += str(reasoning)
                             if progressive_thinking:
                                 yield event({'delta': str(reasoning), 'thinking': True})
@@ -8562,16 +8565,28 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     yield event({'type': 'final_response', 'content': answer})
                     break
                 if progressive_thinking:
-                    if is_ajax_model(model) and not round_reasoning and '</think>' in content:
-                        round_reasoning = content.split('</think>')[0].replace('<think>', '').strip()
-                    if '</think>' in content:
-                        _INLINE_THINKING.add((endpoint_url, model))
-                    elif (is_ajax_model(model) and (endpoint_url, model) in _INLINE_THINKING
-                            and not round_reasoning and not pending and content.strip()
-                            and '<tool_call' not in content):
-                        # The chat template opens the thought, so text that never closes it holds no answer.
-                        round_reasoning, content = content.strip(), ''
-                        thinking_runaway_seen = True
+                    thinking_enabled = (request.get('chat_template_kwargs') or {}).get('enable_thinking') is True
+                    lower_content = content.casefold()
+                    if is_ajax_model(model) and structured_reasoning_seen:
+                        _INLINE_THINKING.discard((endpoint_url, model))
+                    elif is_ajax_model(model) and thinking_enabled and not round_reasoning:
+                        if '</think>' in lower_content:
+                            round_reasoning = re.sub(
+                                r'(?i)^\s*<think>', '',
+                                re.split(r'</think>', content, maxsplit=1, flags=re.I)[0],
+                            ).strip()
+                            _INLINE_THINKING.add((endpoint_url, model))
+                        elif ((endpoint_url, model) in _INLINE_THINKING
+                                and not pending and content.strip()
+                                and '<tool_call' not in lower_content
+                                and not (without_cut_call(content) is not None
+                                         and not tool_markup_retry_used
+                                         and round_number < round_limit)):
+                            # The chat template opens the thought, so text that never closes it holds no answer.
+                            round_reasoning, content = content.strip(), ''
+                            thinking_runaway_seen = True
+                            if streamed_round_text:
+                                replace_streamed_draft_on_finish = True
                     content = visible_content_after_qwen_thinking(content)
                     if think_answer_streamed or streamed_round_text:
                         # The answer already went out as live deltas during the
@@ -8663,10 +8678,18 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     replace_streamed_draft_on_finish = True
                     if not tool_markup_retry_used and round_number < round_limit:
                         tool_markup_retry_used = True
-                        history.append({'role': 'user', '_harness_control': True, 'content': (
-                            'Your last tool call could not be read, so nothing was done. Send the complete call again, '
-                            'or answer now if no tool is needed.'
-                        )})
+                        if not request.get('tools'):
+                            force_no_tools_next_round = True
+                            retry_prompt = (
+                                'No tools are available in this step. Answer now in plain words from the results '
+                                'you already have, and say what you could not check. Do not write a tool call.'
+                            )
+                        else:
+                            retry_prompt = (
+                                'Your last tool call could not be read, so nothing was done. Send the complete call again, '
+                                'or answer now if no tool is needed.'
+                            )
+                        history.append({'role': 'user', '_harness_control': True, 'content': retry_prompt})
                         continue
                     content = cut_call_text or 'I could not finish this. Please try again.'
                 if _spec_direct_empty_menu and content:
@@ -9312,7 +9335,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         history[-1]['content'] = content
                         yield event({'delta': suffix})
                     if not content:
-                        yield event({'delta': 'The test model returned no answer. No substitute answer was generated.'})
+                        fallback = 'The test model returned no answer. No substitute answer was generated.'
+                        if replace_streamed_draft_on_finish:
+                            yield event({'type': 'final_response', 'content': fallback,
+                                         'render_owner': 'streamed', 'replacement_scope': 'turn'})
+                        else:
+                            yield event({'delta': fallback})
                     elif replace_streamed_draft_on_finish or finalize_search_answer or not streamed_round_text:
                         yield event({'type': 'final_response', 'content': content,
                                      'render_owner': 'streamed', 'replacement_scope': 'turn'})
