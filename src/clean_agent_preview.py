@@ -1,6 +1,7 @@
 """Opt-in v3 tool loop. No intent routing or argument substitutions."""
 import asyncio
 import copy
+import difflib
 import calendar as month_calendar
 import base64
 import importlib.util
@@ -1882,6 +1883,29 @@ def add_clock(history, note=''):
                 clock['content'] += f'\n[Context: {dates}]'
             history.insert(index, clock)
             return
+
+
+_RECORD_ID = re.compile(r'(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])')
+
+
+def fit_copied_ids(args, history):
+    """Use the record id the chat shows when the model copied one with a wrong character.
+
+    Only an id that no message holds is changed, and only to the single shown id
+    with the same first eight characters and nearly the same rest.
+    """
+    wrong = {key: value for key, value in args.items()
+             if (key == 'uid' or key.endswith('id')) and isinstance(value, str)
+             and re.match(r'[0-9a-f]{8}-', value) and 30 <= len(value) <= 42}
+    if not wrong:
+        return
+    shown = {found for message in history or () if isinstance(message, dict)
+             for found in _RECORD_ID.findall(str(message.get('content') or ''))}
+    for key, value in wrong.items():
+        near = [found for found in shown if found[:8] == value[:8]]
+        if (value not in shown and len(near) == 1
+                and difflib.SequenceMatcher(None, near[0], value, autojunk=False).ratio() >= 0.9):
+            args[key] = near[0]
 
 
 def fit_preview_size(name, args, schema):
@@ -9831,6 +9855,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             raise ValueError(asked_only)
                         asked = copy.deepcopy(args)
                         split_local_times(name, args, latest_user)
+                        fit_copied_ids(args, history)
                         fit_preview_size(name, args, schema)
                         fit_argument_types(args, schema)
                         if args != asked:
