@@ -107,7 +107,8 @@ def test_gallery_ocr_rejects_invalid_mode_and_runs_local_ocr(monkeypatch, tmp_pa
 
     ok = client.post("/api/gallery/img-1/ocr?mode=local")
     assert ok.status_code == 200
-    assert ok.json() == {"ok": True, "text": "Hello gallery OCR", "mode": "local", "model": "local"}
+    assert ok.json() == {"ok": True, "text": "Hello gallery OCR", "mode": "local", "model": "local",
+                         "caption_source": "vision:local-ocr"}
 
     monkeypatch.setattr(gallery_routes, "get_current_user", lambda request: "bob")
     denied = client.post("/api/gallery/img-1/ocr?mode=local")

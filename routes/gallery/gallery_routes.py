@@ -3566,9 +3566,12 @@ def setup_gallery_routes() -> APIRouter:
 
             if not text:
                 return {"ok": False, "error": "No readable text found"}
+            from src.caption_source import vision_source
             img.caption = text
+            img.caption_source = vision_source("local-ocr" if mode == "local" else model_name)
             db.commit()
-            return {"ok": True, "text": text, "mode": mode, "model": model_name}
+            return {"ok": True, "text": text, "mode": mode, "model": model_name,
+                    "caption_source": img.caption_source}
         except HTTPException:
             raise
         except Exception:

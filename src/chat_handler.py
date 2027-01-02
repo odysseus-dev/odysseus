@@ -18,6 +18,7 @@ from src.document_processor import build_user_content, analyze_image_with_vl_res
 from src.model_context import estimate_tokens, get_context_length_known
 from src.path_confinement import confine
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
+from src.caption_source import VISION, cache_fallback, read_cache_kind, vision_source, write_cache_kind
 from src.youtube_handler import (
     is_youtube_url,
     extract_youtube_id,
@@ -62,18 +63,28 @@ def _read_vision_cache(att_id: str) -> str:
         return ""
 
 
+def _cached_caption_fallback(att_id: str, owner: Optional[str]) -> str:
+    """Author for a gallery row that has none yet, from the cached text's kind."""
+    try:
+        return cache_fallback(read_cache_kind(_vision_cache_path(att_id)), owner)
+    except ValueError:
+        return ""
+
+
 def _write_vision_cache(att_id: str, text: str) -> None:
-    """Persist OCR/vision text so the attachment editor can show and edit it."""
+    """Persist vision-model or OCR text so the attachment editor can show and edit it."""
     try:
         path = _vision_cache_path(att_id)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text or "")
+        write_cache_kind(path, VISION)
     except Exception as exc:
         logger.warning("Failed to write vision cache for %s: %s", att_id, exc)
 
 
-def _sync_upload_vision_to_gallery(file_info: Dict[str, Any], owner: Optional[str], text: str) -> None:
+def _sync_upload_vision_to_gallery(file_info: Dict[str, Any], owner: Optional[str], text: str,
+                                   source: Optional[str] = "", fallback: str = "") -> None:
     file_hash = (file_info or {}).get("hash")
     if not file_hash or not text:
         return
@@ -91,6 +102,10 @@ def _sync_upload_vision_to_gallery(file_info: Dict[str, Any], owner: Optional[st
             if not img:
                 return
             img.caption = text.strip()
+            if source is not None:
+                img.caption_source = source
+            elif not img.caption_source:
+                img.caption_source = fallback
             db.commit()
         except Exception:
             db.rollback()
@@ -309,7 +324,8 @@ class ChatHandler:
                         _vtext = _read_vision_cache(att_id)
                         if _vtext:
                             enhanced_message += f"\n[User-corrected caption / OCR for this image — treat as authoritative]:\n{_vtext}"
-                            _sync_upload_vision_to_gallery(file_info, owner, _vtext)
+                            _sync_upload_vision_to_gallery(file_info, owner, _vtext, None,
+                                                           _cached_caption_fallback(att_id, owner))
                             _m = meta_by_id.get(att_id)
                             if _m is not None:
                                 _m["vision"] = _vtext
@@ -323,14 +339,15 @@ class ChatHandler:
                         cached_desc = _read_vision_cache(att_id)
                         if cached_desc and not cached_desc.startswith("["):
                             vl_desc = cached_desc
-                            _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
+                            _sync_upload_vision_to_gallery(file_info, owner, vl_desc, None,
+                                                           _cached_caption_fallback(att_id, owner))
                         if not vl_desc:
                             vl_result = analyze_image_with_vl_result(file_info["path"], owner=owner)
                             vl_desc = vl_result.get("text", "")
                             vl_model = vl_result.get("model", "")
                             if vl_desc and not vl_desc.startswith("["):
                                 _write_vision_cache(att_id, vl_desc)
-                                _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
+                                _sync_upload_vision_to_gallery(file_info, owner, vl_desc, vision_source(vl_model))
                         if not vl_desc or vl_desc.startswith("["):
                             # No usable vision description. Fall back to local
                             # OCR and label it clearly so the text-only model

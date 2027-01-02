@@ -56,7 +56,7 @@ async def test_upload_vision_falls_back_to_local_ocr_when_vl_fails(tmp_path, mon
     file_id = "a" * 32
     handler = _make_upload_handler(tmp_path, file_id, img)
 
-    monkeypatch.setattr("src.document_processor.analyze_image_with_vl", lambda p, owner=None: (_ for _ in ()).throw(RuntimeError("vl offline")))
+    monkeypatch.setattr("src.document_processor.analyze_image_with_vl_result", lambda p, owner=None: (_ for _ in ()).throw(RuntimeError("vl offline")))
     monkeypatch.setattr("src.agent_tools.ocr_engine.extract_image_text", lambda p: {"text": "Invoice #1042"})
 
     endpoint = _upload_endpoint(handler, "GET", "/api/upload/{file_id}/vision")
@@ -73,7 +73,7 @@ async def test_upload_vision_falls_back_to_local_ocr_on_bracket_placeholder(tmp_
     file_id = "b" * 32
     handler = _make_upload_handler(tmp_path, file_id, img)
 
-    monkeypatch.setattr("src.document_processor.analyze_image_with_vl", lambda p, owner=None: "[Vision model not configured]")
+    monkeypatch.setattr("src.document_processor.analyze_image_with_vl_result", lambda p, owner=None: {"text": "[Vision model not configured]", "model": ""})
     monkeypatch.setattr("src.agent_tools.ocr_engine.extract_image_text", lambda p: {"text": "Total 42.00"})
 
     endpoint = _upload_endpoint(handler, "GET", "/api/upload/{file_id}/vision")
@@ -89,7 +89,7 @@ async def test_upload_vision_raises_500_when_both_vl_and_ocr_fail(tmp_path, monk
     file_id = "c" * 32
     handler = _make_upload_handler(tmp_path, file_id, img)
 
-    monkeypatch.setattr("src.document_processor.analyze_image_with_vl", lambda p, owner=None: (_ for _ in ()).throw(RuntimeError("vl down")))
+    monkeypatch.setattr("src.document_processor.analyze_image_with_vl_result", lambda p, owner=None: (_ for _ in ()).throw(RuntimeError("vl down")))
     monkeypatch.setattr("src.agent_tools.ocr_engine.extract_image_text", lambda p: {"text": ""})
 
     endpoint = _upload_endpoint(handler, "GET", "/api/upload/{file_id}/vision")
