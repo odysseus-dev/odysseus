@@ -76,13 +76,25 @@ fi
 #    with "incompatible architecture"). So on arm64 we only look under
 #    /opt/homebrew and install Homebrew's python@3.11 if it's missing. On Intel
 #    (or non-mac) we just use whatever Python 3.11.5+ is on PATH.
+IS_INTEL_MAC=0
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" != "arm64" ]; then
+    IS_INTEL_MAC=1
+fi
+
 python_meets_min_version() {
-    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11, 5) else 1)' 2>/dev/null
+    if [ "$IS_INTEL_MAC" -eq 1 ]; then
+        "$1" -c 'import sys; raise SystemExit(0 if (3, 11, 5) <= sys.version_info < (3, 14) else 1)' 2>/dev/null
+    else
+        "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11, 5) else 1)' 2>/dev/null
+    fi
 }
 
 PY=""
 if [ "$(uname -m)" = "arm64" ]; then
     cands="/opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11"
+elif [ "$IS_INTEL_MAC" -eq 1 ]; then
+    # onnxruntime 1.23.2 (the last release with Intel Mac wheels) has no Python 3.14 build.
+    cands="python3.13 python3.12 python3.11 python3"
 else
     cands="python3 python3.14 python3.13 python3.12 python3.11"
 fi
@@ -133,8 +145,13 @@ brew_ensure llama-server llama.cpp
 brew_ensure apfel apfel
 
 if [ -z "$PY" ] || [ ! -x "$PY" ] || ! python_meets_min_version "$PY"; then
-    echo "✗ Couldn't find Python 3.11.5+ to build the environment with (current maintained patch release recommended)."
-    echo "  Check: ls /opt/homebrew/bin/python3*  (or install/upgrade: brew install python@3.11)"
+    if [ "$IS_INTEL_MAC" -eq 1 ]; then
+        echo "✗ Couldn't find Python 3.11.5–3.13 to build the environment on Intel Mac (onnxruntime has no Python 3.14 wheel for Intel Macs)."
+        echo "  Install a supported Python: brew install python@3.13  (or python@3.12 / python@3.11)"
+    else
+        echo "✗ Couldn't find Python 3.11.5+ to build the environment with (current maintained patch release recommended)."
+        echo "  Check: ls /opt/homebrew/bin/python3*  (or install/upgrade: brew install python@3.11)"
+    fi
     exit 1
 fi
 
@@ -144,7 +161,11 @@ fi
 VENV_PY="./venv/bin/python3"
 if [ -x "$VENV_PY" ] && ! python_meets_min_version "$VENV_PY"; then
     OLD_VER="$("$VENV_PY" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo unknown)"
-    echo "✗ Existing venv uses Python $OLD_VER, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0)."
+    if [ "$IS_INTEL_MAC" -eq 1 ]; then
+        echo "✗ Existing venv uses Python $OLD_VER, which is outside the supported 3.11.5–3.13 range for Intel Macs."
+    else
+        echo "✗ Existing venv uses Python $OLD_VER, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0)."
+    fi
     echo "  Upgrade Python to a current maintained patch release, remove ./venv, and re-run ./start-macos.sh:"
     echo "    rm -rf venv && ./start-macos.sh"
     exit 1

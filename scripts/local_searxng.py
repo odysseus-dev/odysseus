@@ -70,7 +70,10 @@ def main(folder):
     env = {**os.environ, "SEARXNG_SETTINGS_PATH": str(settings), "PYTHONPATH": str(copy / "src"), "PYTHONUTF8": "1"}
     if sys.platform == "darwin" and platform.machine() == "x86_64":
         # curl_cffi's Intel build uses CoreFoundation without loading it, so SearXNG fails to import it.
-        env["DYLD_INSERT_LIBRARIES"] = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+        core_foundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+        existing = [entry for entry in env.get("DYLD_INSERT_LIBRARIES", "").split(":") if entry]
+        if core_foundation not in existing:
+            env["DYLD_INSERT_LIBRARIES"] = ":".join([*existing, core_foundation])
     command = [str(python_in(copy)), "-m", "searx.webapp"]
     if os.name == "nt":
         return subprocess.call(command, env=env)

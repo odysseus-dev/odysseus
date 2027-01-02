@@ -43,8 +43,33 @@ def test_only_intel_macs_preload_corefoundation(monkeypatch, tmp_path, system, m
     monkeypatch.setattr(local_searxng, "install", lambda folder: folder)
     monkeypatch.setattr(local_searxng.sys, "platform", system)
     monkeypatch.setattr(local_searxng.platform, "machine", lambda: machine)
-    monkeypatch.setattr(local_searxng.os, "name", "posix")
     monkeypatch.setattr(local_searxng.os, "execve", lambda program, command, env: started.update(env))
+    monkeypatch.setattr(
+        local_searxng.subprocess,
+        "call",
+        lambda command, env=None, **kwargs: (started.update(env or {}), 0)[1],
+    )
     local_searxng.main(tmp_path)
     assert started["SEARXNG_SETTINGS_PATH"] == str(tmp_path / "settings.yml")
-    assert ("CoreFoundation" in started.get("DYLD_INSERT_LIBRARIES", "")) is preloads
+    expected = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    assert (started.get("DYLD_INSERT_LIBRARIES", "") == expected) is preloads
+
+
+def test_intel_mac_corefoundation_preload_preserves_existing_dyld_entries(monkeypatch, tmp_path):
+    started = {}
+    monkeypatch.setenv("SEARXNG_INSTANCE", "http://127.0.0.1:8080")
+    monkeypatch.setenv("DYLD_INSERT_LIBRARIES", "/usr/local/lib/custom.dylib")
+    monkeypatch.setattr("src.local_server.answers", lambda instance: False)
+    monkeypatch.setattr(local_searxng, "install", lambda folder: folder)
+    monkeypatch.setattr(local_searxng.sys, "platform", "darwin")
+    monkeypatch.setattr(local_searxng.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(local_searxng.os, "execve", lambda program, command, env: started.update(env))
+    monkeypatch.setattr(
+        local_searxng.subprocess,
+        "call",
+        lambda command, env=None, **kwargs: (started.update(env or {}), 0)[1],
+    )
+    local_searxng.main(tmp_path)
+    assert started["DYLD_INSERT_LIBRARIES"] == (
+        "/usr/local/lib/custom.dylib:/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    )
