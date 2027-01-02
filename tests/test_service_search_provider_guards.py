@@ -6,6 +6,9 @@ behavior at the single implementation point.
 
 import ipaddress
 import sys
+from unittest.mock import Mock
+from urllib.parse import parse_qs
+
 import pytest
 
 from services.search import core
@@ -771,20 +774,45 @@ def test_service_ddg_html_fallback_sends_safesearch(monkeypatch):
         def raise_for_status(self):
             return None
 
-    def fake_get(url, **kwargs):
-        seen["params"] = kwargs["params"]
+    def fake_post(url, **kwargs):
+        seen["data"] = kwargs["data"]
         seen["timeout"] = kwargs["timeout"]
         return _Response()
 
     monkeypatch.setattr(providers, "_get_search_settings", lambda: {"search_safesearch": "off"})
     monkeypatch.setitem(sys.modules, "ddgs", None)
-    monkeypatch.setattr(providers.httpx, "get", fake_get)
+    monkeypatch.setattr(providers.httpx, "post", fake_post)
 
     results = providers.duckduckgo_search("odysseus", count=1)
 
-    assert seen["params"]["kp"] == "-2"
+    assert seen["data"] == {"q": "odysseus", "kp": "-2"}
     assert seen["timeout"] <= 5
     assert results[0]["url"].startswith("https://notduckduckgo.com/")
+
+
+@pytest.mark.parametrize("period, code", [("day", "d"), ("week", "w"), ("month", "m"), ("year", "y")])
+def test_service_ddg_html_fallback_preserves_time_filter(monkeypatch, period, code):
+    ddgs = Mock()
+    ddgs.DDGS.return_value.text.return_value = []
+    monkeypatch.setitem(sys.modules, "ddgs", ddgs)
+    monkeypatch.setattr(providers, "_get_search_settings", lambda: {"search_safesearch": "off"})
+    requests = []
+
+    def handle_request(self, request):
+        requests.append(request)
+        return providers.httpx.Response(200, text="<html></html>")
+
+    monkeypatch.setattr(providers.httpx.HTTPTransport, "handle_request", handle_request)
+
+    assert providers.duckduckgo_search("news & weather", count=1, time_filter=period) == []
+    assert ddgs.DDGS.return_value.text.call_args.kwargs["timelimit"] == code
+    request, = requests
+    assert request.method == "POST"
+    assert str(request.url) == "https://html.duckduckgo.com/html/"
+    assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert parse_qs(request.content.decode()) == {"q": ["news & weather"], "kp": ["-2"], "df": [code]}
+
+
 def test_relevance_filter_falls_back_when_heuristic_rejects_every_result():
     rows = [{
         "title": "Bicycle buying guide",
