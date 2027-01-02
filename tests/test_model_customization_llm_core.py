@@ -53,6 +53,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_core, "note_model_activity", lambda *a, **k: None)
     monkeypatch.setattr(llm_core, "_is_host_dead", lambda url: False)
     monkeypatch.setattr(llm_core, "_clear_host_dead", lambda *a, **k: None)
+    monkeypatch.setattr(llm_core, "_must_ask_ollama_about_reasoning", lambda *a, **k: False)
+    monkeypatch.setattr(llm_core, "_ollama_reasoning_models", {})
     llm_core._response_cache.clear()
     yield factory
     llm_core._response_cache.clear()
