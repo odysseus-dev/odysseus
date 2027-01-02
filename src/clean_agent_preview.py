@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -2967,8 +2968,18 @@ def document_suggestions_event(result, *, failed=False):
 
 def preview_http_timeout(*, native_workspace_enabled=False):
     """Allow long multimodal generations without weakening interactive turns."""
-    read_timeout = 600 if native_workspace_enabled else 90
-    return httpx.Timeout(read_timeout, connect=10)
+    default_read = 600.0 if native_workspace_enabled else 90.0
+    raw = os.getenv('ODYSSEUS_FIRST_TOKEN_TIMEOUT', '').strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+        if value is not None and math.isfinite(value):
+            if value <= 0:
+                return httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
+            return httpx.Timeout(value, connect=10.0)
+    return httpx.Timeout(default_read, connect=10.0)
 
 
 def preview_http_limits():
@@ -6936,6 +6947,10 @@ async def preview_model_response(
                 response_started = True
                 yield response
                 return
+        except httpx.TimeoutException:
+            # Do not replay a timed-out request onto a busy local server; a second
+            # attempt doubles the wait and queues duplicate prompt processing.
+            raise
         except httpx.TransportError:
             # A disconnect before response headers/content is safe to replay:
             # no model output or tool proposal could have reached the harness.
@@ -11217,6 +11232,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             detail = f'The selected model provider rejected the request (HTTP {status}). Check the provider or choose another model.'
         logging.getLogger(__name__).warning('Clean v3 provider request failed with HTTP %s', status)
         yield f'event: error\ndata: {json.dumps({"status": status, "error": detail})}\n\n'
+        return
+    except httpx.TimeoutException as exc:
+        logging.getLogger(__name__).warning('Clean v3 provider request timed out: %s', type(exc).__name__)
+        detail = (
+            'The model did not reply in time. It may still be busy reading a long prompt or loading. '
+            'Wait a moment and try again, or raise ODYSSEUS_FIRST_TOKEN_TIMEOUT (0 turns the limit off).'
+        )
+        yield f'event: error\ndata: {json.dumps({"status": 504, "error": detail, "error_category": "provider_timeout"})}\n\n'
         return
     except Exception:
         logging.getLogger(__name__).exception('Clean v3 preview failed')
