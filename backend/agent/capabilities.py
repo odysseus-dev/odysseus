@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 import json
 import re
 
-from src.email_targets import named_accounts
+from src.email_targets import accounts_called, connected_accounts, named_accounts
 from src.turn_contract import canonical_tool
 from src.tool_capabilities import (
     ToolEffect, capabilities_for_action,
@@ -448,7 +448,7 @@ def _change_order(clause, about_mail):
     return ('manage_email_state' if action == 'unarchive' else 'bulk_email'), action
 
 
-def requested_email_changes(text, history=()):
+def requested_email_changes(text, history=(), owner=None):
     """The mail changes the user's own message orders, as {tool: actions or None for every action}.
 
     ``email_mutation_scope`` decides what may be proposed, and the user still
@@ -464,8 +464,12 @@ def requested_email_changes(text, history=()):
     text = normalize_request_text(text).strip()
     if explicitly_read_only_request(text):
         return {}
-    if len(named_accounts(text)) > 1:
+    accounts = named_accounts(text)
+    if len(accounts) > 1:
         # A call does not say which part of the request it belongs to.
+        return {}
+    if accounts and not accounts_called(accounts[0], connected_accounts(owner)):
+        # "In my main account" says nothing about which mailbox, so the user confirms it.
         return {}
     about_mail = _history_is_about_mail(text, history)
     found, asks, rest = set(), False, text

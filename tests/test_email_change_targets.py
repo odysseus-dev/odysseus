@@ -366,9 +366,12 @@ def test_numbers_used_in_two_accounts_are_checked_once():
     ("Delete the deals in my Home account and the offers in my Work account", "Work", True),
     ("Delete the deals emails in my Home account", "Work", False),
     ("Delete the deals emails in my Home account", None, False),
-    # No account has this name, so only the user can say which one it is.
-    ("Delete the deals emails in my Holiday account", "Work", False),
-    ("Delete the deals emails in my Hom account", "Home", False),
+    ("Delete the deals emails in my old Home account", "Work", False),
+    ("Delete the Google emails in my Home account", "Work", False),
+    # These name no mailbox. "Google" is part of what the email is about.
+    ("Delete the email from Deals about the new sign-in in my Google account", "Work", True),
+    ("Delete the email from Deals about the new sign-in in my Google account", "Home", True),
+    ("Delete the deals emails in my main account", "Work", True),
 ])
 def test_a_change_stays_in_the_account_the_user_named(said, account, allowed):
     found = rows(("Deals", "5", "INBOX", HOME), ("Contract", "8", "INBOX", WORK))
@@ -378,6 +381,37 @@ def test_a_change_stays_in_the_account_the_user_named(said, account, allowed):
         _, error = ajax("delete_email", args, history=history, said=said, reviewed=reviewed)
         assert (error is None) is allowed, error
     assert allowed or "nothing changed" in error and "ask the user" in error
+
+
+def test_a_connected_mailbox_counts_before_an_email_from_it_was_shown(monkeypatch):
+    connected = [WORK]
+    monkeypatch.setattr("src.email_targets.connected_accounts", lambda owner: connected)
+    history = exchange("search_emails", {}, rows(("Deals", "8", "INBOX", WORK)))
+    change = lambda: ajax(  # noqa: E731
+        "delete_email", {"uid": "8", "account": "Work"}, history=history, said="Delete the deals in my Home account")[1]
+    assert change() is None
+    connected.append(HOME)
+    assert "nothing changed" in change()
+
+
+def test_connected_mailboxes_are_the_enabled_ones_of_the_user(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import core.database as database
+    from src.email_targets import connected_accounts
+
+    engine = create_engine("sqlite://")
+    database.EmailAccount.__table__.create(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    with sessions() as db:
+        db.add_all(database.EmailAccount(id=name, owner=owner, name=name, enabled=enabled, imap_user=f"{name}@x.example")
+                   for name, owner, enabled in (("Work", "Alice", True), ("Old", "alice", False), ("Home", "bob", True)))
+        db.commit()
+    assert connected_accounts("alice") == ["Work <Work@x.example>"]
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    assert connected_accounts(None) == []
 
 
 def test_all_unread_emails_stay_in_the_account_the_user_named():

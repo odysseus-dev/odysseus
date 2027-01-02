@@ -1030,7 +1030,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         # backends and policy ceiling.
         effective_policy = policy or build_effective_tool_policy(last_user_message=request_text)
         granted_map = {g.tool: g for g in grants}
-        email_changes = requested_email_changes(request_text, _trusted_user_texts(history))
+        email_changes = requested_email_changes(request_text, _trusted_user_texts(history), owner)
         for name in sorted(tools):
             canon = canonical_tool(name)
             if not full_access and canon not in PERSONAL_TOOLS:

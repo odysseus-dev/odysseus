@@ -19,6 +19,13 @@ MODELS = ("Ajax", "regular")
 # In the user's own live chat Ajax changes personal records, mail included, without asking.
 ASKING_MODELS = ("regular",)
 
+
+@pytest.fixture(autouse=True)
+def mailboxes(monkeypatch):
+    monkeypatch.setattr("backend.agent.capabilities.connected_accounts",
+                        lambda owner: ["Fixture <fixture@example.com>", "Work <work@example.com>"])
+
+
 PROBE = r'''
 import asyncio, json, os, sys, threading, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +69,7 @@ URL = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
 
 import app
 import routes.chat_routes as chat_routes
+from core.database import EmailAccount, SessionLocal
 from httpx import ASGITransport, AsyncClient
 from mcp_servers import email_server
 from src.mcp_manager import McpManager
@@ -86,6 +94,10 @@ class Mailbox:
 
 
 async def connect_mailbox():
+    with SessionLocal() as db:
+        db.add_all(EmailAccount(id=name, owner='alice', name=name, imap_user=f'{name.lower()}@example.com')
+                   for name in ('Fixture', 'Work'))
+        db.commit()
     mail = McpManager()
     mail._sessions['email'] = Mailbox()
     mail._connections['email'] = {'status': 'connected', 'name': 'Email', 'transport': 'stdio'}
@@ -193,6 +205,8 @@ STILL_ASKS = {
         ("Sure", [SEARCH, BULK_DELETE])],
     "two accounts": [("Find the emails from Anna in my Work account and delete the emails from Weekly Deals in my "
                       "Fixture account", [SEARCH, DELETE])],
+    "an account that is no mailbox": [("Delete the email from Weekly Deals about the new sign-in in my Google account",
+                                       [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],
     "a forbidden change": [("Never search and delete my emails", [SEARCH, DELETE])],
     "ask me first": [("Ask me first, then delete those emails", [SEARCH, DELETE])],
@@ -407,6 +421,9 @@ def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
     "Delete those files in my Work account",
     "Remove the email from Bob's contact card",
     "Reply to me in French",
+    # These name no connected mailbox.
+    "Delete the email from Weekly Deals about the new sign-in in my Google account",
+    "Delete the emails from Weekly Deals in my main account",
     "Yes", "Sure", "ok, go ahead",
     # Words for another thing than sending or answering mail.
     "Send me an email summary",

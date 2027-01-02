@@ -7,10 +7,13 @@ the account and folder in which the conversation actually showed that UID.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 
 from src.turn_contract import canonical_tool
+
+logger = logging.getLogger(__name__)
 
 MOVE_TOOLS = frozenset({'delete_email', 'archive_email', 'bulk_email'})
 CHANGE_TOOLS = MOVE_TOOLS | {
@@ -283,10 +286,44 @@ def named_accounts(text):
     return list({name.casefold(): name for name in names if name}.values())
 
 
-class EmailTargets:
-    """Where this conversation has shown each email UID."""
+def connected_accounts(owner):
+    """The mailboxes this user has connected, written like the email server writes them."""
+    from sqlalchemy import func
 
-    def __init__(self, observations=(), reader=None):
+    from core.database import EmailAccount, SessionLocal
+    from src.owner_identity import auth_disabled, owner_key, record_owner_for
+
+    key = owner_key(record_owner_for(owner))
+    if not key and not auth_disabled():
+        return []
+    try:
+        with SessionLocal() as db:
+            found = db.query(EmailAccount.name, EmailAccount.imap_user, EmailAccount.from_address).filter(
+                EmailAccount.enabled.is_(True))
+            if key:
+                found = found.filter(func.lower(func.trim(EmailAccount.owner)) == key)
+            return [_label(f'{name or user} <{user or address or "?"}>') for name, user, address in found]
+    except Exception:
+        logger.warning('Could not read the connected email accounts', exc_info=True)
+        return []
+
+
+def accounts_called(name, accounts):
+    """The accounts a name can stand for: "Work", "me@work.example", "old Work"."""
+    wanted = _label(name).casefold()
+    names = {account: {part.strip().casefold() for part in re.split(r'[<>]', account) if part.strip()}
+             for account in accounts}
+    inside = lambda short, long: re.search(rf'(?<!\w){re.escape(short)}(?!\w)', long)  # noqa: E731
+    return ([account for account in accounts if wanted == account.casefold() or wanted in names[account]]
+            or [account for account in accounts if inside(wanted, account.casefold())]
+            or [account for account in accounts if any(inside(part, wanted) for part in names[account])])
+
+
+class EmailTargets:
+    """Where this conversation has shown each email UID, and the mailboxes the user has."""
+
+    def __init__(self, observations=(), reader=None, accounts=()):
+        self.accounts = list(accounts)
         self.places = {}
         self.emails = {}
         self.account_ids = {}
@@ -325,17 +362,22 @@ class EmailTargets:
         return partial[0] if len(partial) == 1 else _label(selector)
 
     def outside_named_account(self, args, user_text):
-        """An error when the user named an account and the change is for another one."""
+        """An error when the user named one of their mailboxes and the change is for another one.
+
+        "The sign-in in my Google account" may name no mailbox at all, so a name that fits none is no error.
+        """
         account = str(args.get('account') or '').strip()
         names = named_accounts(user_text)
         if not account or not names:
             return None
+        shown = (place.account for places in self.places.values() for place in places if place.account)
+        known = list({label.casefold(): label for label in (*self.accounts, *self.account_ids.values(), *shown)}.values())
+        called = {label.casefold() for name in names for label in accounts_called(name, known)}
+        if not called:
+            return None
         chosen = self._named_account(account)
-        for name in names:
-            # The name is a whole word of this account, and not the full name of another one.
-            if (re.search(rf'(?<!\w){re.escape(name)}(?!\w)', chosen, re.I)
-                    and self._named_account(name).casefold() in {name.casefold(), chosen.casefold()}):
-                return None
+        if {label.casefold() for label in accounts_called(chosen, known) or [chosen]} <= called:
+            return None
         named = ' or '.join(f'"{name}"' for name in names)
         return (f'The user named the account {named}, and this change is for the account "{chosen}", {_UNCHANGED} '
                 'Use only emails from the account the user named. If it is not clear which one that is, ask the user.')
@@ -507,7 +549,7 @@ def _after_failure(tool, args, failures, targets, user_text):
 
 
 def bind_email_change(name, args, *, user_text='', previous_answer='', observations=(), reader=None,
-                      reviewed=()):
+                      reviewed=(), owner=None):
     """Check one proposed email change. Returns ``(args, error)``.
 
     ``reviewed`` holds the selections the model was asked to check earlier in
@@ -519,7 +561,8 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
     tool = canonical_tool(name)
     if tool not in CHANGE_TOOLS or not isinstance(args, dict):
         return args, None
-    targets = EmailTargets(observations, reader)
+    accounts = connected_accounts(owner) if named_accounts(user_text) else ()
+    targets = EmailTargets(observations, reader, accounts)
     failures = _failed_moves(observations) if tool != 'reply_to_email' else []
     if failures and _after_failure(tool, args, failures, targets, user_text):
         return args, AFTER_FAILED_MOVE

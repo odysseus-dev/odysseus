@@ -1231,7 +1231,7 @@ async def stream_execution(options, profile):
                 if message.get('role') == 'assistant' and isinstance(message.get('content'), str)
                 and message['content'].strip()), '')
             return bind_email_change(
-                name, args, user_text=last_user, previous_answer=previous_answer, reviewed=reviewed,
+                name, args, user_text=last_user, previous_answer=previous_answer, reviewed=reviewed, owner=owner,
                 observations=[*observations_from_messages(raw_history),
                               *observations_from_session(options.get('history_session')),
                               *observations_from_events(state.tool_events, state.rounds)])
