@@ -3128,47 +3128,52 @@ def setup_model_routes(model_discovery):
     @router.get("/default-chat")
     def get_default_chat(request: Request):
         from src.auth_helpers import effective_user, is_delegated_credential, require_chat_api_token_scope
-        if is_delegated_credential(request):
+        delegated = is_delegated_credential(request)
+        if delegated:
             require_chat_api_token_scope(request)
         # SECURITY: resolve the default endpoint + model from the CALLER's
         # per-user prefs ONLY. We deliberately do NOT fall back to the
         # global `default_model` / `default_endpoint_id` in settings.json
-        # for authenticated users — that's what was leaking the previous
-        # admin's pick into every new account's composer. If the user has
-        # no per-user default yet, we resolve via the owner-scoped endpoint
+        # for authenticated non-admin users when sharing is off, because that
+        # leaked the admin's pick into other accounts' composers. If the user
+        # has no per-user default yet, we resolve via the owner-scoped endpoint
         # lookup below (last-resort: first enabled endpoint THIS user owns).
         # Unauthenticated single-user mode keeps the old behavior. An API token
         # acts for its owner: treating it as "no user" would skip the filter.
         _user = effective_user(request) or ""
-        # Admins resolve via the global defaults (they own them, and the
-        # scoped resolution was making the picker disappear for them).
-        # Regular users get per-user prefs with NO global fallback for the
-        # model/endpoint values — that's what was leaking the previous
-        # admin's pick into every new account's composer.
+        # Interactive admins resolve via global defaults directly. Delegated
+        # tokens belonging to an admin still pass through owner_filter (so they
+        # cannot reach another user's private endpoints), but fall back to the
+        # server-wide settings.json default when the admin has no personal
+        # override in /api/prefs (Settings writes server-wide defaults and
+        # clears an admin's personal prefs). Non-admin members only inherit
+        # server-wide defaults when share_defaults_with_users is enabled.
         settings = _load_settings()
-        _is_admin = False
+        _owner_is_admin = False
         try:
             auth_mgr = getattr(request.app.state, "auth_manager", None)
-            if _user and not is_delegated_credential(request) and auth_mgr is not None and getattr(auth_mgr, "is_admin", None):
-                _is_admin = bool(auth_mgr.is_admin(_user))
+            if _user and auth_mgr is not None and getattr(auth_mgr, "is_admin", None):
+                _owner_is_admin = bool(auth_mgr.is_admin(_user))
         except Exception:
-            _is_admin = False
+            _owner_is_admin = False
+        _is_admin = _owner_is_admin and not delegated
         if _user and not _is_admin:
             from routes.prefs_routes import _load_for_user
             _user_prefs = _load_for_user(_user) or {}
             ep_id = (_user_prefs.get("default_endpoint_id") or "").strip()
             model = (_user_prefs.get("default_model") or "").strip()
-            # If user has no personal default, fall back to global default
-            # But only based on the "share_defaults_with_users" flag
-            # (only if share_defaults_with_users is enabled)
-            if settings.get("share_defaults_with_users", False):
+            if _owner_is_admin or settings.get("share_defaults_with_users", False):
+                global_ep_id = (settings.get("default_endpoint_id") or "").strip()
+                global_model = (settings.get("default_model") or "").strip()
                 if not ep_id:
-                    ep_id = settings.get("default_endpoint_id", "")
-                if not model:
-                    model = settings.get("default_model", "")
+                    ep_id = global_ep_id
+                    if not model:
+                        model = global_model
+                elif not model and global_ep_id and ep_id == global_ep_id:
+                    model = global_model
         else:
-            ep_id = settings.get("default_endpoint_id", "")
-            model = settings.get("default_model", "")
+            ep_id = (settings.get("default_endpoint_id") or "").strip()
+            model = (settings.get("default_model") or "").strip()
         db = SessionLocal()
         try:
             ep = None
@@ -3183,6 +3188,8 @@ def setup_model_routes(model_discovery):
                 if _user and not _is_admin:
                     ep_q = owner_filter(ep_q, ModelEndpoint, _user)
                 ep = ep_q.first()
+                if not ep:
+                    model = ""
             # Last resort: first enabled endpoint owned by THIS user. Do not
             # include null-owner/shared endpoints here: a brand-new user with
             # no explicit default should not auto-open a pending chat using an
