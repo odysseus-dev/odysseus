@@ -110,6 +110,47 @@ def test_context_error_parser_reads_vllm_is_only_limit_wording():
     assert details.input_tokens == 30721
 
 
+@pytest.mark.parametrize(
+    ("error_text", "expected_limit", "expected_input"),
+    [
+        (
+            "decoder prompt (length 9000) is longer than the maximum model length of 8192.",
+            8192,
+            9000,
+        ),
+        (
+            "The input (9,000 tokens) is longer than the model's context length (8,192 tokens).",
+            8192,
+            9000,
+        ),
+        (
+            "Trying to keep the first 5120 tokens when context overflows. Maximum context length is 4096.",
+            4096,
+            5120,
+        ),
+        (
+            "n_keep (600) >= n_ctx (512)",
+            512,
+            600,
+        ),
+    ],
+)
+def test_context_error_parser_handles_local_backend_overflow_formats(
+    error_text, expected_limit, expected_input
+):
+    details = parse_context_error(error_text)
+
+    assert details is not None
+    assert details.context_limit == expected_limit
+    assert details.input_tokens == expected_input
+
+    plan = plan_context_recovery(error_text, 2048, [{"role": "user", "content": "work"}])
+    assert plan is not None
+    assert plan.context_limit == expected_limit
+    assert plan.observed_input_tokens == expected_input
+    assert 1 <= plan.max_tokens <= min(1024, expected_limit // 4)
+
+
 def test_recovery_allowance_strictly_decreases_from_failed_value():
     plan = plan_context_recovery(
         "maximum context length is 32768; request has 30000 input tokens",
