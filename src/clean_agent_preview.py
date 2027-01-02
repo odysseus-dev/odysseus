@@ -1868,7 +1868,38 @@ def today_line(now=None):
             f'After that: {", ".join(days[3:])}.')
 
 
-def add_clock(history, note=''):
+_ATTACHED_FILES_MARKER = '[The complete attached files are in the workspace for this turn:\n'
+_UPLOADED_IMAGE_REF_PREFIX = 'Uploaded image reference: odysseus://attachment/'
+
+
+def _strip_clock_attachment_notes(text):
+    marker_idx = text.find(_ATTACHED_FILES_MARKER)
+    if marker_idx >= 0:
+        text = text[:marker_idx]
+    kept = [
+        line for line in text.splitlines()
+        if not line.lstrip().startswith(_UPLOADED_IMAGE_REF_PREFIX)
+    ]
+    return '\n'.join(kept).strip()
+
+
+def _clock_user_text(content):
+    """Extract clean user text for date counting, excluding appended attachment notes."""
+    if isinstance(content, str):
+        return _strip_clock_attachment_notes(content)
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if not isinstance(block, dict) or block.get('type') != 'text':
+                continue
+            cleaned = _strip_clock_attachment_notes(str(block.get('text') or ''))
+            if cleaned:
+                parts.append(cleaned)
+        return '\n'.join(parts)
+    return ''
+
+
+def add_clock(history, note='', *, user_text=None):
     """Put the time next to the request: in the system prompt it would empty the prompt cache every minute."""
     from src.user_time import clock_label, now_user_local, timezone_label
     now = now_user_local()
@@ -1879,9 +1910,10 @@ def add_clock(history, note=''):
     for index in range(len(history) - 1, -1, -1):
         message = history[index]
         if message.get('role') == 'user' and (message.get('metadata') or {}).get('trusted') is not False:
-            content = message.get('content')
-            if isinstance(content, str):
-                for fact in filter(None, (date_facts(content, now.date()), time_zone_facts(content, now))):
+            raw_source = user_text if user_text is not None else message.get('content')
+            clean_text = _clock_user_text(raw_source)
+            if clean_text:
+                for fact in filter(None, (date_facts(clean_text, now.date()), time_zone_facts(clean_text, now))):
                     clock['content'] += f'\n[Context: {fact}]'
             history.insert(index, clock)
             return
