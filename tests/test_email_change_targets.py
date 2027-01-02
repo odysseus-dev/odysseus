@@ -242,6 +242,141 @@ def test_the_open_email_can_be_changed():
     assert ajax("archive_email", {"uid": "6"}, history=[reader], said="Archive this")[1]
 
 
+OPEN = {"uid": "8", "folder": "INBOX", "account": "acc-work", "account_label": WORK,
+        "subject": "Budget\nAccount: Home", "from": "boss@work.example"}
+
+
+def reader_call(tool, args, said, reviewed=()):
+    history = exchange("search_emails", {}, rows(
+        ("Weekly Deals 1", "6", "INBOX", HOME), ("Weekly Deals 2", "8", "INBOX", HOME)))
+    history.append(preview.active_email_context_message(OPEN))
+    return ajax(tool, args, history=history, said=said, reviewed=reviewed)
+
+
+@pytest.mark.parametrize("said", [
+    "Delete this email", "delete this", "Archive this message, please", "Please move this email to the trash",
+    "Delete this email permanently", "Supprime ce mail", "Lösche diese E-Mail", "Block this", "Delete the open email",
+])
+def test_this_email_is_the_open_one(said):
+    for wrong in ({"uid": "8", "account": "Home"}, {"uid": "6", "account": "Home"}, {"uid": "6"},
+                  {"uid": "8", "folder": "Archive"}):
+        _, error = reader_call("delete_email", wrong, said)
+        assert "nothing changed" in error and 'UID 8: "Budget Account: Home" from "boss@work.example"' in error
+        assert WORK in error
+    assert reader_call("bulk_email", {"action": "delete", "uids": ["6", "8"]}, said)[1]
+    # Right at once, under any name of the account and without the question for two accounts.
+    for right in ({}, {"account": "Work"}, {"account": "me@work.example"}, {"account": WORK}):
+        args, error = reader_call("delete_email", {"uid": "8", **right}, said)
+        assert error is None and (args["account"], args["folder"]) == (WORK, "INBOX")
+
+
+@pytest.mark.parametrize("said", [
+    "Delete the Weekly Deals emails", "Delete this email and the one from Weekly Deals", "Delete them",
+    "Delete emails like this email", "Don't delete this email, delete Weekly Deals 2",
+    "Summarize this email and delete the Weekly Deals email", "Delete Weekly Deals 2, not this email",
+])
+def test_other_emails_can_still_be_changed_while_one_is_open(said):
+    call = {"uid": "8", "account": "Home"}
+    _, notice = reader_call("delete_email", call, said)
+    assert "Check the selection" in notice and 'Open in the reader is another email, UID 8: "Budget' in notice
+    assert reader_call("delete_email", call, said, [notice.selection])[1] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Keep this email but delete the invoice from Billing", "Delete this email and the invoice from Billing",
+])
+def test_the_email_named_next_to_the_open_one_is_the_only_other_choice(said):
+    history = exchange("search_emails", {}, rows(
+        ("Weekly Deals 1", "6", "INBOX", HOME), ("Invoice 4411", "9", "INBOX", HOME)))
+    history.append(preview.active_email_context_message(OPEN))
+    _, error = ajax("delete_email", {"uid": "6", "account": "Home"}, history=history, said=said)
+    assert "does not name UID 6" in error
+    call = {"uid": "9", "account": "Home"}
+    _, notice = ajax("delete_email", call, history=history, said=said, reviewed=())
+    assert notice is None or ajax("delete_email", call, history=history, said=said,
+                                  reviewed=[notice.selection])[1] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Delete this email, I don't need it anymore", "Can you get rid of this email?", "I want you to delete this email",
+    "Delete this email right away", "Delete this email from Boss", "Remove this email, it's not important to me",
+    "Please delete this email. I have already dealt with the budget.", "Delete this email and tell Anna about it",
+    "Ich brauche diese E-Mail nicht mehr, bitte löschen",
+])
+def test_longer_requests_about_the_open_email_reach_no_other_one(said):
+    for wrong in ({"uid": "8", "account": "Home"}, {"uid": "6"}):
+        for reviewed in ((), [(HOME.casefold(), "inbox", frozenset({"6", "8"}))]):
+            _, error = reader_call("delete_email", wrong, said, reviewed)
+            assert "nothing changed" in error and "Budget Account: Home" in error, said
+    _, error = reader_call("delete_email", {"uid": "8", "account": "Work"}, said)
+    if error:
+        assert error.selection and reader_call(
+            "delete_email", {"uid": "8", "account": "Work"}, said, [error.selection])[1] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Delete this email and the one from shop.example", "Delete this email and the weekly deal", "Delete this email and UID 8",
+    "Delete this email and the others", "Delete this email and the second one", "Delete this email and those too",
+    "Keep this email from Boss but delete Weekly Deals 2",
+])
+def test_an_email_named_next_to_the_open_one_can_be_changed(said):
+    _, notice = reader_call("delete_email", {"uid": "8", "account": "Home"}, said)
+    assert notice is None or "Check the selection" in notice, notice
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"account": WORK}, {"account": "Work"}, {"account": "me@work.example"}, {"account": "acc-work"},
+    {"account": WORK, "folder": "inbox"},
+])
+def test_the_open_email_can_be_read_under_the_account_ajax_is_shown(args):
+    shown = preview.active_email_context_message(OPEN)["content"]
+    assert f"Account: {WORK}" in shown
+    read = lambda args, said="Summarise this email": preview.open_email_read_arguments(  # noqa: E731
+        "mcp__email__read_email", args, active_email=OPEN, user_text=said)
+    exact = {"uid": "8", "folder": "INBOX", "account": "acc-work"}
+    assert read({"uid": "8", **args}) == exact
+    for other in ({"uid": "6"}, {"uid": "8", "account": "Home"}, {"uid": "8", "folder": "Archive"}):
+        assert read(other) == other
+    assert read({"uid": "8"}, "Read the second one") == {"uid": "8"}
+
+
+@pytest.mark.parametrize("account,allowed", [(WORK, True), ("Work", True), ("acc-work", True), ("Home", False)])
+def test_the_reader_permission_accepts_the_account_name(monkeypatch, account, allowed):
+    from src.agent_runtime import mailbox
+    from src.agent_runtime.resources import ResourceIdentityError
+
+    found = {"created_at": 1, "updated_at": 2, "name": "Work", "imap_user": "me@work.example", "from_address": ""}
+    monkeypatch.setattr(mailbox, "_visible_account", lambda owner, key, *columns: tuple(found[c] for c in columns))
+    opened = mailbox.MailboxMessage.from_reader(OPEN, owner="tester", session_id="s")
+    bind = lambda: opened.bind_read(json.dumps({"uid": "8", "account": account}), owner="tester", session_id="s")  # noqa: E731
+    if allowed:
+        assert json.loads(bind()) == {"uid": "8", "folder": "INBOX", "account": "acc-work"}
+    else:
+        with pytest.raises(ResourceIdentityError):
+            bind()
+
+
+def test_the_check_points_out_a_different_sender():
+    found = "\n\n".join(
+        f"{i}. **{subject}**\n   From: X ({sender})\n   UID: {uid}\n   Folder: INBOX\n   Account: {account}"
+        for i, (subject, sender, uid, account) in enumerate([
+            ("Deals 1", "deals@shop.example", "5", WORK), ("Deals 2", "deals@shop.example", "7", WORK),
+            ("Contract", "hr@work.example", "6", WORK), ("Deals 3", "deals@shop.example", "6", HOME)], 1))
+    call = lambda *uids: ajax("bulk_email", {"action": "delete", "uids": list(uids), "account": "Work"},  # noqa: E731
+                              history=exchange("list_emails", {}, found))[1]
+    assert "Not from the same sender as the others: UID 6." in call("5", "6", "7")
+    assert "same sender" not in call("5", "6") and "same sender" not in call("6")
+
+
+def test_the_reader_account_has_the_name_the_email_tools_print(monkeypatch):
+    from src.agent_runtime import mailbox
+
+    found = {"acc-work": ("Work", "me@work.example", "")}
+    monkeypatch.setattr(mailbox, "_visible_account", lambda owner, account_id, *columns: found.get(account_id))
+    assert mailbox.reader_account_label("tester", "acc-work") == email_server._account_label(ROWS[1]) == WORK
+    assert mailbox.reader_account_label("tester", "someone-else") == ""
+
+
 @pytest.mark.parametrize("said,allowed", [
     ("Delete that email", False), ("Delete it, but not permanently", False),
     ("Delete it permanently", True), ("Supprime-le définitivement", True),
@@ -482,6 +617,360 @@ async def test_other_models_check_a_selection_once_for_all_calls(monkeypatch, ot
             proposed.append(json.loads(tool_approval_store.peek(event["data"]["approval_id"]).content))
     assert proposed and proposed[0]["uids"] == ["6"] and proposed[0]["account"] == HOME
     assert all(call["uids"] != ["5", "6"] for call in proposed)
+
+
+def test_emails_shown_in_a_long_earlier_turn_can_still_be_changed():
+    """The model gets such a turn without its tool results, but its answer named the UIDs."""
+    from types import SimpleNamespace
+
+    from src.email_targets import stored_email_results
+
+    found = rows(("Deals", "9", "INBOX", HOME), ("Offer", "8", "INBOX", HOME))
+    bodies = [message for i in range(4) for message in exchange(
+        "read_email", {"uid": "9"}, "**UID:** 9\n**Account:** Home (me@home.example)\n\n---\n\n" + "x" * 3000,
+        call_id=f"read{i}")]
+    turn = [*exchange("search_emails", {"query": "deals"}, found), *bodies,
+            *exchange("read_email", {"uid": "4"}, "Error: UID: 4 not found", failed=True, call_id="2"),
+            *exchange("manage_notes", {}, "1. **x**\n   UID: 3\n   Folder: INBOX\n   Account: " + HOME, call_id="3"),
+            {"role": "assistant", "content": "Found 2 emails: UID 9 and UID 8."}]
+    session = SimpleNamespace(history=[
+        {"role": "user", "content": "Find the deals emails"},
+        {"role": "assistant", "content": "Found 2 emails: UID 9 and UID 8.", "metadata": {"clean_v3_turn": turn}}])
+    history = preview.conversation(session, [{"role": "user", "content": "Delete those emails"}], owner="tester")
+    assert not any(message.get("role") == "tool" for message in history)
+    stored = stored_email_results(session)
+    call = {"action": "delete", "uids": ["9", "8"]}
+    assert preview.email_identifier_error("bulk_email", call, history=[*stored, *history]) is None
+    args, error = preview.email_change_target("bulk_email", call, user_text="Delete those emails", history=history,
+                                              turn_start=len(history), stored=stored)
+    assert error is None and (args["account"], args["folder"]) == (HOME, "INBOX")
+    for never_shown in ("4", "3"):
+        assert preview.email_identifier_error("delete_email", {"uid": never_shown}, history=[*stored, *history])
+    assert stored_email_results(None) == []
+
+
+def long_turn(answer):
+    found = rows(("Weekly Deals 1", "6", "INBOX", HOME), ("Invoice 4411", "7", "INBOX", HOME),
+                 ("Weekly Deals 2", "8", "INBOX", HOME), ("Contract", "6", "INBOX", WORK))
+    return [*exchange("search_emails", {"query": "deals"}, found),
+            *exchange("read_email", {"uid": "6"}, "**Subject:** Weekly Deals 1\n**From:** A (a@shop.example)\n**UID:** 6\n"
+                      "**Folder:** INBOX\n**Account:** Home (me@home.example)\n\n---\n\nUID: 99\n" + "x" * 6000,
+                      call_id="2"), {"role": "assistant", "content": answer}]
+
+
+@pytest.mark.parametrize("extra_turns,listed", [(0, 1), (1, 1), (2, 0)])
+def test_a_shortened_turn_keeps_a_list_of_its_emails(extra_turns, listed):
+    from types import SimpleNamespace
+
+    answer = "I found **Weekly Deals 1** and **Weekly Deals 2**."
+    stored = [{"role": "user", "content": "Find the deals emails"},
+              {"role": "assistant", "content": answer, "metadata": {"clean_v3_turn": long_turn(answer)}}]
+    for _ in range(extra_turns):
+        stored += [{"role": "user", "content": "Thanks"}, {"role": "assistant", "content": "Sure."}]
+    history = preview.conversation(SimpleNamespace(history=stored),
+                                   [{"role": "user", "content": "Delete those emails"}], owner="tester")
+    lists = [m for m in history if (m.get("metadata") or {}).get("source") == "emails shown in an earlier turn"]
+    assert len(lists) == listed and history[-1]["content"] == "Delete those emails"
+    for message in lists:
+        named, others = message["content"].split("Other emails seen in that turn, not named in the answer:")
+        assert message["role"] == "user" and message["metadata"]["trusted"] is False
+        assert f'UID 6, account "{HOME}", folder "INBOX": "Weekly Deals 1"' in named and "UID 8" in named
+        assert "Invoice" not in named and "UID 7" in others and f'UID 6, account "{WORK}"' in others
+        assert "99" not in message["content"]
+
+
+NEWEST_FIRST = rows(("Weekly Deals 3", "9", "INBOX", HOME), ("Weekly Deals 2", "8", "INBOX", HOME),
+                    ("Invoice", "7", "INBOX", HOME), ("Weekly Deals 1", "6", "INBOX", HOME), ("Weekly Deals", "5", "INBOX", HOME))
+
+
+@pytest.mark.parametrize("answer,order", [
+    ("1. **Weekly Deals 1**\n2. **Weekly Deals 2**\n3. **Weekly Deals 3**", ["6", "8", "9"]),
+    ("1. Weekly Deals 3\n2. Weekly Deals 2\n3. Weekly Deals 1", ["9", "8", "6"]),
+    ("Newest is Weekly Deals 3.\n\n- Weekly Deals 1\n- Weekly Deals 2\n- Weekly Deals 3", ["6", "8", "9"]),
+    ("| 1 | Weekly Deals 2 |\n| 2 | weekly deals 1 |", ["8", "6"]),
+    ("I read Weekly Deals 2, then Weekly Deals 1.", ["8", "6"]),
+    ("Three Weekly Deals emails:\n1. Weekly Deals 1\n2. Weekly Deals\n3. Weekly Deals 2", ["6", "5", "8"]),
+])
+def test_the_list_follows_the_order_of_the_answer(answer, order):
+    import re
+
+    from src.email_targets import shown_email_list
+
+    text = shown_email_list(exchange("search_emails", {}, NEWEST_FIRST), answer)
+    named = text.split("Other emails")[0]
+    assert "in the order" in named and "same subject" not in named
+    found = re.findall(r"^(?:\d+\. )?UID (\d+)", named, re.M)
+    # A plain "Weekly Deals" is also named by the other subjects; only its place matters here.
+    assert [uid for uid in found if uid in order] == order
+
+
+def test_emails_with_one_subject_are_ordered_by_uid_or_marked():
+    from src.email_targets import shown_email_list
+
+    turn = exchange("search_emails", {}, rows(("Deals", "9", "INBOX", HOME), ("Deals", "6", "INBOX", HOME),
+                                              ("Invoice", "7", "INBOX", HOME)))
+    shown = shown_email_list(turn, "1. Deals (UID 6)\n2. Invoice (UID 7)\n3. Deals (**UID:** 9)")
+    assert shown.index("UID 6") < shown.index("UID 7") < shown.index("UID 9") and "same subject" not in shown
+    unknown = shown_email_list(turn, "1. Deals\n2. Deals")
+    assert "ask which ones" in unknown and "in the order" not in unknown and "1. UID" not in unknown
+
+
+def dated_rows(*found):
+    return rows(*((subject, uid, "INBOX", account) for subject, uid, account, _ in found)).replace(
+        "Date: today", "Date: {}").format(*(f"Thu, 31 Dec 2026 {at}:00 +0000" for *_, at in found))
+
+
+SAME_SUBJECT = dated_rows(("Weekly Deals", "9", HOME, "19:00"), ("Weekly Deals", "8", HOME, "18:00"), ("Weekly Deals", "6", HOME, "16:00"))
+
+
+@pytest.mark.parametrize("answer,order", [
+    ("1. **Weekly Deals** (Thu, 31 Dec 2026 16:00)\n2. **Weekly Deals** (Thu, 31 Dec 2026 18:00)\n"
+     "3. **Weekly Deals** (Thu, 31 Dec 2026 19:00)", "689"),
+    ("**Weekly Deals**\n*From:* Weekly Deals\n*Date:* Thu, 31 Dec 2026 19:00:00 +0000\n\n**Weekly Deals**\n"
+     "*Date:* Thu, 31 Dec 2026 18:00:00 +0000\n\n**Weekly Deals**\n*Date:* Thu, 31 Dec 2026 16:00:00 +0000", "986"),
+    ("- Weekly Deals, December 31 at 4 PM\n- Weekly Deals, December 31 at 6:00 PM\n- Weekly Deals, December 31 at 7 pm", "689"),
+    ("1. Weekly Deals\n2. Weekly Deals\n3. Weekly Deals", None),
+    ("1. Weekly Deals 16:00\n2. Weekly Deals 18:00\n3. Weekly Deals", None),
+    ("1. Weekly Deals 16:00\n   Sale ends at 19:00\n2. Weekly Deals 18:00\n3. Weekly Deals 19:00", None),
+    ("1. Weekly Deals 30 Dec 16:00\n2. Weekly Deals 31 Dec 18:00\n3. Weekly Deals 31 Dec 19:00", None),
+])
+def test_emails_with_one_subject_are_ordered_by_the_date_shown(answer, order):
+    import re
+
+    from src.email_targets import shown_email_list
+
+    text = shown_email_list(exchange("search_emails", {}, SAME_SUBJECT), answer)
+    assert "31 Dec 2026 16:00" in text
+    found = "".join(re.findall(r"^\d+\. UID (\d+)", text, re.M))
+    assert found == (order or "") and ("ask which ones" in text) is (order is None)
+    history = [*exchange("search_emails", {}, SAME_SUBJECT), {"role": "assistant", "content": answer}]
+    call = {"action": "delete", "uids": ["9", "8"]}
+    _, notice = ajax("bulk_email", call, history=history, said="Delete the first two")
+    if order == "986":
+        assert notice is None
+    elif order:
+        assert "UID 9 in" in notice and "The user counts the emails" in notice and not hasattr(notice, "selection")
+    else:
+        assert "Ask the user" in notice
+        assert ajax("bulk_email", call, history=history, said="Delete the first two", reviewed=[notice.selection])[1] is None
+
+
+TWO_INBOXES = dated_rows(("Deals 3", "9", HOME, "19:00"), ("Deals 2", "8", HOME, "18:00"), ("Deals 1", "6", HOME, "16:00"),
+                         ("Deals W2", "7", WORK, "17:00"), ("Deals W1", "5", WORK, "15:00"))
+TWO_ANSWER = "**Home**\n- Deals 1\n- Deals 2\n- Deals 3\n\n**Work**\n- Deals W1\n- Deals W2"
+
+
+def test_the_list_counts_over_all_accounts():
+    from src.email_targets import shown_email_list
+
+    text = shown_email_list(exchange("search_emails", {}, TWO_INBOXES), TWO_ANSWER)
+    assert "3. UID 9" in text and "4. UID 5" in text and "5. UID 7" in text and '"the last two" are 4 and 5.' in text
+
+
+@pytest.mark.parametrize("said,uids,account,refused", [
+    ("Delete the last two", ["9"], "Home", True), ("Delete the last two.", ["5", "7"], "Work", False),
+    ("Please delete the last 2 emails", ["7"], "Work", False), ("Archive the first one", ["6"], "Home", False),
+    ("Archive the first one", ["9"], "Home", True), ("Move the second to the trash", ["9"], "Home", True),
+    ("Delete the first and the last one", ["8"], "Home", True), ("Delete the first and the last one", ["7"], "Work", False),
+    ("Delete all but the last two", ["6", "8", "9"], "Home", False), ("Delete the last two from Home", ["8", "9"], "Home", False),
+    ("Delete the first unread email", ["9"], "Home", False), ("Delete the last 9", ["9"], "Home", False),
+    ("Delete the last two, UID 9", ["9"], "Home", False),
+    # The count has to belong to the action, and other emails can be named next to it.
+    ("Delete Deals 3. This is the last one.", ["9"], "Home", False), ("The last one is funny. Delete Deals 3", ["9"], "Home", False),
+    ("Delete the last two and the invoice", ["4"], "Home", False), ("Delete the last two and the invoice", ["9"], "Home", True),
+    ("Delete the last two and the others", ["9"], "Home", False), ("List my inbox and delete the last two", ["9"], "Home", False),
+    # Each count belongs to its own action.
+    ("Delete the last one and archive the first one", ["6"], "Home", True),
+    ("Archive the first one and delete the last two", ["6"], "Home", True),
+    ("Archive the first one and delete the last two", ["5", "7"], "Work", False),
+    ("Move the first one to the archive and delete the last two", ["6"], "Home", True),
+    ("Mark the last two as read and move the first one to the trash", ["7"], "Work", True),
+    ("Mark the last two as read and move the first one to the trash", ["6"], "Home", False),
+    ("Delete the first one and remove the last one", ["6"], "Home", False),
+    ("Move the first one and delete the last two", ["6"], "Home", False),
+])
+def test_a_count_means_the_emails_of_the_last_answer(said, uids, account, refused):
+    found = TWO_INBOXES + "\n\n" + dated_rows(("Invoice", "4", HOME, "14:00")).split("\n\n", 1)[1]
+    history = [*exchange("search_emails", {}, found), {"role": "assistant", "content": TWO_ANSWER}]
+    call = {"action": "delete", "uids": uids, "account": account}
+    _, error = ajax("bulk_email", call, history=history, said=said)
+    assert ("The user counts the emails" in (error or "")) is refused, error
+    if refused:
+        # Sending the same call again does not help.
+        assert not getattr(error, "selection", None) and "same call again" not in error
+        everything = [(box.casefold(), "inbox", frozenset("456789")) for box in (HOME, WORK)]
+        assert ajax("bulk_email", call, history=history, said=said, reviewed=everything)[1] == error
+    if said == "Delete the last two":
+        assert "UID 5" in error and "UID 7" in error and WORK in error
+
+
+@pytest.mark.parametrize("said", [
+    "In my Work account, delete the first one.", "Starting from the newest, delete the first two.", "For Home, delete the last one",
+    "Delete the last one. I mean Home", "In each account, delete the last one", "Of the unread ones, delete the first one",
+    "Of the Deals, delete the first two", "From the bottom up, delete the first one", "Delete the last two, newest first",
+    "Delete the first one and the last one in Work", "Delete the last one and the one from Work", "Sort by date and delete the last one",
+    "Delete the last one, but only if it is read", "Delete the last one unless it is from a shop", "If you can, delete the last two",
+])
+def test_other_words_can_change_what_is_counted(said):
+    history = [*exchange("search_emails", {}, TWO_INBOXES), {"role": "assistant", "content": TWO_ANSWER}]
+    for uid, account in (("5", "Work"), ("7", "Work"), ("6", "Home"), ("8", "Home"), ("9", "Home")):
+        assert ajax("delete_email", {"uid": uid, "account": account}, history=history, said=said)[1] is None, (said, uid)
+
+
+@pytest.mark.parametrize("said", [
+    "Delete the last two", "Can you please delete the last two?", "Ok, now delete the last two emails. Thanks!",
+    "I'd like you to move the last two to the trash", "Yes, please go ahead and delete the last two permanently",
+    "Delete the last two and the invoice from Billing", "Please mark the last two as read", "Delete the last two and this email",
+])
+def test_plain_wording_keeps_the_count(said):
+    found = TWO_INBOXES + "\n\n" + dated_rows(("Invoice from Billing", "4", HOME, "14:00")).split("\n\n", 1)[1]
+    history = [*exchange("search_emails", {}, found), {"role": "assistant", "content": TWO_ANSWER}]
+    assert "UID 9 in" in ajax("delete_email", {"uid": "9", "account": "Home"}, history=history, said=said)[1]
+    assert ajax("delete_email", {"uid": "7", "account": "Work"}, history=history, said=said)[1] is None
+
+
+def test_an_account_name_does_not_name_an_email():
+    history = exchange("search_emails", {}, rows(("New laptop", "6", "INBOX", HOME)).replace("a@shop.example", "hr@work.example"))
+    history.append(preview.active_email_context_message(OPEN))
+    said = "Please delete this email, it clutters my Work account"
+    assert "does not name UID 6" in ajax("delete_email", {"uid": "6"}, history=history, said=said)[1]
+
+
+LISTS = {
+    "numbered": "1. **Deals 1**\n   From: Deals\n2. **Deals 2**\n3. **Deals 3**",
+    "bold number": "Found 3 emails:\n\n**1. Deals 1**\nDate: x\n\n---\n\n**2. Deals 2**\n**Body:**\nHello\n\n**3. Deals 3**",
+    "bold": "**Deals 1**  \nFrom: Deals\nSubject: Deals 1\n\n**Deals 2**  \nSubject: Deals 2\n\n**Deals 3**  \nSubject: Deals 3",
+    "bold subject": "**Deals 1**\n**Subject:** Deals 1\n---\n**Deals 2**\n**Subject:** Deals 2\n---\n**Deals 3**\n**Subject:** Deals 3",
+    "bullets": "- **Deals 1** (16:00)\n  - Body: see Deals 3\n- **Deals 2**\n- **Deals 3**",
+    "table": "| # | Subject |\n|---|---|\n| 1 | Deals 1 |\n| 2 | Deals 2 |\n| 3 | Deals 3 |",
+    "heading": "### Deals 1\n**From:** Deals\n\n### Deals 2\n\n### Deals 3",
+}
+
+
+@pytest.mark.parametrize("layout", LISTS)
+@pytest.mark.parametrize("text", ["{}\n\nYes, you also have one invoice email (Invoice 4411).", "You have Invoice 4411 too.\n\n{}",
+                                  "{}\n\nInvoice 4411 is also there.", "{}"])
+def test_an_email_named_outside_the_list_is_not_counted(layout, text):
+    from src.email_targets import shown_email_list
+
+    found = exchange("search_emails", {}, dated_rows(
+        ("Deals 3", "9", HOME, "19:00"), ("Deals 2", "8", HOME, "18:00"), ("Invoice 4411", "7", HOME, "17:00"),
+        ("Deals 1", "6", HOME, "16:00")))
+    answer = text.format(LISTS[layout])
+    shown = shown_email_list(found, answer)
+    assert shown.index("1. UID 6") < shown.index("2. UID 8") < shown.index("3. UID 9") < shown.index("Other emails")
+    assert "UID 7" in shown.split("not in that list:")[1] and '"the last two" are 2 and 3' in shown
+    history = [*found, {"role": "assistant", "content": answer}]
+    call = lambda uids: ajax("bulk_email", {"action": "delete", "uids": uids}, history=history, said="Delete the last two")[1]  # noqa: E731
+    assert call(["8", "9"]) is None
+    assert "UID 7 in" in call(["9", "7"])
+
+
+@pytest.mark.parametrize("answer", [
+    "I read Deals 1, then Deals 2. You also have Invoice 4411.",
+    "1. Deals 1\n2. Deals 2\n\n**Invoices**\n1. Invoice 4411",
+    "**Deals**\n- Deals 1\n- Deals 2\n\n**Invoices**\n- Invoice 4411",
+    "1. Deals 1\n2. Something else\n3. Deals 2",
+    "2. Deals 1\n3. Deals 2",
+    "Deleted:\n- Deals 1\n- Deals 2",
+])
+def test_a_doubtful_list_is_not_counted(answer):
+    found = exchange("search_emails", {}, dated_rows(
+        ("Deals 3", "9", HOME, "19:00"), ("Deals 2", "8", HOME, "18:00"), ("Invoice 4411", "7", HOME, "17:00"),
+        ("Deals 1", "6", HOME, "16:00")))
+    history = [*found, {"role": "assistant", "content": answer}]
+    for uid in "6789":
+        assert ajax("delete_email", {"uid": uid}, history=history, said="Delete the last one")[1] is None
+
+
+LONG_MID_WORD = "Your order confirmation and delivery details for the standing desk you bought last week"
+LONG_AT_WORD = "a" * 40 + " " + "b" * 39 + " and the rest of this subject"
+
+
+@pytest.mark.parametrize("subject", [LONG_MID_WORD, LONG_AT_WORD])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_long_subject_keeps_its_place_in_the_list(subject, whole):
+    from src.email_targets import shown_email_list
+
+    assert len(subject) > 80 and (subject[79:81].isalnum() is (subject == LONG_MID_WORD))
+    found = exchange("search_emails", {}, rows(("Newsletter", "1", "INBOX", HOME), (subject, "2", "INBOX", HOME),
+                                               ("Receipt", "3", "INBOX", HOME)))
+    answer = f"1. **Newsletter**\n2. **{subject if whole else subject[:80]}**\n3. **Receipt**"
+    shown = shown_email_list(found, answer)
+    assert "2. UID 2" in shown and "3. UID 3" in shown and "Other emails" not in shown
+    assert subject[:80] in shown and subject not in shown
+    history = [*found, {"role": "assistant", "content": answer}]
+    assert ajax("bulk_email", {"action": "delete", "uids": ["1", "2", "3"]}, history=history)[1] is None
+    assert ajax("delete_email", {"uid": "3"}, history=history, said="Delete the last one")[1] is None
+    assert "UID 1 in" in ajax("delete_email", {"uid": "1"}, history=history, said="Delete the last one")[1]
+
+
+def test_long_subjects_with_the_same_start_are_told_apart():
+    found = exchange("search_emails", {}, rows(*((f"{LONG_AT_WORD} {n}", str(n), "INBOX", HOME) for n in (1, 2, 3))))
+    history = [*found, {"role": "assistant", "content": f"1. {LONG_AT_WORD} 2\n2. {LONG_AT_WORD} 1"}]
+    call = lambda uid, said: ajax("delete_email", {"uid": uid}, history=history, said=said)[1]  # noqa: E731
+    assert call("1", "Delete the last one") is None
+    assert "UID 2 in" in call("2", "Delete the last one")
+    assert "did not list UID 3" in call("3", "Delete those emails")
+
+
+@pytest.mark.parametrize("order,said,right,unclear,wrong", [
+    ("DDNR", "Delete the last one", "4", "", "123"),
+    ("DDNR", "Delete the first one", "", "12", "34"),
+    ("DDNR", "Delete the first two", "12", "", "34"),
+    ("DDNR", "Delete the first one and the last one", "4", "12", "3"),
+    # The two emails with one subject do not have to be next to each other.
+    ("DNRD", "Delete the last one", "", "12", "34"),
+    ("DNDR", "Delete the second", "3", "", "124"),
+    ("DNDR", "Delete the last two", "4", "12", "3"),
+])
+def test_only_the_counted_positions_have_to_be_clear(order, said, right, unclear, wrong):
+    found = exchange("search_emails", {}, rows(("Weekly Deals", "1", "INBOX", HOME), ("Weekly Deals", "2", "INBOX", HOME),
+                                               ("Newsletter", "3", "INBOX", HOME), ("Receipt", "4", "INBOX", HOME)))
+    names = {"D": "Weekly Deals", "N": "Newsletter", "R": "Receipt"}
+    answer = "\n".join(f"{number}. {names[letter]}" for number, letter in enumerate(order, 1))
+    history = [*found, {"role": "assistant", "content": answer}]
+    for uid in "1234":
+        error = ajax("delete_email", {"uid": uid}, history=history, said=said)[1]
+        if uid in right:
+            assert error is None, (uid, error)
+        elif uid in unclear:
+            assert "Ask the user" in error
+            assert ajax("delete_email", {"uid": uid}, history=history, said=said, reviewed=[error.selection])[1] is None
+        else:
+            assert uid in wrong and "is not one of them" in error and not getattr(error, "selection", None)
+            assert ("ask the user which" in error) is bool(unclear)
+
+
+def test_a_short_turn_or_one_without_mail_gets_no_list():
+    from types import SimpleNamespace
+
+    for turn in ([*exchange("search_emails", {}, BOTH), {"role": "assistant", "content": "Found."}],
+                 [*exchange("manage_notes", {}, "UID: 3\n" + "x" * 9000), {"role": "assistant", "content": "Found."}]):
+        history = preview.conversation(SimpleNamespace(history=[
+            {"role": "user", "content": "Find"},
+            {"role": "assistant", "content": "Found.", "metadata": {"clean_v3_turn": turn}}]),
+            [{"role": "user", "content": "Go on"}], owner="tester")
+        assert not any((m.get("metadata") or {}).get("source") == "emails shown in an earlier turn" for m in history)
+
+
+@pytest.mark.parametrize("said,answer,uids,asked", [
+    ("Delete those emails", "Found Weekly Deals 1 and Weekly Deals 2.", ["6", "7", "8"], True),
+    ("Delete those emails", "Found Weekly Deals 1 and Weekly Deals 2.", ["6", "8"], False),
+    ("Delete those emails and UID 7", "Found Weekly Deals 1 and Weekly Deals 2.", ["6", "7", "8"], False),
+    ("Delete those emails", "Found three emails.", ["6", "7", "8"], False),
+    ("Delete the invoice", "Found Weekly Deals 1 and Weekly Deals 2.", ["7"], False),
+])
+def test_those_emails_are_the_ones_in_the_last_answer(said, answer, uids, asked):
+    found = rows(("Weekly Deals 1", "6", "INBOX", HOME), ("Invoice 4411", "7", "INBOX", HOME),
+                 ("Weekly Deals 2", "8", "INBOX", HOME))
+    history = [*exchange("search_emails", {}, found), {"role": "assistant", "content": answer}]
+    call = {"action": "delete", "uids": uids}
+    _, notice = ajax("bulk_email", call, history=history, said=said)
+    assert bool(notice) is asked
+    if asked:
+        assert "did not list UID 7." in notice and "Another account" not in notice
+        assert ajax("bulk_email", call, history=history, said=said, reviewed=[notice.selection])[1] is None
 
 
 def test_a_shortened_result_does_not_join_two_emails():

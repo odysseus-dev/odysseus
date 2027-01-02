@@ -46,7 +46,7 @@ from src.tool_schemas import (
     normalized_native_function_argument_error,
 )
 from src.tool_types import ToolBlock
-from src.email_targets import AFTER_FAILED_MOVE, SelectionReview
+from src.email_targets import AFTER_FAILED_MOVE, SelectionReview, shown_email_list, stored_email_results
 from src.ajax_model import TEMPERATURE as AJAX_TEMPERATURE, TOP_P as AJAX_TOP_P, is_ajax_model
 from src.tool_parsing import parse_tool_blocks, strip_tool_blocks
 from src.text_scanning import iter_prefixed_token_matches
@@ -4634,7 +4634,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
     return None
 
 
-def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=()):
+def email_change_target(name, args, *, user_text='', history=(), turn_start=None, reviewed=(), stored=()):
     """Bind an email change to the account and folder its message was shown in."""
     from src.email_targets import bind_email_change, observations_from_messages
 
@@ -4646,7 +4646,7 @@ def email_change_target(name, args, *, user_text='', history=(), turn_start=None
         and message['content'].strip()), '')
     return bind_email_change(
         name, args, user_text=user_text, previous_answer=previous_answer, reader=reader, reviewed=reviewed,
-        observations=observations_from_messages(history, turn_start))
+        observations=[*observations_from_messages(stored), *observations_from_messages(history, turn_start)])
 
 
 def _latest_successful_tool_arguments(history, tool_name):
@@ -5335,6 +5335,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                       }
                       and (message.get('metadata') or {}).get('trusted') is False]
     groups = []
+    shown_emails = {}
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
@@ -5350,6 +5351,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
             saved = (metadata or {}).get('clean_v3_turn')
             if isinstance(saved, list):
                 groups[-1].extend(text_only_clean_trace(saved))
+                shown_emails[id(groups[-1][0])] = (saved, content)
                 # Native trace metadata owns tool protocol continuity, while
                 # the persisted assistant row owns what the user actually saw.
                 # Structured renderers can finish after the trace was captured,
@@ -5376,12 +5378,14 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
     # the user's actual constraints (dates, names, booking details) out of the
     # retained window. Keep visible answers intact but cap historical tool
     # payloads. The current turn (groups[-1]) is never truncated.
+    shortened = set()
     for group in groups[:-1]:
         for message in group:
             if message.get('role') != 'tool':
                 continue
             content = message.get('content')
             if isinstance(content, str) and len(content) > 1600:
+                shortened.add(id(group[0]))
                 message['content'] = (
                     content[:1600] + '\n[Earlier tool output shortened for context.]'
                 )
@@ -5401,6 +5405,13 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
         if len(answer_text) > 3500:
             answer_text = answer_text[:3500] + '\n[Earlier answer shortened for context.]'
         groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
+        shortened.add(id(group[0]))
+    # "Delete those emails" needs the numbers, accounts and subjects that were cut.
+    for group in groups[-3:-1]:
+        if id(group[0]) in shortened and id(group[0]) in shown_emails:
+            listed = shown_email_list(*shown_emails[id(group[0])])
+            if listed:
+                group.append(untrusted_context_message('emails shown in an earlier turn', listed))
     # Drop whole turns only, never orphan tool results from their native calls.
     groups = groups[-12:]
     while len(groups) > 1 and len(json.dumps(groups)) > 60000:
@@ -5543,6 +5554,21 @@ def _document_context_body(content):
     return str(soup)
 
 
+def open_email_read_arguments(name, args, *, active_email, user_text=''):
+    """Let the model read the open email under the account name it was shown."""
+    if canonical(name) != 'read_email' or not isinstance(active_email, dict):
+        return args
+    uid, account = active_email.get('uid'), active_email.get('account')
+    if not uid or not account:
+        return args
+    from src.agent_runtime.mailbox import open_email_arguments
+    from src.email_targets import mentions_open_email
+
+    return open_email_arguments(
+        args, uid=str(uid), folder=str(active_email.get('folder') or 'INBOX'), account_id=str(account),
+        label=str(active_email.get('account_label') or ''), assume_account=mentions_open_email(user_text))
+
+
 def active_email_context_message(active_email):
     """Describe the email-reader selection without treating mail as instructions."""
     if not isinstance(active_email, dict) or not active_email.get('uid'):
@@ -5552,9 +5578,12 @@ def active_email_context_message(active_email):
         f"Message UID: {active_email.get('uid', '')}",
         f"Folder: {active_email.get('folder') or 'INBOX'}",
     ]
-    for key, label in (('account', 'Account'), ('subject', 'Subject'), ('from', 'From')):
-        if active_email.get(key):
-            lines.append(f"{label}: {active_email[key]}")
+    account = active_email.get('account_label') or active_email.get('account')
+    for value, label in ((account, 'Account'), (active_email.get('subject'), 'Subject'),
+                         (active_email.get('from'), 'From')):
+        if value:
+            # One line per field: a subject cannot add a field of its own.
+            lines.append(f"{label}: {' '.join(str(value).split())}")
     if active_email.get('body_preview'):
         lines.extend(['Message body preview:', str(active_email['body_preview'])])
     message = untrusted_context_message('active email reader', '\n'.join(lines))
@@ -7303,6 +7332,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     add_clock(history, tools_off_note)
     initial_length = len(history)
     reviewed_selections = []
+    stored_emails = stored_email_results(history_session)
     round_reviews = []
     security = ToolRunSecurityContext(
         external_untrusted_context_seen=bool(external_untrusted_context_seen),
@@ -9342,6 +9372,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             preflight_name, preflight_args,
                             user_text=direct_user_text, history=history,
                         )
+                        preflight_args = open_email_read_arguments(
+                            preflight_name, preflight_args, active_email=active_email, user_text=direct_user_text,
+                        )
                         preflight_args = preserve_requested_web_recency(
                             preflight_name, preflight_args, user_text=direct_user_text,
                         )
@@ -9357,12 +9390,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         semantic_error = semantic_error or email_identifier_error(
                             preflight_name, preflight_args,
-                            user_text=direct_user_text, history=history,
+                            user_text=direct_user_text, history=[*stored_emails, *history],
                         )
                         if not semantic_error:
                             preflight_args, semantic_error = email_change_target(
                                 preflight_name, preflight_args, user_text=direct_user_text,
                                 history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                                stored=stored_emails,
                             )
                         semantic_error = semantic_error or youtube_reference_error(
                             preflight_name, preflight_args, user_text=direct_user_text, history=history,
@@ -9458,6 +9492,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         args = inherit_referential_read_arguments(
                             name, args, user_text=direct_user_text, history=history,
                         )
+                        args = open_email_read_arguments(
+                            name, args, active_email=active_email, user_text=direct_user_text,
+                        )
                         args = preserve_requested_web_recency(
                             name, args, user_text=direct_user_text,
                             prior_search_intents=successful_search_intents,
@@ -9476,6 +9513,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         args, email_target_error = email_change_target(
                             name, args, user_text=direct_user_text,
                             history=history, turn_start=initial_length, reviewed=reviewed_selections,
+                            stored=stored_emails,
                         )
                         # Dispatch the same canonical arguments that policy and
                         # schema validation inspected, including preview-only
@@ -9575,7 +9613,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             turn_contract, name, successful_required_tools,
                         )
                         semantic_error = semantic_error or email_identifier_error(
-                            name, args, user_text=direct_user_text, history=history,
+                            name, args, user_text=direct_user_text, history=[*stored_emails, *history],
                         ) or email_target_error
                         if semantic_error and semantic_error is email_target_error and isinstance(
                                 email_target_error, SelectionReview):
