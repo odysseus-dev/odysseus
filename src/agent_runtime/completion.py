@@ -440,13 +440,15 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
         from backend.agent.capabilities import explanatory_request, explicit_execution_request, explicit_manager_write
         from src.action_intents import classify_tool_intent
+        from src.agent_runtime.verification_requests import user_request_text
 
+        user_words = user_request_text(trusted_instruction)
         contract = bound.get('turn_contract')
         action_requested = bool(getattr(contract, 'required', ()) or getattr(contract, 'unavailable', ())
-                                or explicit_manager_write(trusted_instruction)
-                                or explicit_execution_request(trusted_instruction)
-                                or (not explanatory_request(trusted_instruction)
-                                    and classify_tool_intent(trusted_instruction).needs_tools))
+                                or explicit_manager_write(user_words)
+                                or explicit_execution_request(user_words)
+                                or (not explanatory_request(user_words)
+                                    and classify_tool_intent(user_words).needs_tools))
         requirements = replace(requirements, workspace_root=trusted_workspace or '',
                                action_requested=action_requested)
         # The user's literal commands are fixed by the instruction alone; nothing

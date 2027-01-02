@@ -108,11 +108,29 @@ _ATTACHMENT_START = re.compile(
     r"Attached |Attachment |Legacy Word|Form attached|Image attached|Audio attached|Failed to read attached)")
 
 
+#: Wrapper produced by ``routes/skills_routes.py`` (``POST /api/skills/{id}/invoke``).
+#: Everything inside ``--- BEGIN SKILL --- ... --- END SKILL ---`` is stored skill prose,
+#: not the user's own request. Matching greedily up to the last ``--- END SKILL ---``
+#: prevents a skill body containing that marker from spoofing the trailing ``Request:``.
+_SKILL_INVOCATION_PREFIX = re.compile(
+    r"\A[ \t]*Apply the skill below to my request, following its Procedure / Pitfalls / Verification\."
+    r"[ \t]*\r?\n\r?\n--- BEGIN SKILL ---[ \t]*\r?\n[\s\S]*\r?\n--- END SKILL ---[ \t]*\r?\n\r?\nRequest:[ \t]*",
+)
+_EMPTY_SKILL_REQUEST_PLACEHOLDER = "(use the skill as appropriate)"
+
+
 def user_request_text(text: str) -> str:
-    """The user's own words: the message without appended attachment text."""
+    """The user's own words: without slash-skill wrapper or appended attachment text."""
     value = str(text or "")
+    skill_match = _SKILL_INVOCATION_PREFIX.match(value)
+    if skill_match:
+        value = value[skill_match.end():]
     match = _ATTACHMENT_START.search(value)
-    return value[:match.start()] if match else value
+    if match:
+        value = value[:match.start()]
+    if skill_match and value.strip() == _EMPTY_SKILL_REQUEST_PLACEHOLDER:
+        return ""
+    return value
 
 
 def _mask_fenced_code(text: str) -> str:

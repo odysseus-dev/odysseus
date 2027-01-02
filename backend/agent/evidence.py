@@ -409,7 +409,7 @@ def infer_completion_requirements(
         r'^\s*(?:please\s+|(?:can|could|would)\s+you\s+)?'
         r'(?:explain|describe|summari[sz]e|teach|discuss|'
         r'show\s+(?:me\s+)?(?:an?\s+)?example|how\b)', re.I)
-    text = ''.join(scoped for _, scoped in _unquoted_statements(str(instruction or ''))
+    text = ''.join(scoped for _, scoped in _unquoted_statements(user_request_text(instruction))
                    if not explanatory_request.search(scoped))
     paths: list[str] = []
     for pattern in (
