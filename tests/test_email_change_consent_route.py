@@ -207,6 +207,8 @@ STILL_ASKS = {
                       "Fixture account", [SEARCH, DELETE])],
     "an account that is no mailbox": [("Delete the email from Weekly Deals about the new sign-in in my Google account",
                                        [SEARCH, DELETE])],
+    "a mailbox name inside another account": [("Delete the email from Weekly Deals about the new token in my work "
+                                               "GitHub account", [SEARCH, DELETE])],
     "an account name that fits two mailboxes": [("Delete the emails from Weekly Deals in my example account",
                                                  [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],
@@ -436,6 +438,8 @@ def test_those_points_at_mail_only_after_the_user_named_mail(text, tools):
     # These name no connected mailbox.
     "Delete the email from Weekly Deals about the new sign-in in my Google account",
     "Delete the emails from Weekly Deals in my main account",
+    "Delete the email from GitHub about the new token in my work GitHub account",
+    "Delete the email from Chase about the alert in my fixture bank account",
     # This one fits both.
     "Delete the emails from Weekly Deals in my example account",
     "Yes", "Sure", "ok, go ahead",

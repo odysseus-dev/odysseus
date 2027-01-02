@@ -414,6 +414,27 @@ def test_connected_mailboxes_are_the_enabled_ones_of_the_user(monkeypatch):
     assert connected_accounts(None) == []
 
 
+@pytest.mark.parametrize("phrase", ["home Google", "home GitHub", "work Google", "my@work.example bank"])
+def test_a_mailbox_name_inside_the_name_of_another_account_is_no_mailbox(phrase):
+    """"My home Google account" is a Google account, and its emails can be in any mailbox."""
+    from src.email_targets import accounts_called
+    assert accounts_called(phrase, [HOME, WORK]) == []
+    history = exchange("list_emails", {}, rows(("Sign-in", "5", "INBOX", HOME), ("Sign-in", "8", "INBOX", WORK)))
+    for uid, account in (("5", "Home"), ("8", "Work")):
+        _, error = ajax("delete_email", {"uid": uid, "account": account}, history=history, reviewed=None,
+                        said=f"Delete the email from Google about the new sign-in in my {phrase} account")
+        assert error is None
+
+
+@pytest.mark.parametrize("found,named", [(BOTH, True), (rows(("Deals", "5", "INBOX", HOME)), False)])
+def test_all_unread_without_an_account_names_the_one_the_user_meant(found, named):
+    """With one mailbox there is nothing to choose."""
+    _, error = ajax("bulk_email", {"action": "mark_read", "all_unread": True},
+                    history=exchange("list_emails", {}, found), said="Mark all unread emails in my Home account as read")
+    assert (error is not None) is named
+    assert not named or '"Home"' in error and "nothing changed" in error
+
+
 def test_all_unread_emails_stay_in_the_account_the_user_named():
     said = "Mark all unread emails in my Home account as read"
     history = exchange("list_emails", {}, BOTH)

@@ -80,6 +80,8 @@ _UNREAD_ORDER = re.compile(r"\bmark\b[^.;!?\n]*\bunread\b", re.I)
 
 # "Delete the emails from Bob in my Work account" names where the emails are.
 _ACCOUNT_IN_REQUEST = re.compile(r"\bin\s+(?:my|the)\s+((?:[\w&.@'-]+\s+){0,3}?)account\b", re.I)
+# "My old Work account" is still Work. "My work GitHub account" is an account at GitHub.
+_DESCRIBED_ACCOUNT = re.compile(r"(?:(?:old|new|main|own)\s+)+", re.I)
 _ANY_ACCOUNT = re.compile(r"\be-?mail\b|\bmail\b", re.I)
 
 # An answer that accepts the question as it was asked and adds nothing to it.
@@ -311,12 +313,14 @@ def connected_accounts(owner):
 def accounts_called(name, accounts):
     """The accounts a name can stand for: "Work", "me@work.example", "old Work"."""
     wanted = _label(name).casefold()
+    described = _DESCRIBED_ACCOUNT.match(wanted)
+    plain = wanted[described.end():] if described else wanted
     names = {account: {part.strip().casefold() for part in re.split(r'[<>]', account) if part.strip()}
              for account in accounts}
     inside = lambda short, long: re.search(rf'(?<!\w){re.escape(short)}(?!\w)', long)  # noqa: E731
     return ([account for account in accounts if wanted == account.casefold() or wanted in names[account]]
             or [account for account in accounts if inside(wanted, account.casefold())]
-            or [account for account in accounts if any(inside(part, wanted) for part in names[account])])
+            or [account for account in accounts if plain in names[account]])
 
 
 class EmailTargets:
@@ -361,6 +365,11 @@ class EmailTargets:
         partial = exact or [label for label in known if wanted in label.casefold()]
         return partial[0] if len(partial) == 1 else _label(selector)
 
+    def _known_accounts(self):
+        """Every mailbox of the user: connected, listed or shown with an email."""
+        shown = (place.account for places in self.places.values() for place in places if place.account)
+        return list({label.casefold(): label for label in (*self.accounts, *self.account_ids.values(), *shown)}.values())
+
     def outside_named_account(self, args, user_text):
         """An error when the user named one of their mailboxes and the change is for another one.
 
@@ -370,8 +379,7 @@ class EmailTargets:
         names = named_accounts(user_text)
         if not account or not names:
             return None
-        shown = (place.account for places in self.places.values() for place in places if place.account)
-        known = list({label.casefold(): label for label in (*self.accounts, *self.account_ids.values(), *shown)}.values())
+        known = self._known_accounts()
         called = {label.casefold() for name in names for label in accounts_called(name, known)}
         if not called:
             return None
@@ -381,6 +389,16 @@ class EmailTargets:
         named = ' or '.join(f'"{name}"' for name in names)
         return (f'The user named the account {named}, and this change is for the account "{chosen}", {_UNCHANGED} '
                 'Use only emails from the account the user named. If it is not clear which one that is, ask the user.')
+
+    def missing_named_account(self, args, user_text):
+        """An error when the user named one of several mailboxes and the change names none."""
+        known = self._known_accounts()
+        names = [name for name in named_accounts(user_text) if accounts_called(name, known)]
+        if str(args.get('account') or '').strip() or not names or len(known) < 2:
+            return None
+        named = ' or '.join(f'"{name}"' for name in names)
+        return (f'The user named the account {named}, and this change names no account, {_UNCHANGED} '
+                'Pass the account the user means. If it is not clear which one that is, ask the user.')
 
     def bind(self, args, uids, user_text):
         """Return ``(args, error)`` with the account and folder these UIDs were shown in."""
@@ -580,7 +598,7 @@ def bind_email_change(name, args, *, user_text='', previous_answer='', observati
         if not wanted:
             return args, (f'The user did not ask to change all unread emails, {_UNCHANGED} '
                           'Pass the uids of the emails the user means, or ask the user.')
-        return args, None
+        return args, targets.missing_named_account(args, user_text)
     uids = _uids(args)
     if not uids:
         return args, None
