@@ -354,18 +354,29 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": str(e), "exit_code": 1}
 
     elif action in ("enable", "disable"):
-        sid = args.get("server_id", "")
-        from core.database import SessionLocal, McpServer
-        db = SessionLocal()
-        try:
-            srv = db.query(McpServer).filter(McpServer.id == sid).first()
-            if not srv:
-                return {"error": f"Server {sid} not found", "exit_code": 1}
-            srv.is_enabled = (action == "enable")
-            db.commit()
-            return {"response": f"MCP server '{srv.name}' {action}d", "exit_code": 0}
-        finally:
-            db.close()
+        sid = args.get("server_id")
+        if not isinstance(sid, str) or not sid:
+            return {"error": "server_id is required", "exit_code": 1}
+        from core.database import SessionLocal
+        from src.mcp_toggle import set_mcp_enabled
+
+        result = await set_mcp_enabled(get_mcp_manager(), SessionLocal, sid, action == "enable")
+        if result is None:
+            return {"error": f"Server {sid} not found", "exit_code": 1}
+        name, status = result
+        if status == "invalid":
+            return {"error": "Invalid saved MCP server configuration", "exit_code": 1}
+        if status == "interrupted":
+            return {"error": "MCP connection interrupted. Check Settings.", "exit_code": 1}
+        saved = f"MCP server '{name}' {action}d"
+        if status == "needs_auth":
+            return {"response": f"{saved}, awaiting authorization in Settings", "exit_code": 0}
+        if status == "connecting":
+            return {"response": f"{saved}, still connecting", "exit_code": 0}
+        expected = "connected" if action == "enable" else "disconnected"
+        if status != expected:
+            return {"error": f"{saved}, but the live update did not complete. Check Settings.", "exit_code": 1}
+        return {"response": saved, "exit_code": 0}
 
     elif action == "list_tools":
         mcp = get_mcp_manager()

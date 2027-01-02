@@ -24,6 +24,9 @@ class FakeDB:
     def query(self, *_args, **_kwargs):
         return FakeQuery(self._servers)
 
+    def get(self, model, server_id):
+        return next(server for server in self._servers if server.id == server_id)
+
     def close(self):
         pass
 
@@ -38,6 +41,7 @@ async def test_connect_all_enabled_runs_concurrently(monkeypatch):
         SimpleNamespace(
             id=1,
             name="server1",
+            is_enabled=True,
             transport="stdio",
             command="cmd1",
             args=json.dumps([]),
@@ -47,6 +51,7 @@ async def test_connect_all_enabled_runs_concurrently(monkeypatch):
         SimpleNamespace(
             id=2,
             name="server2",
+            is_enabled=True,
             transport="stdio",
             command="cmd2",
             args=json.dumps([]),
@@ -56,6 +61,7 @@ async def test_connect_all_enabled_runs_concurrently(monkeypatch):
         SimpleNamespace(
             id=3,
             name="server3",
+            is_enabled=True,
             transport="stdio",
             command="cmd3",
             args=json.dumps([]),
@@ -105,6 +111,7 @@ async def test_connect_all_enabled_timeout_does_not_block_other_servers(monkeypa
         SimpleNamespace(
             id=1,
             name="fast1",
+            is_enabled=True,
             transport="stdio",
             command="cmd1",
             args=json.dumps([]),
@@ -114,6 +121,7 @@ async def test_connect_all_enabled_timeout_does_not_block_other_servers(monkeypa
         SimpleNamespace(
             id=2,
             name="slow",
+            is_enabled=True,
             transport="stdio",
             command="cmd2",
             args=json.dumps([]),
@@ -123,6 +131,7 @@ async def test_connect_all_enabled_timeout_does_not_block_other_servers(monkeypa
         SimpleNamespace(
             id=3,
             name="fast2",
+            is_enabled=True,
             transport="stdio",
             command="cmd3",
             args=json.dumps([]),
