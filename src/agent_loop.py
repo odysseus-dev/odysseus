@@ -241,6 +241,7 @@ async def stream_agent_loop(
     _parent_run_id: Optional[str] = None,
     request_authority=MISSING_AUTHORITY,
     context_resolution=None,
+    round_pause=None,
 ) -> AsyncGenerator[str, None]:
     """Forward the supported Python streaming signature to the canonical engine."""
     options = dict(locals())

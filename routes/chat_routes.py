@@ -3037,6 +3037,66 @@ def setup_chat_routes(
         }
 
     # ------------------------------------------------------------------ #
+    # POST /api/chat/extend/{session_id} — add rounds to a paused live run
+    # at a finite per-message round limit. One use per checkpoint.
+    # ------------------------------------------------------------------ #
+    @router.post("/api/chat/extend/{session_id}")
+    async def chat_extend(request: Request, session_id: str) -> Dict[str, Any]:
+        require_api_token_scope(request, "chat")
+        if is_delegated_credential(request):
+            raise HTTPException(403, "Interactive continuation required")
+        if is_internal_tool_request(request):
+            raise HTTPException(403, "Tool requests cannot extend a live run")
+        _verify_session_owner(request, session_id)
+        run = agent_runs.get_active_run(session_id)
+        if run is None:
+            raise HTTPException(409, "This run is no longer active")
+        _verify_run_owner(request, run)
+        form = await request.form()
+        raw = form.get("workspace") or form.get("cwd") or ""
+        if not isinstance(raw, str):
+            raise HTTPException(400, "Invalid workspace")
+        workspace, rejected = _resolve_request_workspace(request, raw)
+        workspace_off = str(form.get("workspace_off") or "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        if workspace or rejected:
+            workspace_off = False
+        if workspace_off:
+            workspace, rejected = "", ""
+        elif not workspace and not rejected:
+            try:
+                sess = session_manager.get_session(session_id)
+            except KeyError:
+                sess = None
+            if sess is not None:
+                workspace, rejected = _resolve_persisted_session_workspace(
+                    request, sess, current_workspace=workspace, current_rejected=rejected,
+                )
+        owner = effective_user(request)
+        from src.tool_security import trusted_full_access
+        if (
+            not workspace
+            and not rejected
+            and not workspace_off
+            and not is_delegated_credential(request)
+            and not is_internal_tool_request(request)
+            and trusted_full_access(owner)
+        ):
+            workspace = _default_request_workspace(request)
+        from src.agent_runtime.round_pause import extend
+
+        if rejected or not extend(
+            request.headers.get("X-Odysseus-Checkpoint", ""),
+            run_id=request.headers.get("X-Odysseus-Run-Id", ""),
+            owner=owner,
+            session=session_id,
+            workspace=workspace,
+        ):
+            raise HTTPException(409, "Checkpoint expired or run context changed")
+        return {"accepted": True}
+
+    # ------------------------------------------------------------------ #
     # POST /api/chat_stream
     # ------------------------------------------------------------------ #
     @router.post("/api/chat_stream")
@@ -3058,6 +3118,7 @@ def setup_chat_routes(
 
         _set_user_time_from_request(request)
 
+        _detached_run = None
         form_data = await request.form()
         # dev's length cap runs before any dispatch, including the D13 cohort
         # and the native HTTP runtime, so no path sees an unbounded message.
@@ -5717,6 +5778,20 @@ def setup_chat_routes(
                         (sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
                         client_runtime_context,
                     )
+                    _pause = None
+                    if (not _delegated_credential and not is_internal_tool_request(request)
+                            and _detached_run is not None and _max_rounds is not None
+                            and not unattended_native_runtime(client_runtime_context)
+                            and not compare_mode
+                            and request.headers.get("X-Odysseus-Round-Pause") == "1"):
+                        from src.agent_runtime.round_pause import RoundPause
+
+                        def _current_run():
+                            run = agent_runs.get_active_run(session)
+                            return run if (run is _detached_run and not run.cancel_requested
+                                           and _stream_session_current()) else None
+
+                        _pause = RoundPause(session, _request_authority, _current_run)
 
                     _agent_stream = _stream_agent_with_execution_bridge(
                         _external_execution_bridge(client_runtime_context),
@@ -5729,6 +5804,7 @@ def setup_chat_routes(
                         prompt_type=preset_id,
                         max_tool_calls=_tool_budget,
                         max_rounds=_max_rounds,
+                        round_pause=_pause,
                         context_length=_selected_context_length,
                         active_document=active_doc,
                         active_email=active_email_ctx,
@@ -5803,6 +5879,7 @@ def setup_chat_routes(
                                     "doc_stream_open", "doc_stream_delta",
                                     "doc_update", "doc_suggestions", "ui_control", "email_open",
                                     "rounds_exhausted",
+                                    "round_pause", "round_wait", "round_pause_end",
                                     "ask_user",
                                     "plan_update",
                                     "model_request_snapshot",

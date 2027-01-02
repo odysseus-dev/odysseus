@@ -1649,6 +1649,80 @@ import { invalidateSettings } from './appConfig.js';
     }
   }
 
+  // Round extensions belong to the live run. Never submit a synthetic chat turn.
+  function _roundCheckpoint(event, sid, runId) {
+    if (!runId || sessionModule.getCurrentSessionId() !== sid ||
+        _streamRunIds.get(sid) !== runId) return;
+    const box = document.getElementById('chat-history');
+    if (!box) return;
+    const prior = Array.from(box.querySelectorAll('.rounds-exhausted'))
+      .find(node => node.dataset.runId === runId);
+    if (event.type === 'round_pause_end') {
+      if (!prior) return;
+      if (event.resumed) {
+        prior.remove();
+      } else {
+        prior.textContent = 'Step limit reached. The continuation window closed.';
+      }
+      return;
+    }
+    if (prior) prior.remove();
+    for (const old of box.querySelectorAll('.rounds-exhausted')) old.remove();
+    const note = document.createElement('div');
+    note.dataset.runId = runId;
+    note.className = 'stopped-indicator rounds-exhausted';
+    const label = document.createElement('span');
+    label.className = 'rounds-exhausted-label';
+    label.textContent = 'Paused after ' + event.rounds + ' steps. Continue within ' +
+      Math.max(1, Math.ceil((Number(event.seconds) || 0) / 60)) + ' minutes.';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'continue-btn';
+    button.textContent = 'Continue for ' + event.increment + ' more steps';
+    button.addEventListener('click', async () => {
+      if (button.disabled || sessionModule.getCurrentSessionId() !== sid ||
+          _streamRunIds.get(sid) !== runId) return;
+      button.disabled = true;
+      const form = new FormData();
+      const workspace = String(event.workspace || '') ||
+        ((Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '');
+      form.append('workspace', workspace);
+      if (!workspace && Storage.KEYS &&
+          Storage.get(Storage.KEYS.WORKSPACE_DISABLED, '') === '1') {
+        form.append('workspace_off', 'true');
+      }
+      try {
+        const response = await fetch(`${API_BASE}/api/chat/extend/${encodeURIComponent(sid)}`, {
+          method: 'POST',
+          body: form,
+          credentials: 'same-origin',
+          headers: {
+            'X-Odysseus-Run-Id': runId,
+            'X-Odysseus-Checkpoint': event.checkpoint,
+          },
+        });
+        if (response.ok) {
+          note.remove();
+          return;
+        }
+        label.textContent = response.status === 409
+          ? 'Checkpoint expired or run context changed. Review the selected workspace.'
+          : 'Continuation declined (' + response.status + ').';
+        if (response.status === 409) button.remove();
+        else button.disabled = false;
+      } catch (_) {
+        label.textContent = 'Could not reach Odysseus. Retry while the run is still paused.';
+        button.disabled = false;
+      }
+    });
+    note.appendChild(label);
+    note.appendChild(button);
+    box.appendChild(note);
+    if (uiModule.getAutoScroll?.() !== false) {
+      try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
+    }
+  }
+
   // Sources box builder and toggleSources are now in chatRenderer.js
   var _buildSourcesBox = chatRenderer.buildSourcesBox;
 
@@ -3353,7 +3427,11 @@ import { invalidateSettings } from './appConfig.js';
       const res = await fetch(`${API_BASE}/api/chat_stream`, {
         method: 'POST',
         body: fd,
-        headers: { 'X-Tz-Offset': String(_tzOffsetMin), 'X-Tz-Name': _tzName },
+        headers: {
+          'X-Tz-Offset': String(_tzOffsetMin),
+          'X-Tz-Name': _tzName,
+          'X-Odysseus-Round-Pause': '1',
+        },
         signal: abortCtrl.signal
       });
       _sendPerf.mark('chat_stream_headers');
@@ -4527,7 +4605,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 break;
               }
-              if (json.delta || json.type === 'final_response' || json.type === 'prompt_progress' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
+              if (json.delta || json.type === 'final_response' || json.type === 'prompt_progress' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress' || json.type === 'round_pause' || json.type === 'round_wait' || json.type === 'round_pause_end') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
@@ -5053,41 +5131,17 @@ import { invalidateSettings } from './appConfig.js';
                     }
                   }
                 }
+              } else if (json.type === 'round_pause' || json.type === 'round_pause_end') {
+                if (!_isBg) _roundCheckpoint(json, streamSessionId, streamRunId);
+              } else if (json.type === 'round_wait') {
+                continue;
               } else if (json.type === 'rounds_exhausted') {
-                // The agent hit a per-turn limit while still working.
-                // Offer a Continue button instead of stalling silently.
-                // NOTE: append to the chat-history container (bottom), NOT the
-                // message body — the body innerHTML is re-rendered at stream
-                // finalize, which would wipe a note placed inside it.
+                // The run ended at a limit without a live pause window.
                 const _chatBox = document.getElementById('chat-history');
-                if (!_isBg && _chatBox) {
-                  // Drop any prior box so repeated cap-hits each get a fresh
-                  // Continue at the bottom (multiple continues in a row).
-                  const _old = _chatBox.querySelector('.rounds-exhausted');
-                  if (_old) _old.remove();
+                if (!_isBg && _chatBox && !_chatBox.querySelector('.rounds-exhausted')) {
                   const note = document.createElement('div');
                   note.className = 'stopped-indicator rounds-exhausted';
-                  const label = document.createElement('span');
-                  label.className = 'rounds-exhausted-label';
-                  label.textContent = `${json.reason}. Not finished.`;
-                  note.appendChild(label);
-                  const contBtn = document.createElement('button');
-                  contBtn.className = 'continue-btn';
-                  contBtn.title = 'Continue the task';
-                  contBtn.textContent = 'Continue ▸';
-                  const _holder = holder;
-                  contBtn.addEventListener('click', () => {
-                    note.remove();
-                    _hideUserBubble = true;
-                    _pendingContinue = _holder;
-                    const msgInput = uiModule.el('message');
-                    if (msgInput) {
-                      msgInput.value = 'You had to stop before finishing. The task is not complete. Continue from exactly where you left off and keep going until it is done. Do NOT repeat work already done.';
-                      const sb = document.querySelector('.send-btn');
-                      if (sb) sb.click();
-                    }
-                  });
-                  note.appendChild(contBtn);
+                  note.textContent = `${json.reason}. Not finished.`;
                   _chatBox.appendChild(note);
                   if (uiModule.getAutoScroll?.() !== false) {
                     try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
@@ -6971,6 +7025,11 @@ import { invalidateSettings } from './appConfig.js';
           let json;
           try { json = JSON.parse(payload); } catch (_) { continue; }
           if (json.images_as_links) markdownModule.setImagesAsLinks(true);
+          if (json.type === 'round_pause' || json.type === 'round_pause_end') {
+            _roundCheckpoint(json, sessionId, resumeRunId);
+            continue;
+          }
+          if (json.type === 'round_wait') continue;
           if (eventIsError || ['stable', 'complete', 'error', 'agent_terminal', 'chat_terminal'].includes(json.type)) replayRendering.settle();
           if (eventIsError) {
             replayError = createTerminalStreamError(json);
