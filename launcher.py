@@ -16,12 +16,35 @@ import threading
 import time
 import webbrowser
 
+def run_as_python(args):
+    """Do what `python [options] script.py ...` and `python [options] -c code ...` do."""
+    import runpy
+    args = list(args)
+    while args and args[0].startswith('-') and args[0] not in ('-c', '-m'):
+        del args[:2 if args[0] in ('-X', '-W') else 1]
+    if len(args) > 1 and args[0] == '-c':
+        sys.argv = ['-c', *args[2:]]
+        exec(compile(args[1], '<string>', 'exec'), {'__name__': '__main__', '__builtins__': __builtins__})
+    elif args and args[0].endswith('.py'):
+        sys.argv = args
+        sys.path.insert(0, os.path.dirname(os.path.abspath(args[0])))
+        runpy.run_path(args[0], run_name='__main__')
+    else:
+        sys.exit('The packaged Odysseus cannot run: ' + ' '.join(args))
+
+
 # PyInstaller multiprocessing children re-enter this executable with a private
 # bootstrap argument. Consume it before splash/UI or application imports so a
 # spawn-based worker does not relaunch the full desktop application.
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
+
+    # The app starts its helpers with sys.executable. In the packaged app that is
+    # this program, which must run the helper and not a second Odysseus.
+    if getattr(sys, 'frozen', False) and len(sys.argv) > 1:
+        run_as_python(sys.argv[1:])
+        sys.exit(0)
 
 # Define a dummy NullWriter to suppress standard stream crashes (isatty etc.) in GUI mode
 class NullWriter:
