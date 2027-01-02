@@ -1103,19 +1103,102 @@ def _has_raw_tool_json_marker(text: str) -> bool:
 _JSON_OPENER_RE = re.compile(r"[\[{]")
 
 
-_CODE_EXAMPLE_RE = re.compile(
-    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)"
-    r"|(?<!`)(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)",
-    re.S | re.M,
-)
+_FENCE_OPEN_RE = re.compile(r"^(?P<bq>(?:[ \t]*>[ \t]?)*)[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>[^\r\n]*)")
+_BLANK_LINE_SPLIT_RE = re.compile(r"(\r?\n[ \t]*\r?\n)")
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
+def _blank_preserving_newlines(segment: str) -> str:
+    return "".join(ch if ch in "\r\n" else " " for ch in segment)
+
+
+def _mask_inline_code_paragraph(paragraph: str) -> str:
+    if "`" not in paragraph:
+        return paragraph
+    runs = [(m.start(), m.end(), m.end() - m.start()) for m in _BACKTICK_RUN_RE.finditer(paragraph)]
+    if len(runs) < 2:
+        return paragraph
+    by_len: dict[int, list[int]] = {}
+    for idx, (_s, _e, width) in enumerate(runs):
+        by_len.setdefault(width, []).append(idx)
+    out = []
+    cursor = 0
+    pos_idx = 0
+    total = len(runs)
+    while pos_idx < total:
+        start, _end, width = runs[pos_idx]
+        indices = by_len[width]
+        # Advance to the first index strictly greater than pos_idx in O(log n)
+        import bisect
+        next_pos = bisect.bisect_right(indices, pos_idx)
+        if next_pos < len(indices):
+            close_idx = indices[next_pos]
+            close_end = runs[close_idx][1]
+            out.append(paragraph[cursor:start])
+            out.append(_blank_preserving_newlines(paragraph[start:close_end]))
+            cursor = close_end
+            pos_idx = close_idx + 1
+        else:
+            pos_idx += 1
+    if cursor == 0:
+        return paragraph
+    out.append(paragraph[cursor:])
+    return "".join(out)
 
 
 def _mask_code_examples(text: str) -> str:
     """Blank Markdown fenced code and inline code spans, preserving offsets."""
-    return _CODE_EXAMPLE_RE.sub(
-        lambda match: "".join(ch if ch == "\n" else " " for ch in match.group()),
-        text,
-    )
+    out = []
+    plain_buf = []
+    open_fence = None  # (blockquote_prefix_len_or_re, fence_char, fence_len)
+
+    def flush_plain():
+        if not plain_buf:
+            return
+        chunk = "".join(plain_buf)
+        plain_buf.clear()
+        if "`" not in chunk:
+            out.append(chunk)
+            return
+        parts = _BLANK_LINE_SPLIT_RE.split(chunk)
+        for idx, part in enumerate(parts):
+            out.append(part if idx % 2 == 1 else _mask_inline_code_paragraph(part))
+
+    for line in text.splitlines(keepends=True):
+        if open_fence is not None:
+            bq_count, fence_char, fence_len = open_fence
+            out.append(_blank_preserving_newlines(line))
+            stripped = line.rstrip("\r\n")
+            rest = stripped
+            matched_bq = 0
+            while matched_bq < bq_count:
+                m_bq = re.match(r"^[ \t]*>[ \t]?", rest)
+                if not m_bq:
+                    break
+                rest = rest[m_bq.end():]
+                matched_bq += 1
+            if matched_bq == bq_count:
+                m_close = re.match(rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", rest)
+                if m_close:
+                    open_fence = None
+            continue
+
+        m_open = _FENCE_OPEN_RE.match(line)
+        if m_open:
+            fence = m_open.group("fence")
+            info = m_open.group("info")
+            # CommonMark §4.5: backtick fence info strings cannot contain backticks.
+            if fence[0] == "~" or "`" not in info:
+                flush_plain()
+                bq_count = m_open.group("bq").count(">")
+                open_fence = (bq_count, fence[0], len(fence))
+                out.append(_blank_preserving_newlines(line))
+                continue
+
+        plain_buf.append(line)
+
+    flush_plain()
+    return "".join(out)
 
 
 def _iter_raw_json_tool_calls(text: str, declared_names, *, allow_flat: bool, skip_fenced: bool):
@@ -1143,10 +1226,10 @@ def _iter_raw_json_tool_calls(text: str, declared_names, *, allow_flat: bool, sk
             try:
                 _ignored, end = fallback.raw_decode(text, start)
                 position = max(end, start + 1)
-            except (json.JSONDecodeError, RecursionError) as exc:
+            except (json.JSONDecodeError, RecursionError, ValueError) as exc:
                 position = _skip_invalid_json(text, start, exc)
             continue
-        except RecursionError:
+        except (RecursionError, ValueError):
             position = _skip_invalid_json(text, start, None)
             continue
         except json.JSONDecodeError as exc:
@@ -1159,7 +1242,7 @@ def _iter_raw_json_tool_calls(text: str, declared_names, *, allow_flat: bool, sk
 
 
 def _skip_invalid_json(text: str, start: int, exc) -> int:
-    if exc is not None and isinstance(exc.pos, int) and exc.pos > start:
+    if isinstance(exc, json.JSONDecodeError) and isinstance(exc.pos, int) and exc.pos > start:
         return exc.pos
     newline = text.find("\n", start)
     return len(text) if newline < 0 else newline + 1

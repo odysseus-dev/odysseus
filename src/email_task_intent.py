@@ -256,8 +256,9 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
     if len(payload.encode('utf-8')) > CLASSIFIER_CONTEXT_BYTES:
         raise ValueError('Email task context exceeds classifier budget')
     started = time.monotonic()
+    timeout_seconds = email_intent_timeout_seconds()
     response = await client.post(endpoint_url, headers=headers,
-                                 timeout=httpx.Timeout(email_intent_timeout_seconds(), connect=10.0), json={
+                                 timeout=httpx.Timeout(timeout_seconds, connect=min(10.0, timeout_seconds)), json={
         'model': model, 'stream': False, 'temperature': 0, 'max_tokens': 500,
         'chat_template_kwargs': {'enable_thinking': False},
         'response_format': EMAIL_TASK_RESPONSE_FORMAT,

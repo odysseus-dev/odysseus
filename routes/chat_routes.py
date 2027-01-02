@@ -498,11 +498,15 @@ class _AgentRenderState:
         elif event.get("delta") and event.get("thinking"):
             self.reasoning += event["delta"]
         elif event.get("delta"):
-            if self.owner == "structured":
-                # final_response can be intermediate. A later model synthesis
-                # replaces it instead of being dropped or concatenated with it.
+            if self.owner == "structured" or (
+                event.get("render_owner") == "streamed"
+                and event.get("replacement_scope") == "turn"
+            ):
+                # final_response can be intermediate, or a later synthesis /
+                # question delta can explicitly replace a streamed draft.
                 self.content = ""
                 self.owner = "streamed"
+                self.replaced_turn = True
                 event["replacement_scope"] = "turn"
             self.content += event["delta"]
         if "delta" in event or event.get("type") == "final_response":

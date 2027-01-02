@@ -370,11 +370,13 @@ def test_preview_recovers_flat_json_tool_call_and_hides_prose_payload(monkeypatc
 def test_preview_does_not_recover_flat_json_when_tool_choice_none(monkeypatch):
     endpoint = "http://model.invalid/v1/chat/completions"
     executed = []
+    seen_choices = []
 
     @asynccontextmanager
     async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        seen_choices.append(request.get("tool_choice"))
         content = (
-            'Let me list them.\n'
+            'Note on DSML formatting.\n'
             '{"name": "manage_notes", "arguments": {"action": "list"}}'
         )
         delta = {"content": content}
@@ -417,5 +419,220 @@ def test_preview_does_not_recover_flat_json_when_tool_choice_none(monkeypatch):
 
     events = [json.loads(chunk[6:]) for chunk in asyncio.run(run())
               if chunk.startswith("data: {")]
+    assert seen_choices == ["none"]
     assert executed == []
     assert not any(item.get('type') == 'tool_markup_recovery' for item in events)
+
+
+def test_strict_json_error_then_deep_nesting_does_not_crash():
+    deep = '{"a": NaN, "b": ' + ('[' * 1500) + (']' * 1500) + '} "name" "arguments"'
+    assert parse_tool_blocks(deep, skip_fenced=True, additional_tool_names=['manage_notes']) == []
+    assert strip_tool_blocks(deep, skip_fenced=True, additional_tool_names=['manage_notes']) == deep
+
+
+def test_code_example_masking_handles_crlf_mixed_closers_blockquotes_and_inline_fences():
+    call = '{"name": "manage_notes", "arguments": {"action": "list"}}'
+    crlf_then_call = f'```json\r\n{call}\r\n```\r\n{call}'
+    blocks = parse_tool_blocks(crlf_then_call, skip_fenced=True, additional_tool_names=['manage_notes'])
+    assert len(blocks) == 1
+
+    mixed_closer = f'```json\n```~~~\n{call}\n```'
+    assert parse_tool_blocks(mixed_closer, skip_fenced=True, additional_tool_names=['manage_notes']) == []
+
+    quoted_fence = f'> ```json\n> {call}\n> ```'
+    assert parse_tool_blocks(quoted_fence, skip_fenced=True, additional_tool_names=['manage_notes']) == []
+
+    inline_triple = f'```foo``` note\n{call}'
+    assert len(parse_tool_blocks(inline_triple, skip_fenced=True, additional_tool_names=['manage_notes'])) == 1
+
+    double_tick_span = f'``foo``` {call} ``'
+    assert parse_tool_blocks(double_tick_span, skip_fenced=True, additional_tool_names=['manage_notes']) == []
+
+
+@pytest.mark.asyncio
+async def test_classifier_connect_timeout_does_not_exceed_clamped_timeout(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_EMAIL_INTENT_TIMEOUT", "5")
+    seen = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'choices': [{'message': {'content': json.dumps({
+                'operation': 'draft', 'dependencies': [], 'summary': 'Thank Jon'})}}]}
+
+    class Client:
+        async def post(self, *args, **kwargs):
+            seen['timeout'] = kwargs['timeout']
+            return Response()
+
+    await classify_email_task(Client(), endpoint_url='http://fixture', headers={},
+                              model='Ajax', history=[{'role': 'user', 'content': 'Draft an email to Jon.'}])
+    assert seen['timeout'].read == 5.0
+    assert seen['timeout'].connect == 5.0
+
+
+def test_preview_flat_json_ask_user_without_prose_replaces_streamed_draft_via_question_delta(monkeypatch):
+    endpoint = "http://model.invalid/v1/chat/completions"
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        content = (
+            '{"name": "ask_user", "arguments": {"question": "What should I say?", '
+            '"options": [{"label": "Lunch"}, {"label": "Meeting"}]}}'
+        )
+
+        class Response:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": content}}]})
+                yield "data: " + json.dumps({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "stop"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        return block.tool_type, {
+            'ask_user': json.loads(block.content), 'blocked': True, 'exit_code': 0,
+        }
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    contract = resolve_turn_contract(
+        capabilities={"notes"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=endpoint, model="test-model",
+            messages=[{"role": "user", "content": "Show my notes"}], headers={},
+            turn_contract=contract, session_id=None, owner="tester",
+            disabled_tools=set(), tool_policy=None, max_rounds=4,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test",
+                endpoint_url=endpoint, model="test-model"))]
+
+    events = [json.loads(chunk[6:]) for chunk in asyncio.run(run())
+              if chunk.startswith("data: {")]
+    assert not any(item.get('type') == 'final_response' and not item.get('content') for item in events)
+    question_delta = next(
+        item for item in events
+        if item.get('delta') == 'What should I say?'
+    )
+    assert question_delta.get('render_owner') == 'streamed'
+    assert question_delta.get('replacement_scope') == 'turn'
+
+    from routes.chat_routes import _AgentRenderState
+    render_state = _AgentRenderState()
+    for item in events:
+        render_state.consume(item)
+    assert render_state.content == 'What should I say?'
+    assert '{"name"' not in render_state.content
+    assert render_state.metadata().get('replacement_scope') == 'turn'
+
+
+def test_preview_flat_json_path_does_not_execute_fenced_pattern_4e(monkeypatch):
+    endpoint = "http://model.invalid/v1/chat/completions"
+    executed = []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        content = (
+            'Schema fields include "name" and "arguments".\n'
+            '```python\nmanage_notes(action="list")\n```'
+        )
+
+        class Response:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": content}}]})
+                yield "data: " + json.dumps({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "stop"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        executed.append(block.tool_type)
+        return block.tool_type, {"results": "ok", "exit_code": 0}
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    contract = resolve_turn_contract(
+        capabilities={"notes"}, schemas=FUNCTION_TOOL_SCHEMAS, policy=ToolPolicy())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=endpoint, model="Ajax",
+            messages=[{"role": "user", "content": "Show schema fields"}], headers={},
+            turn_contract=contract, session_id=None, owner="tester",
+            disabled_tools=set(), tool_policy=None, max_rounds=4,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test",
+                endpoint_url=endpoint, model="Ajax"))]
+
+    asyncio.run(run())
+    assert executed == []
+
+
+def test_preview_dsml_still_strips_when_no_tools_on_wire(monkeypatch):
+    endpoint = "http://model.invalid/v1/chat/completions"
+    executed = []
+    rounds = []
+
+    @asynccontextmanager
+    async def model(client, endpoint_url, headers, request, recovery, omit_max_tokens=False):
+        rounds.append(len(request.get("tools") or []))
+        content = (
+            'Here is the result.\n'
+            '<｜DSML｜function_calls><｜DSML｜invoke name="manage_notes">'
+            '<｜DSML｜parameter name="action" string="true">list</｜DSML｜parameter>'
+            '</｜DSML｜invoke></｜DSML｜function_calls>'
+        ) if len(rounds) == 1 else 'Plain final answer.'
+
+        class Response:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": content}}]})
+                yield "data: " + json.dumps({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "stop"}]})
+                yield "data: [DONE]"
+
+        yield Response()
+
+    async def execute(block, *args, **kwargs):
+        executed.append(block.tool_type)
+        return block.tool_type, {"results": "ok", "exit_code": 0}
+
+    monkeypatch.setattr(preview, "preview_model_response", model)
+    monkeypatch.setattr(preview, "execute_tool_block", execute)
+    contract = resolve_turn_contract(capabilities=set(), schemas=[], policy=ToolPolicy())
+
+    async def run():
+        return [chunk async for chunk in preview.stream_preview(
+            endpoint_url=endpoint, model="test-model",
+            messages=[{"role": "user", "content": "answer directly"}], headers={},
+            turn_contract=contract, session_id=None, owner="tester",
+            disabled_tools=set(), tool_policy=None, max_rounds=3,
+            context_resolution=ContextResolution(
+                32768, ContextEvidence.OPERATOR_DECLARED, "test",
+                endpoint_url=endpoint, model="test-model"))]
+
+    events = [json.loads(chunk[6:]) for chunk in asyncio.run(run())
+              if chunk.startswith("data: {")]
+    finals = [item["content"] for item in events if item.get("type") == "final_response"]
+    assert executed == []
+    assert finals and "DSML" not in finals[-1]
