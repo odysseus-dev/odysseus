@@ -217,4 +217,4 @@ The third-party components credited here keep their own licenses.
 - Friends, for helping me debug.
 - Everyone who shared data for Ajax after the call in
   [#2724](https://github.com/odysseus-dev/odysseus/discussions/2724). If that was you and you
-  want your name here, open an issue or a PR.
+  want your name here, say so there.
