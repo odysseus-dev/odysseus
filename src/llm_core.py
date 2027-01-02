@@ -2356,7 +2356,8 @@ def _build_chatgpt_responses_payload(
     from src.chatgpt_subscription import build_responses_input
 
     del tools, _ignored
-    conversation = [msg for msg in (messages or []) if (msg.get("role") or "") != "system"]
+    messages = [msg for msg in messages or [] if isinstance(msg, dict)]
+    conversation = [msg for msg in messages if msg.get("role") != "system"]
     payload: Dict = {
         "model": model,
         "instructions": _chatgpt_subscription_instructions(messages),

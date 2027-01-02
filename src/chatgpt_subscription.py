@@ -254,7 +254,9 @@ def fetch_available_models(access_token: str, timeout: float = 10.0) -> list[str
         data = response.json()
     except Exception:
         return []
-    entries = data.get("models", []) if isinstance(data, dict) else []
+    entries = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return []
     sortable: list[tuple[int, str]] = []
     for item in entries:
         if not isinstance(item, dict):
@@ -835,6 +837,8 @@ def _response_parts(content: Any, *, from_assistant: bool) -> list[dict]:
 def build_responses_input(messages: list[dict]) -> list[dict]:
     input_items: list[dict] = []
     for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
         role = msg.get("role") or "user"
         if role == "tool":
             role = "user"
