@@ -904,7 +904,8 @@ class PrivateBrowserTool:
         # Odysseus host instead of making every browser action depend on a
         # second, separately managed Chrome download.
         if not env.get("AGENT_BROWSER_EXECUTABLE_PATH"):
-            candidates = _browser_executable_candidates()
+            chromium = browser_tool.chromium(binary)
+            candidates = [chromium] if chromium else _browser_executable_candidates()
             if candidates:
                 env["AGENT_BROWSER_EXECUTABLE_PATH"] = str(candidates[0])
 

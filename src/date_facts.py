@@ -83,9 +83,12 @@ def _weekday_facts(text: str, today: date, dated: list[tuple[int, int]]) -> dict
     return found
 
 
-def date_facts(text: str, today: date, limit: int = 4) -> str:
-    """One line with the weekday and distance of each date in ``text``, or an empty string."""
-    text = " ".join(str(text or "")[:2000].replace("’", "'").split())
+def _clean(text: str) -> str:
+    return " ".join(str(text or "")[:2000].replace("’", "'").split())
+
+
+def _dates(text: str, today: date) -> tuple[dict[str, list[date]], dict[str, list[date]]]:
+    """The dates in ``text``, and the weekdays that stand without one."""
     found: dict[str, list[date]] = {}
     dated = []
     for match in _SPAN.finditer(text):
@@ -109,8 +112,24 @@ def date_facts(text: str, today: date, limit: int = 4) -> str:
                 pass
     for match in _HOLIDAY.finditer(text):
         found[match[0]] = _nearest(today, *_NAMED[match[0].lower()])
-    facts = [item for item in found.items() if item[1]][:limit]
-    weekdays = _weekday_facts(text, today, dated)
+    return {name: days for name, days in found.items() if days}, _weekday_facts(text, today, dated)
+
+
+def named_day(text: str, today: date) -> date | None:
+    """The first day ``text`` names, and the coming one where it could also be past."""
+    text = _clean(text)
+    near = re.search(r"\b(?:(day after )?tomorrow|yesterday)\b", text, re.I)
+    if near:
+        return today + timedelta(days=-1 if near[0].lower() == "yesterday" else 2 if near[1] else 1)
+    dates, weekdays = _dates(text, today)
+    return next((days[-1] for days in [*dates.values(), *weekdays.values()]), None)
+
+
+def date_facts(text: str, today: date, limit: int = 4) -> str:
+    """One line with the weekday and distance of each date in ``text``, or an empty string."""
+    text = _clean(text)
+    found, weekdays = _dates(text, today)
+    facts = list(found.items())[:limit]
     if not weekdays and _PLANS.search(text):  # the weekdays may stand in a note, file or email it reads
         weekdays = _weekday_facts(" ".join(_WEEKDAYS) + (" next week" if re.search(r"\bnext week\b", text, re.I) else ""), today, [])
     facts += weekdays.items()
