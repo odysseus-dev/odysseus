@@ -10,8 +10,14 @@ request-owned streams receive cancellation even while their provider blocks.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import logging
+import signal
 import threading
+from types import FrameType
+
+from uvicorn.server import HANDLED_SIGNALS
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +39,32 @@ def request_shutdown() -> None:
 def reset() -> None:
     """Clear the flag (for tests)."""
     _SHUTTING_DOWN.clear()
+
+
+@contextmanager
+def on_stop_signal(begin: Callable[[], object]) -> Iterator[None]:
+    """Call ``begin`` on the loop as soon as the server is told to stop.
+
+    uvicorn waits for open streams before it ends the lifespan, so the lifespan
+    itself is too late. Its own handlers still run, and are put back on exit.
+    """
+    loop = asyncio.get_running_loop()
+    previous = {}
+
+    def handle(signum: int, frame: FrameType | None) -> None:
+        loop.call_soon_threadsafe(begin)
+        previous[signum](signum, frame)
+
+    if threading.current_thread() is threading.main_thread():
+        for sig in HANDLED_SIGNALS:
+            if callable(handler := signal.getsignal(sig)):
+                previous[sig] = handler
+                signal.signal(sig, handle)
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 async def cancel_when_requested(owner: asyncio.Task) -> None:

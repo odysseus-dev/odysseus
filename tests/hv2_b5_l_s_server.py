@@ -257,14 +257,6 @@ def main(path: Path, port: int) -> int:
     config = uvicorn.Config(application.app, host="127.0.0.1", port=port, log_level="warning",
                             timeout_graceful_shutdown=30)
     server = uvicorn.Server(config)
-    handle_exit = server.handle_exit
-
-    def on_signal(signum, frame):
-        # Mirrors app.py's __main__ hook: start runtime shutdown before uvicorn waits.
-        asyncio.get_running_loop().call_soon_threadsafe(application._begin_runtime_shutdown)
-        handle_exit(signum, frame)
-
-    server.handle_exit = on_signal
     # uvicorn re-raises a captured signal after graceful shutdown, restoring
     # the previous handler first. Record it so the exit report is written.
     received = []
