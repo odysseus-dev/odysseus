@@ -3180,7 +3180,7 @@ import { invalidateSettings } from './appConfig.js';
 	      // "system", "app", "change", or "review" occur in ordinary web and
 	      // personal-tool questions. Workspace intent can select Agent mode,
 	      // but shell authority still comes from the visible Bash toggle.
-	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|shell|tmux|pytest|git|docker|container|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
+	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|tmux|pytest|git|docker|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
 	      const workspaceAgentIntent = !isIncognito && !_explanatoryQuestion && (_directCodingIntent || _explicitWorkspaceTarget);
 	      if (isPlanMode || _pendingApprovedPlan) {
 	        isAgentMode = true;
