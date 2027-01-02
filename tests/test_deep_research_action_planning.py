@@ -422,6 +422,23 @@ def test_action_planning_rejects_meta_only_search_query(monkeypatch):
     ]
 
 
+def test_generate_queries_limits_unique_queries_in_order():
+    researcher = _researcher(_ActionNavigator())
+    researcher.simple_research_mode = True
+
+    async def _planner(messages, **kwargs):
+        return json.dumps([
+            "Sweden map", "Sweden map", "Sweden location",
+            "Sweden geography", "Sweden borders", "Sweden continent",
+        ])
+
+    researcher._llm = _planner
+
+    queries = asyncio.run(researcher._generate_queries("Where is Sweden?", "", 1))
+
+    assert queries == ["Sweden map", "Sweden location", "Sweden geography", "Sweden borders"]
+
+
 def test_generate_queries_rejects_meta_only_queries():
     nav = _ActionNavigator()
     researcher = _researcher(nav)
