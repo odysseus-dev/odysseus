@@ -488,9 +488,10 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     query_terms = _search_tokens(query)
                     filtered = []
                     for n in notes:
+                        # n.items is a JSON string; search the task texts only, never its keys or flags.
                         haystack = " ".join(
-                            str(part or "")
-                            for part in (n.title, n.content, n.label, n.items)
+                            [str(n.title or ""), str(n.content or ""), str(n.label or "")]
+                            + [item["text"] for item in _norm_note_items(n.items)]
                         ).lower()
                         haystack_terms = set(_search_tokens(haystack))
                         if query in haystack or (

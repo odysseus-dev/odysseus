@@ -267,3 +267,30 @@ def test_add_returns_existing_exact_duplicate_instead_of_creating(monkeypatch):
     assert result["note_id"] == "dupe1234-existing"
     assert db.added == []
     assert db.commits == 0
+
+
+def test_search_ignores_checklist_json_keys_and_flags(monkeypatch):
+    checklist = _note(
+        id="egg12345-checklist",
+        title="Groceries",
+        content="",
+        label=None,
+        items=json.dumps([{"text": "Buy eggs", "done": False}]),
+    )
+    fake_attrs = types.ModuleType("sqlalchemy.orm.attributes")
+    fake_attrs.flag_modified = lambda *args, **kwargs: None
+    monkeypatch.setitem(sys.modules, "sqlalchemy.orm.attributes", fake_attrs)
+    fake_db = types.ModuleType("core.database")
+    fake_db.SessionLocal = lambda: _Db([checklist])
+    fake_db.Note = MagicMock()
+    monkeypatch.setitem(sys.modules, "core.database", fake_db)
+
+    def search(query):
+        return asyncio.run(tool_implementations.do_manage_notes(
+            json.dumps({"action": "search", "query": query}),
+            owner=None,
+        ))
+
+    assert "Groceries" in search("eggs")["results"]
+    assert "No notes found" in search("false")["response"]
+    assert "No notes found" in search("done")["response"]

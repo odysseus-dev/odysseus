@@ -214,6 +214,10 @@
       "deployment": "js/features/notes/domain/markdownTasks.js"
     },
     {
+      "source": "features/notes/domain/noteSearch.js",
+      "deployment": "js/features/notes/domain/noteSearch.js"
+    },
+    {
       "source": "features/notes/domain/markdownSerializer.js",
       "deployment": "js/features/notes/domain/markdownSerializer.js"
     },

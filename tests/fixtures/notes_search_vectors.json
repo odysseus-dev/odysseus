@@ -1,0 +1,26 @@
+{
+  "tokens": [
+    {"name": "stopwords dropped", "query": "the note list", "tokens": []},
+    {"name": "plural s removed", "query": "recipes", "tokens": ["recipe"]},
+    {"name": "ies becomes y", "query": "cherries", "tokens": ["cherry"]},
+    {"name": "ss kept", "query": "class", "tokens": ["class"]},
+    {"name": "short words kept", "query": "is us", "tokens": ["is", "us"]},
+    {"name": "case and punctuation", "query": "Milk, EGGS!", "tokens": ["milk", "egg"]}
+  ],
+  "matches": [
+    {"name": "empty query matches", "query": "  ", "note": {"title": "Milk"}, "match": true},
+    {"name": "phrase substring", "query": "weekly review", "note": {"title": "Plan: weekly review"}, "match": true},
+    {"name": "case-insensitive", "query": "Milk", "note": {"title": "MILK"}, "match": true},
+    {"name": "words in any order", "query": "milk bread", "note": {"content": "bread and milk"}, "match": true},
+    {"name": "partial word while typing", "query": "lisb", "note": {"title": "Lisbon"}, "match": true},
+    {"name": "plural query, singular text", "query": "recipes", "note": {"content": "recipe ideas"}, "match": true},
+    {"name": "ies query, y text", "query": "cherries", "note": {"content": "cherry pie"}, "match": true},
+    {"name": "plural in query, singular in title", "query": "shopping lists", "note": {"title": "Shopping list"}, "match": true},
+    {"name": "label is searched", "query": "work", "note": {"label": "work"}, "match": true},
+    {"name": "checklist item text is searched", "query": "eggs", "note": {"items": [{"text": "buy eggs", "checked": false}]}, "match": true},
+    {"name": "checklist checked flag is not searched", "query": "checked", "note": {"items": [{"text": "buy eggs", "checked": false}]}, "match": false},
+    {"name": "no shared word", "query": "dentist", "note": {"title": "Milk", "content": "two liters"}, "match": false},
+    {"name": "one of two words is not enough", "query": "milk dentist", "note": {"content": "milk"}, "match": false},
+    {"name": "stopword-only query does not match everything", "query": "the", "note": {"title": "Milk"}, "match": false}
+  ]
+}
