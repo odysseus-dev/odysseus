@@ -87,3 +87,17 @@ def test_the_hidden_answer_stops_at_its_first_token():
     turn = ["POST /api/chat_stream", "POST /api/chat/stop/s1"]
     assert calls == ["POST /api/session", *turn, *turn, "DELETE /api/session/s1"]
     assert read == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ajax", [True, False])
+async def test_only_an_ajax_warm_up_reads_the_tools_a_normal_chat_is_sent(monkeypatch, ajax):
+    import routes.chat_routes as chat_routes
+    from tests.test_chat_stream_requested_disabled_tools import _agent_disabled_tools
+
+    monkeypatch.setattr(chat_routes, "is_ajax_model", lambda model: ajax)
+    normal, _ = await _agent_disabled_tools(monkeypatch)
+    hidden, _ = await _agent_disabled_tools(monkeypatch, form={"incognito": "true"})
+    warm, _ = await _agent_disabled_tools(monkeypatch, form={"incognito": "true", "warm_up": "true"})
+    assert {"manage_memory", "search_chats"} <= hidden - normal
+    assert warm == (normal if ajax else hidden)
