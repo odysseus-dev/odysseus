@@ -737,26 +737,31 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                     f"{f' (requested: {tool_name})' if tool_name else ''}. "
                     "Disabled tools are an admin policy: ask the user to turn the tool "
                     "back on in Settings > Agent Tools. You can still disable tools "
-                    "(disable_tool) or list the current state (list_tools)."
+                    "(toggle_tool) or list the current state (list_tools)."
                 ),
                 "exit_code": 1,
             }
 
-        elif action in ("disable_tool", "list_tools"):
+        elif action in ("toggle_tool", "disable_tool", "list_tools"):
             # Tool-toggle actions. These edit settings.json:disabled_tools
             # (the global list read on every chat request) rather than
             # prefs.json. Friendly aliases accepted: "shell" -> "bash",
             # "search" -> "web_search", "browser" -> browser tools,
             # "documents" -> the document tool set, "memory" ->
-            # manage_memory, etc. Only disable_tool mutates: see the
+            # manage_memory, etc. Only turning a tool off mutates: see the
             # enable_tool branch above for why the agent can never widen
-            # the denylist.
+            # the denylist. disable_tool is toggle_tool with state "off". It is
+            # no longer offered: without a way to say "on", models answered
+            # "turn on web search" with disable_tool.
             from src.settings import get_setting, save_settings, load_settings
             _ALIASES = {
                 "shell": ["bash"],
+                "shell access": ["bash"],
                 "terminal": ["bash"],
                 "search": ["web_search", "web_fetch"],
                 "web": ["web_search", "web_fetch"],
+                "web search": ["web_search", "web_fetch"],
+                "websearch": ["web_search", "web_fetch"],
                 "browser": ["builtin_browser", "private_browser"],
                 "documents": ["create_document", "edit_document", "update_document", "suggest_document"],
                 "doc": ["create_document", "edit_document", "update_document", "suggest_document"],
@@ -794,7 +799,80 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             tool_name = (args.get("tool") or args.get("name") or "").strip().lower()
             if not tool_name:
                 return {"error": "tool name required (e.g. 'shell', 'search', 'bash')", "exit_code": 1}
-            targets = _ALIASES.get(tool_name, [tool_name])
+            normalized_tool = re.sub(r"[\s-]+", " ", tool_name)
+            targets = _ALIASES.get(tool_name) or _ALIASES.get(normalized_tool) or [tool_name]
+
+            raw_state = args.get("state")
+            if action == "disable_tool":
+                if raw_state is None or (isinstance(raw_state, str) and not raw_state.strip()):
+                    state = "off"
+                elif isinstance(raw_state, str) and raw_state.strip().lower() == "off":
+                    state = "off"
+                elif isinstance(raw_state, str) and raw_state.strip().lower() == "on":
+                    return {
+                        "error": (
+                            "disable_tool only turns tools off; use toggle_tool with state='on' "
+                            "to tell the user where to turn a tool on (nothing was changed)"
+                        ),
+                        "exit_code": 1,
+                    }
+                else:
+                    return {
+                        "error": "disable_tool only accepts state='off' (or omitted); nothing was changed",
+                        "exit_code": 1,
+                    }
+            else:
+                state = raw_state.strip().lower() if isinstance(raw_state, str) else ""
+            if state not in ("on", "off"):
+                return {"error": "state is required: 'on' or 'off', whichever the user asked for", "exit_code": 1}
+            if state == "on":
+                from src.tool_policy import WEB_ACCESS_TOOL_NAMES, known_tool_names
+                from src.tool_security import email_tool_policy_names
+
+                target_set = set(targets)
+                for target in list(target_set):
+                    target_set.update(email_tool_policy_names(target))
+                if normalized_tool == "research":
+                    button = None
+                elif target_set & WEB_ACCESS_TOOL_NAMES:
+                    button = "Web search"
+                elif "bash" in target_set:
+                    button = "Shell access"
+                else:
+                    button = None
+                disabled_set = set(get_setting("disabled_tools", []) or [])
+                if target_set & disabled_set:
+                    where = (f"Nothing was changed, only the user can turn a tool on. {tool_name} is turned off "
+                             "for every chat. Tell the user to turn it on here, and include this link exactly: "
+                             "[Open Built-in Tools](#settings-tools--builtin-tools)")
+                    if button:
+                        where += f" In each chat the {button} button at the message box has to be on too."
+                elif button:
+                    where = ("Not possible from chat, nothing was changed. The user turns it on with the "
+                             f"{button} button at the message box. Tell them to press it.")
+                else:
+                    known_tools = set(known_tool_names()) | BUILTIN_EMAIL_TOOLS | {"builtin_browser"}
+                    def _is_qualified_mcp_tool(name: str) -> bool:
+                        parts = name.split("__", 2)
+                        return len(parts) == 3 and parts[0] == "mcp" and all(parts[1:])
+
+                    recognized = (
+                        tool_name in _ALIASES
+                        or normalized_tool in _ALIASES
+                        or bool(target_set & known_tools)
+                        or any(_is_qualified_mcp_tool(target) for target in targets)
+                    )
+                    if not recognized:
+                        return {
+                            "error": (
+                                f"Unknown tool '{tool_name}'. Nothing was changed. "
+                                "Use action='list_tools' to see disabled tools or pass a known tool name/alias."
+                            ),
+                            "exit_code": 1,
+                        }
+                    return {"response": f"Nothing was changed: {tool_name} is not turned off in Settings.",
+                            "exit_code": 0}
+                return {"error": where, "exit_code": 1}
 
             from src.settings import held_native_authority_enabled
 
