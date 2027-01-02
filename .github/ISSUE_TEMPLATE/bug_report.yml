@@ -25,6 +25,8 @@ body:
           required: true
         - label: I am running the latest code from the `dev` branch (the default branch you get on clone, where fixes land first) and the bug still reproduces there. Please `git pull` the latest `dev` before filing.
           required: true
+        - label: This is a bug in Odysseus itself — not an error returned by my model backend (Ollama, vLLM, OpenAI, Anthropic, etc.), my API provider, or my local configuration.
+          required: true
 
   - type: input
     id: revision
