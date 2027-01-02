@@ -6,6 +6,8 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
+from .ocr_layout import reading_text
+
 _OCR_QUERY_RE = re.compile(r"(?:\b(?:ocr|text|words?|labels?|numbers?|numbered|subtitle|receipt)\b|文字|文本|字幕|编号|数字|标签|票据)", re.I)
 _NUMERIC_QUERY_RE = re.compile(r"(?:\b(?:numbers?|numbered|digits?)\b|编号|数字)", re.I)
 
@@ -26,7 +28,7 @@ def _engine():
 def extract_image_text(path: Path, *, include_layout: bool = False, numeric_only: bool = False,
                        min_confidence: float = 0.5, max_results: int = 512) -> dict:
     result = _engine()(str(path))
-    lines, accepted = [], 0
+    lines, kept, accepted = [], [], 0
     boxes = [] if result.boxes is None else result.boxes
     texts = [] if result.txts is None else result.txts
     scores = [] if result.scores is None else result.scores
@@ -42,5 +44,7 @@ def extract_image_text(path: Path, *, include_layout: bool = False, numeric_only
         if include_layout:
             line["box"] = points
         lines.append(line)
+        kept.append((text, box))
     return {"legend": {"t": "text", "p": "confidence", "xy": "pixel center"}, "count": accepted,
-            "returned": len(lines), "truncated": accepted > len(lines), "lines": lines}
+            "returned": len(lines), "truncated": accepted > len(lines), "lines": lines,
+            "text": reading_text(kept)}

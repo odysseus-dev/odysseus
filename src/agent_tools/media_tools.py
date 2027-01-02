@@ -526,6 +526,8 @@ class ExtractTextTool:
                 evidence = await asyncio.to_thread(_extract_pdf_pages)
             else:
                 evidence = await asyncio.to_thread(extract_image_text, path, include_layout=bool(args.get("include_layout", False)), numeric_only=mode == "numbers", min_confidence=minimum, max_results=maximum)
+                # The lines already carry this text with its positions.
+                evidence.pop("text", None)
         except Exception as exc:
             return {"error": f"extract_text failed: {exc}", "exit_code": 1}
         return {"output": json.dumps(evidence, ensure_ascii=False, separators=(",", ":")), "exit_code": 0, "ocr": evidence}
