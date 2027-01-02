@@ -68,7 +68,9 @@ psycopg2-binary
 
 # Local OCR for screenshots, scans, labels, and coordinate-grounded text extraction.
 rapidocr==3.10.1
-onnxruntime>=1.32.0,<2
+onnxruntime>=1.32.0,<2; sys_platform != "darwin" or platform_machine != "x86_64"
+# 1.23.2 is the last release with Intel Mac wheels. It has none for Python 3.14.
+onnxruntime==1.23.2; sys_platform == "darwin" and platform_machine == "x86_64"
 
 # Local speech-to-text via faster-whisper, for the agent's transcribe_media
 # tool. Runs on CPU out of the box (CTranslate2 backend, no torch needed).

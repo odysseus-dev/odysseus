@@ -124,6 +124,19 @@ expose this port directly to the public internet. To build a clickable app wrapp
 ./build-macos-app.sh
 ```
 
+### Intel Mac
+Follow [Native Linux / macOS](#native-linux--macos) or, with Homebrew installed,
+run `./start-macos.sh`. Two things differ from Apple Silicon:
+
+- **Use Python 3.11.5 to 3.13.** There is no ONNX Runtime for Intel Macs on
+  Python 3.14, so `pip install -r requirements.txt` stops there. Intel Macs get
+  version 1.23.2, the last one built for them.
+- **Local models run on the CPU only.** Ajax works but starts slowly, because it
+  reads about 20,000 tokens of tools before the first answer. On a 2-core
+  i5-7360U with 16 GB RAM the first message took about an hour and the next one
+  in the same chat about a minute. For everyday use, connect an API or a model
+  server on another computer.
+
 <details>
 <summary>Cookbook, GPU, Ollama, and troubleshooting notes</summary>
 

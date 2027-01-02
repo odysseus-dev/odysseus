@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 from src.agent_tools import media_tools
 
@@ -39,6 +40,25 @@ def test_file_readers_and_speech_to_text_are_in_every_install():
         assert any(line.lower().startswith(package) for line in core), package
         assert all(not line.lower().startswith(package) for line in optional), package
     assert "av==18.1.1" in core
+
+
+@pytest.mark.parametrize("system, machine, version", [
+    ("darwin", "x86_64", "1.23.2"), ("darwin", "arm64", "1.32.0"), ("linux", "x86_64", "1.32.0"), ("win32", "AMD64", "1.32.0"),
+])
+def test_every_platform_gets_one_onnxruntime_it_has_wheels_for(system, machine, version):
+    reqs = [Requirement(line) for line in _requirement_lines("requirements.txt")]
+    wanted = [
+        r for r in reqs
+        if r.name.lower() == "onnxruntime"
+        and (r.marker is None or r.marker.evaluate({"sys_platform": system, "platform_machine": machine}))
+    ]
+    assert len(wanted) == 1 and wanted[0].specifier.contains(version)
+
+
+def test_start_macos_caps_intel_mac_python_below_3_14():
+    start_macos = (ROOT / "start-macos.sh").read_text(encoding="utf-8")
+    assert "(3, 11, 5) <= sys.version_info < (3, 14)" in start_macos
+    assert 'cands="python3.13 python3.12 python3.11 python3"' in start_macos
 
 
 def test_core_requirements_enforce_soupsieve_floor_and_launchers_enforce_python_3_11_5():
