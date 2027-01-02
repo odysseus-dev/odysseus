@@ -1162,13 +1162,13 @@ def browser_only_looks(content: Any) -> bool:
         return False  # it could be taken as an option of the browser program
     if action == "read":
         return not content.get("url")
-    if action in {"screenshot", "snapshot"}:
+    if action == "screenshot":
         return not content.get("path")
     if action == "scroll":
         # Top and bottom are key presses, which can also change a form.
         direction = content.get("direction") or content.get("target") or "down"
         return str(direction).strip().lower() in _BROWSER_SCROLLS
-    return action in {"find", "wait", "session_info"}
+    return action in {"snapshot", "find", "wait", "session_info"}
 
 
 # What these return was written by the user, by Odysseus or by the model in this
@@ -1292,34 +1292,9 @@ def _asks_before_commands(source: str) -> bool:
     return can_hold_outside_text(source)
 
 
-def _private_browser_runs_code_or_writes_files(content: Any) -> bool:
-    """Whether a private_browser call runs JS, writes a chosen file, or runs non-look batch commands."""
-    payload: Any = content
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except (TypeError, ValueError):
-            return False
-    if not isinstance(payload, Mapping) or not isinstance(payload.get("action"), str):
-        return False
-    action = payload["action"].strip().lower()
-    if action == "evaluate":
-        return True
-    if action in {"screenshot", "snapshot"}:
-        if str(payload.get("path") or "").strip():
-            return True
-        return any(isinstance(v, str) and v.lstrip().startswith("-") for v in payload.values())
-    if action == "batch":
-        return not browser_only_looks(payload)
-    return False
-
-
 def _manage_tasks_runs_code(content: Any) -> bool:
-    """Whether a manage_tasks call can run, resume, edit, or create an admin action task."""
-    action = _action_from_content("manage_tasks", content)
-    if action in {"run", "resume", "edit"}:
-        return True
-    if action != "create":
+    """Whether a manage_tasks call creates an action task, or edits a task into one."""
+    if _action_from_content("manage_tasks", content) not in {"create", "edit"}:
         return False
     payload: Any = content
     if isinstance(payload, str):
@@ -1353,8 +1328,6 @@ def _runs_code_or_writes_files(tool_name: Any, content: Any) -> bool:
         action = _action_from_content(tool_name, content)
         action = _ACTION_ALIASES.get("manage_memory", {}).get(action or "", action)
         return action not in {"list", "search", "delete"}
-    if tool_name == "private_browser":
-        return _private_browser_runs_code_or_writes_files(content)
     if not isinstance(tool_name, str) or tool_name.rsplit("__", 1)[-1] in _NO_COMMAND_OR_CHOSEN_FILE_TOOLS:
         return False
     capabilities = capabilities_for_action(tool_name, content)

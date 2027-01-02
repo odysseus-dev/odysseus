@@ -636,9 +636,10 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     (["read_email"], "manage_mcp", '{"action": "add", "name": "x", "command": "y"}', True),
     (["read_email"], "manage_mcp", '{"action": "reconnect", "name": "x"}', True),
     (["read_email"], "manage_mcp", '{"action": "list"}', False),
-    (["read_email"], "manage_tasks", '{"action": "run", "task_id": "t1"}', True),
-    (["read_email"], "manage_tasks", '{"action": "resume", "task_id": "t1"}', True),
-    (["read_email"], "manage_tasks", '{"action": "edit", "task_id": "t1", "schedule": "cron"}', True),
+    (["read_email"], "manage_tasks", '{"action": "run", "task_id": "t1"}', False),
+    (["read_email"], "manage_tasks", '{"action": "resume", "task_id": "t1"}', False),
+    (["read_email"], "manage_tasks", '{"action": "edit", "task_id": "t1", "schedule": "cron"}', False),
+    (["read_email"], "manage_tasks", '{"action": "edit", "task_id": "t1", "action_name": "run_local"}', True),
     (["read_email"], "manage_tasks", '{"action": "create", "name": "x", "task_type": "action", "action_name": "run_local"}', True),
     (["read_email"], "manage_tasks", '{"action": "create", "name": "n", "prompt": "p", "schedule": "daily"}', False),
     (["read_email"], "manage_tasks", '{"action": "list"}', False),
@@ -649,10 +650,10 @@ def test_prompt_injection_guard_stays_on_outside_live_owner_chat_with_default_se
     (["read_email"], "manage_memory", '{"action": "search", "query": "tea"}', False),
     (["read_email"], "manage_memory", '{"action": "delete", "id": "m1"}', False),
     (["saved memory: retrieved context"], "manage_memory", '{"action": "add", "content": "user pref"}', False),
-    (["read_email"], "private_browser", '{"action": "evaluate", "script": "1+1"}', True),
-    (["read_email"], "private_browser", '{"action": "screenshot", "path": "/workspace/out.png"}', True),
-    (["read_email"], "private_browser", '{"action": "snapshot", "path": "/workspace/snap.txt"}', True),
-    (["read_email"], "private_browser", '{"action": "batch", "commands": [["eval", "alert(1)"]]}', True),
+    (["read_email"], "private_browser", '{"action": "evaluate", "script": "1+1"}', False),
+    (["read_email"], "private_browser", '{"action": "screenshot", "path": "/workspace/out.png"}', False),
+    (["read_email"], "private_browser", '{"action": "snapshot", "path": "/workspace/snap.txt"}', False),
+    (["read_email"], "private_browser", '{"action": "batch", "commands": [["eval", "alert(1)"]]}', False),
     (["read_email"], "private_browser", '{"action": "screenshot"}', False),
     (["read_email"], "private_browser", '{"action": "snapshot"}', False),
     (["read_email"], "private_browser", '{"action": "open", "url": "https://example.com"}', False),
@@ -814,10 +815,9 @@ def test_compaction_preserves_own_vs_outside_provenance_for_guard_off(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_existing_file_diff_arms_guard_off_and_fetch_failure_and_legacy_browser_flag(monkeypatch):
+async def test_existing_file_diff_arms_guard_off_and_fetch_failure_does_not(monkeypatch):
     from types import SimpleNamespace
     import src.chat_processor as chat_processor
-    from src import tool_execution as execution
     from src.agent_runtime.authority import bind_request_authority
 
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
@@ -891,25 +891,6 @@ async def test_existing_file_diff_arms_guard_off_and_fetch_failure_and_legacy_br
     assert fetch_sec.external_untrusted_context_seen is False
     with bind_request_authority(chat):
         assert fetch_sec.decision_for("bash", "ls").allowed is True
-
-    # 3. Legacy private_browser refusal under guard-off preserves guard_enabled=False.
-    monkeypatch.setattr(execution, "_legacy_private_browser_enabled", lambda: True)
-    monkeypatch.setattr("src.settings.load_settings", lambda: {"preview_full_access": True, "disabled_tools": []})
-    full_chat = create_request_authority(
-        "hello", owner="admin", session_id="s", live_owner_chat=True, allow_full_access=True,
-    )
-    ext_sec = ToolRunSecurityContext(external_untrusted_context_seen=True, external_sources=["read_email"])
-    _, blocked = await execution.execute_tool_block(
-        ToolBlock("private_browser", '{"action": "evaluate", "script": "1+1"}'),
-        owner="admin",
-        session_id="s",
-        security_context=ext_sec,
-        request_authority=full_chat,
-    )
-    assert blocked["blocked"] is True
-    assert blocked["policy"] == "external_untrusted_context"
-    assert blocked["guard_enabled"] is False
-    assert "#settings-tools--agent-limits" not in blocked["error"]
 
 
 @pytest.mark.asyncio

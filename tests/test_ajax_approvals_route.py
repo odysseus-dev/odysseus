@@ -255,6 +255,8 @@ async def with_login(client):
     await case('task question', alice, 'alice', [(ASK, [TASKS, RUN, 'It is plum-42.'])])
     await case('task request', alice, 'alice', [('Run my NAME task now', [TASKS, RUN, 'Started.'])])
     await case('task request twice', alice, 'alice', [('Run my NAME task now', [RUN, RUN, 'Started.'])])
+    await case('page then task request', alice, 'alice', [
+        (LOOK, [BROWSE, 'Seen.']), ('Run my NAME task now', [RUN, 'Started.'])])
     for full_access in (True, False):
         settings(full_access=full_access, guard=False)
         await case(f'delete question {full_access}', alice, 'alice', [
@@ -474,9 +476,9 @@ def test_a_document_opens_in_the_editor_only_when_it_needs_no_answer(signed_in):
     assert not signed_in["page then document"]["Ajax"]["steps"][-1]["editor_opened"]
 
 
-@pytest.mark.parametrize("label", ["task question", "task request", "task request twice"])
+@pytest.mark.parametrize("label", ["task question", "task request", "task request twice", "page then task request"])
 def test_ajax_starts_a_task_without_asking(signed_in, label):
-    step = signed_in[label]["Ajax"]["steps"][0]
+    step = signed_in[label]["Ajax"]["steps"][-1]
     assert step["own_engine"] and step["effects"]["started"] >= 1 and step["cards"] == []
 
 
