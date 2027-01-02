@@ -7377,7 +7377,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             ).all()]
             experiment_fixture_ids = frozenset(row['id'] for row in fixture_rows)
     event_note = ''
-    if _full_access_contract.permits('manage_calendar'):
+    if _full_access_contract and _full_access_contract.permits('manage_calendar'):
         from src.event_facts import event_fact
         try:
             event_note = await event_fact(direct_user_text, owner)
