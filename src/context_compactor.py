@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Dict, List, Optional
 
+from src.generation_budget import parse_context_error
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
@@ -107,6 +108,73 @@ def prune_multimodal_images(
             ]
         pruned.append(cloned)
     return pruned
+
+
+REFUSED_IMAGE_STATUSES = frozenset({400, 404, 413, 415, 422, 500})
+# The word on its own, not inside "provision" or in a model's name such as qwen-vision or llama3.2:vision.
+_IMAGE_REFUSAL = re.compile(
+    r"(?<![\w/-])image/\w"
+    r"|(?<![\w/:.-])(?:images?|vision|multi-?modal)(?![\w/-]|[.:]\w)"
+    r"|(?<![\w/-])image_url(?![\w/-]|:\w)"
+    r"|content must be a string"
+    r"|unmarshal array into [^\n]{0,120} of type string", re.I)  # text only: Groq, Ollama behind a proxy
+_OTHER_REFUSAL = re.compile(r"unsupported parameter|reasoning_effort|not found|does not exist", re.I)
+# What a turn leaves behind when the server refused its request, alone or after a partial answer.
+_REFUSED_TURN = re.compile(r"(?:\A|\n\n)\[(?:Agent|Response) stopped: Model request failed")
+
+
+def is_refused_image(status: Optional[int], text: str) -> bool:
+    """Most servers refuse an image with 400, OpenRouter with 404, llama.cpp with 500."""
+    if status not in REFUSED_IMAGE_STATUSES:
+        return False
+    sample = (text or "")[:4096]
+    if status == 500:  # any crash has this status too
+        return "image input is not supported" in sample.lower()
+    return (_IMAGE_REFUSAL.search(sample) is not None
+            and _OTHER_REFUSAL.search(sample) is None and parse_context_error(sample) is None)
+
+
+def without_refused_images(messages: List[Dict]) -> List[List[Dict]]:
+    """Versions of *messages* to try in turn when the server refuses an image.
+
+    It does not say which one it was. So first leave out those that never got an
+    answer, then all before the newest user message. That message keeps its own.
+    """
+    messages = list(messages or [])
+    newest = _current_request_index(messages) or 0
+    versions = [messages]
+    for every in (False, True):
+        kept = []
+        for idx, message in enumerate(messages[:newest]):
+            kept.append(message)
+            content = message.get("content")
+            if message.get("role") != "user" or not isinstance(content, list):
+                continue
+            parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _MULTIMODAL_IMAGE_TYPES)]
+            is_direct = _is_direct_user_message(message)
+            no_answer = False
+            failed = False
+            if is_direct:
+                reply = None
+                for candidate in messages[idx + 1:newest + 1]:
+                    if candidate.get("role") == "user" and not _is_direct_user_message(candidate):
+                        continue
+                    reply = candidate
+                    break
+                no_answer = reply is None or _is_direct_user_message(reply)
+                failed = no_answer or bool(_REFUSED_TURN.search(_content_as_text(reply.get("content"))))
+            if len(parts) == len(content) or not (every or failed):
+                continue
+            parts.append({"type": "text", "text": "[You cannot see this image. The model server did not accept it.]"})
+            if all(isinstance(p, dict) and p.get("type") == "text" for p in parts):
+                parts = "\n".join(str(p.get("text") or "") for p in parts)  # text-only servers want a string
+            kept[-1] = {**message, "content": parts}
+            if no_answer:  # else a small model answers the open question with an invented image
+                kept.append({"role": "assistant", "content": "I could not see this image. The model server did not accept it."})
+        kept += messages[newest:]
+        if kept != versions[-1]:
+            versions.append(kept)
+    return versions[1:]
 
 
 COMPACT_THRESHOLD = 0.85  # Trigger compaction at 85% of context window

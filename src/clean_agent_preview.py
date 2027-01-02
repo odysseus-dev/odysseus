@@ -25,8 +25,11 @@ from urllib.parse import urlsplit
 import jsonschema
 
 from src.context_compactor import (
+    REFUSED_IMAGE_STATUSES,
+    is_refused_image,
     prune_multimodal_images,
     trim_for_context,
+    without_refused_images,
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
@@ -6878,7 +6881,7 @@ async def preview_model_response(
     client, endpoint_url, headers, request, recovery,
     omit_max_tokens=False,
 ):
-    """Recover only provider-proven, pre-content context rejection.
+    """Recover only provider-proven, pre-content rejection of the context size or an image.
 
     Share the regular runtime's budgeting and native-call sanitization. Never
     retry a started stream or dispatch tools here. Learned limits apply to the
@@ -6889,6 +6892,9 @@ async def preview_model_response(
         estimate_tool_schema_tokens, fit_output_token_budget, plan_context_recovery,
     )
     transport_attempts = 0
+    # A refused image stays in the chat, and every round starts from the whole chat again.
+    versions = [request['messages'], *without_refused_images(request['messages'])]
+    request['messages'] = versions[min(recovery.get('refused_images', 0), len(versions) - 1)]
     while True:
         # A provider-stated limit learned this turn overrides the window
         # resolved at turn preparation.
@@ -6921,8 +6927,18 @@ async def preview_model_response(
             async with client.stream(
                 'POST', endpoint_url, headers=headers or {}, json=provider_request,
             ) as response:
-                if (getattr(response, 'status_code', 200) in (400, 413)
-                        and recovery.get('attempts', 0) < 2):
+                status = getattr(response, 'status_code', 200)
+                fewer = recovery.get('refused_images', 0) + 1
+                if status in REFUSED_IMAGE_STATUSES and fewer < len(versions) and recovery.get('attempts', 0) < 2:
+                    await response.aread()
+                    if is_refused_image(status, response.text):
+                        logging.getLogger(__name__).warning(
+                            'Provider refused an image; retrying with fewer earlier ones')
+                        recovery['attempts'] = recovery.get('attempts', 0) + 1
+                        recovery['refused_images'] = fewer
+                        request['messages'] = versions[fewer]
+                        continue
+                if status in (400, 413) and recovery.get('attempts', 0) < 2:
                     await response.aread()
                     logging.getLogger(__name__).warning(
                         'Provider rejected clean preview request status=%s detail=%s',
@@ -6934,8 +6950,9 @@ async def preview_model_response(
                         requested_max_tokens=request['max_tokens'])
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
+                        recovery['context_attempts'] = recovery.get('context_attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
-                        recovery['scale'] = 1 if recovery['attempts'] == 1 else 0.7
+                        recovery['scale'] = 1 if recovery['context_attempts'] == 1 else 0.7
                         # A known input window lets us trim evidence instead of
                         # starving synthesis to a single token. Only output-only
                         # rejections without a window need the reduced allowance.
@@ -7873,11 +7890,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'elapsed_seconds': round(artifact_research_elapsed, 3),
                         'completion_reserve_seconds': artifact_completion_reserve_seconds,
                     })
-                request_messages = provider_request_messages(
-                    prune_multimodal_images(
+                request_messages = [
+                    dict(message)
+                    for message in prune_multimodal_images(
                         keep_recent_image_turns(history, keep=2), max_images=3
                     )
-                )
+                ]
                 if withheld_email_writers and any(
                         canonical(str(e.get('tool') or '')) in _EMAIL_LOOKUP_TOOL_NAMES for e in executions):
                     # "Reply to Anna" names no email; looking in the mailbox shows that it is about one.
@@ -8016,7 +8034,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     request['max_tokens'] = min(round_max_tokens, 256)
                     omit_max_tokens_this_round = False
                     request['messages'] = [*request['messages'], {
-                        'role': 'user', 'content':
+                        'role': 'user', '_harness_control': True, 'content':
                         'The editor operation has returned its result. Briefly confirm only '
                         'what succeeded. Suggestions are pending review, not applied edits. '
                         'Do not repeat the document or a list of corrections, issue more calls, '

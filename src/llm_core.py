@@ -4490,6 +4490,10 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
 
             reasoning_retry = (_d13_submission is None and _detect_provider(url) == "openrouter"
                                and _normalize_thinking_mode(thinking_mode) == "off")
+            # A refused image stays in the chat. Without this, every later message fails because of it.
+            from src.context_compactor import is_refused_image, without_refused_images
+
+            fewer_images = [] if _d13_submission is not None else without_refused_images(messages)
             while True:
                 # Every provider attempt is a new outbound request for the
                 # admitted account, including a pre-content retry.
@@ -4518,6 +4522,13 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                     **strict_options,
                 )) as stream:
                     async for chunk in stream:
+                        if (fewer_images and not emitted and chunk.startswith("event: error")
+                                and _stream_error_fallback_override(chunk) is not False
+                                and is_refused_image(_stream_error_status(chunk), _stream_error_text(chunk))
+                                and (retry is None or retry.next_delay(None) is not None)):
+                            logger.warning("model=%s refused an image; retrying with fewer earlier ones", model)
+                            messages, delay = fewer_images.pop(0), 0
+                            break
                         if attempt and not emitted and chunk.startswith("event: error"):
                             if attempt.get("mandatory_reasoning") and reasoning_retry:
                                 reasoning_retry = False
