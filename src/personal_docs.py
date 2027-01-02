@@ -311,7 +311,9 @@ class PersonalDocsManager:
             # Refresh the local index to include the new directory
             self.refresh_index()
         else:
+            # Its files may have changed since, so the listing is read again.
             logger.info(f"Directory already indexed: {directory}")
+            self.refresh_index()
 
     def remove_directory(self, directory: str):
         """Remove a directory from the tracking list."""

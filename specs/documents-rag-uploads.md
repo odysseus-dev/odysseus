@@ -98,7 +98,7 @@ Office/EPUB attachment extraction is optional and MarkItDown-backed for `.docx`,
 
 `src.personal_docs.PersonalDocsManager` owns personal-directory indexing and keyword retrieval.
 
-`src.rag_vector.VectorRAG` owns Chroma/embedding-backed indexing and owner-filtered retrieval. Chunk ids are owner-scoped so byte-identical chunks from different owners do not suppress each other. `src.rag_singleton` owns lazy initialization, retry throttling, and reset behavior.
+`src.rag_vector.VectorRAG` owns Chroma/embedding-backed indexing and owner-filtered retrieval. Chunk ids are scoped to the owner and the source file, so byte-identical chunks from different owners or files do not suppress each other. Indexing a directory again deletes the owner's chunks of changed and deleted files, after the new chunks are stored; a file that could not be read or stored keeps its old ones. Search returns one row for a chunk that several files of one owner hold. `src.rag_singleton` owns lazy initialization, retry throttling, and reset behavior.
 
 `routes/personal_routes.py` owns the three routes behind the `/rag` slash commands: list, add a directory, and remove a directory. All three are admin-gated, directory paths are confined to `data/personal_docs`, and indexing runs in a worker thread so traversal/extraction does not block the async event loop. Earlier releases could also upload files into `data/personal_uploads/<owner>`. Those files stay indexed, move along when an account is renamed, and an admin can take their own folder out of the index with `/rag remove <folder>`; the files themselves stay on disk.
 
