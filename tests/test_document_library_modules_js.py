@@ -243,7 +243,25 @@ def test_document_library_all_tabs_lifecycle_and_security_in_browser():
         const reopenedSelectActive = document.getElementById('doclib-select-btn')?.classList.contains('active');
         library.closeLibrary();
 
+        // Reopen before the outgoing animation ends, then simulate a swipe dismissal.
+        const fetchLibrary = window.fetch;
+        let finishOld;
+        window.fetch = (input, init) => String(input).startsWith('/api/documents/library')
+          ? new Promise(resolve => { finishOld = resolve; })
+          : fetchLibrary(input, init);
+        library.openLibrary();
+        const rapidModalCount = document.querySelectorAll('#doclib-modal').length;
+        document.getElementById('doclib-modal').classList.add('hidden');
+        window.fetch = fetchLibrary;
+        library.openLibrary();
+        await new Promise(r => requestAnimationFrame(r));
+        finishOld(new Response(JSON.stringify({ documents: [], total: 0, languages: {} })));
+        await new Promise(r => requestAnimationFrame(r));
+        const cardsAfterSwipe = document.querySelectorAll('#doclib-grid .doclib-card').length;
+        library.closeLibrary();
+
         return {
+          rapidModalCount, cardsAfterSwipe,
           initialCardCount,
           loadMoreText,
           xssInjectedImg,
@@ -282,6 +300,8 @@ def test_document_library_all_tabs_lifecycle_and_security_in_browser():
     assert payload["pageErrors"] == []
     assert payload["consoleErrors"] == []
     r = payload["result"]
+    assert r["rapidModalCount"] == 1
+    assert r["cardsAfterSwipe"] == 20
     assert r["initialCardCount"] == 20
     assert r["loadMoreText"] == "Load more (20 of 22)"
     assert r["xssInjectedImg"] == 0

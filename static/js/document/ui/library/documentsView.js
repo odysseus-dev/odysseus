@@ -67,6 +67,9 @@ export function createDocumentsView(deps) {
   let _sort = 'recent';
   let _search = '';
   let _archivedView = false;
+  let _requestId = 0;
+  let _loadState = 'loading';
+  let _closed = false;
 
   const _searchDebounce = debounceTrailing((input) => {
     _search = input.value.trim();
@@ -77,6 +80,7 @@ export function createDocumentsView(deps) {
     getApiBase,
     getDocsList: () => _docs,
     isArchivedView: () => _archivedView,
+    isClosed: () => _closed,
     renderGrid: () => renderGrid(),
     fetchDocuments: (append) => fetchDocuments(append),
     importDocument: (doc, opts) => actions.importDocument(doc, opts),
@@ -92,6 +96,9 @@ export function createDocumentsView(deps) {
   }
 
   function resetForOpen() {
+    _closed = false;
+    _loadState = 'loading';
+    _requestId++;
     selection.reset();
     _search = '';
     _activeLanguage = null;
@@ -102,6 +109,7 @@ export function createDocumentsView(deps) {
   }
 
   function cleanupOnClose() {
+    _closed = true;
     selection.reset();
     _searchDebounce.cancel();
   }
@@ -132,6 +140,10 @@ export function createDocumentsView(deps) {
   }
 
   async function fetchDocuments(append) {
+    if (_closed || (append && _loadState !== 'ready')) return;
+    _loadState = 'loading';
+    const requestId = ++_requestId;
+    if (!_docs.length) renderGrid();
     if (!append) _offset = 0;
     const params = new URLSearchParams({
       sort: _sort,
@@ -146,6 +158,9 @@ export function createDocumentsView(deps) {
       const res = await fetch(`${_apiBase()}/api/documents/library?${params}`);
       if (!res.ok) throw new Error(res.statusText);
       const data = await res.json();
+      if (_closed || requestId !== _requestId) return;
+      if (!Array.isArray(data?.documents)) throw new Error('Invalid document list');
+      _loadState = 'ready';
 
       if (append) {
         _docs = _docs.concat(data.documents);
@@ -154,7 +169,9 @@ export function createDocumentsView(deps) {
         _visibleLimit = 20;
       }
       _total = data.total;
-      _languages = data.languages;
+      _languages = data.languages || {};
+      const all = document.getElementById('doclib-select-all');
+      if (all) all.checked = _docs.length > 0 && _docs.every(doc => selection.has(doc.id));
       _sessionCount = data.session_count;
 
       renderStats();
@@ -162,7 +179,15 @@ export function createDocumentsView(deps) {
       renderGrid();
       renderLoadMore();
     } catch (e) {
+      if (_closed || requestId !== _requestId) return;
       console.error('Library fetch error:', e);
+      if (append) {
+        _loadState = 'ready';
+        uiModule?.showToast('Could not load more documents. Please try again.');
+        return;
+      }
+      _loadState = 'error';
+      renderGrid();
     }
   }
 
@@ -211,6 +236,7 @@ export function createDocumentsView(deps) {
   }
 
   function removeDocumentFromState(docId) {
+    if (_closed) return;
     const removed = _docs.find(d => String(d.id) === String(docId));
     _docs = _docs.filter(d => String(d.id) !== String(docId));
     selection.remove(docId);
@@ -232,11 +258,13 @@ export function createDocumentsView(deps) {
   }
 
   function renderLoadMore() {
+    if (_closed) return;
     const legacy = document.getElementById('doclib-load-more');
     if (legacy) legacy.style.display = 'none';
   }
 
   function renderGrid() {
+    if (_closed) return;
     const grid = document.getElementById('doclib-grid');
     if (!grid) return;
     document.querySelectorAll('.doclib-card-dropdown').forEach(dismissOrRemove);
@@ -245,8 +273,30 @@ export function createDocumentsView(deps) {
       grid.parentElement.querySelectorAll(':scope > .doclib-inline-load-more').forEach(b => b.remove());
     }
 
+    if (_loadState === 'error') {
+      const message = document.createElement('div');
+      message.className = 'lib-loading-row';
+      message.style.color = 'var(--fg)';
+      message.setAttribute('role', 'status');
+      message.textContent = _docs.length
+        ? 'Refresh failed. Showing previous results.'
+        : 'Could not load documents.';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'memory-toolbar-btn';
+      retry.textContent = 'Retry';
+      retry.addEventListener('click', () => {
+        retry.disabled = true;
+        fetchDocuments(false);
+      });
+      message.appendChild(retry);
+      grid.appendChild(message);
+      if (!_docs.length) return;
+    }
     if (_docs.length === 0) {
-      if (_search || _activeLanguage) {
+      if (_loadState === 'loading') {
+        grid.appendChild(spinnerModule.createLoadingRow());
+      } else if (_search || _activeLanguage) {
         grid.innerHTML = '<div class="doclib-empty">No documents match your search.</div>';
       } else {
         const impIco = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin:0 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
@@ -273,12 +323,13 @@ export function createDocumentsView(deps) {
     }
 
     const shownCount = shown.length;
-    if (shownCount < _total) {
+    if (shownCount < _total && _loadState !== 'error') {
       const btn = document.createElement('button');
       btn.className = 'doclib-load-more doclib-inline-load-more';
       btn.id = 'doclib-docs-load-more';
       btn.textContent = `Load more (${shownCount} of ${_total})`;
       btn.addEventListener('click', async () => {
+        if (_loadState !== 'ready') return;
         _visibleLimit += 20;
         if (_visibleLimit > _docs.length && _docs.length < _total) {
           _offset = _docs.length;

@@ -24,6 +24,7 @@ const _selectedIds = new Set(options.selected ? ['first', 'second'] : []);
 const calls = [], notices = [];
 let confirmation, exits = 0, refreshes = 0;
 const _apiBase = () => '';
+const isClosed = () => false;
 const document = {querySelector: () => null};
 const CSS = {escape: value => value};
 const console = {warn() {}, error() {}};
