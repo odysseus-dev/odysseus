@@ -649,6 +649,10 @@ async def stream_execution(options, profile):
                 or options.get('_parent_run_id') != invocation.parent_journal_invocation_id):
             raise RunValidationError('Teacher execution requires an admitted child invocation')
         check_supported(options)
+        from src.first_prompt_warm_up import warming_up
+        if warming_up.get():
+            yield 'data: [DONE]\n\n'
+            return
         from .model_tool_surface import _configured_model_tool_surface_raw
 
         tool_mode = _configured_model_tool_surface_raw(
