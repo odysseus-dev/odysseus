@@ -171,6 +171,12 @@
     "tests/turnRendering.test.mjs": [
       "tests/test_turn_rendering_js.py"
     ],
+    "tests/whatsappBridgeSession.test.mjs": [
+      "tests/test_whatsapp_bridge_js.py"
+    ],
+    "tests/whatsappWindow.test.mjs": [
+      "tests/test_whatsapp_bridge_js.py"
+    ],
     "tests/helpers/test_shared_download_timing.mjs": [
       "tests/test_settings_shell_js_behavior.py"
     ],

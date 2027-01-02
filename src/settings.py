@@ -263,6 +263,8 @@ DEFAULT_FEATURES = {
     "rag": True,
     "sensitive_filter": True,
     "gallery": True,
+    # Uses an unofficial library: WhatsApp may restrict the account.
+    "whatsapp": False,
 }
 
 

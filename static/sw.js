@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1235-browser-chat';
+const CACHE_NAME = 'odysseus-v1236-whatsapp';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -59,6 +59,7 @@ const PRECACHE = [
   '/static/css/15-notes.css?v=20270102browserchat1',
   '/static/css/16-calendar.css?v=20270102browserchat1',
   '/static/css/17-research.css?v=20270102browserchat1',
+  '/static/css/18-whatsapp.css?v=20270102browserchat1',
   '/static/css/documents-gallery-editor.css?v=20270102browserchat1',
   '/static/css/email-calendar-notes-tasks.css?v=20270102browserchat1',
   '/static/css/cookbook-research-memory-settings.css?v=20270102browserchat1',
@@ -244,6 +245,7 @@ const PRECACHE = [
   '/static/js/settings/peek.js',
   '/static/js/settings/registry.js',
   '/static/js/settings/reminders.js',
+  '/static/js/settings/whatsapp.js',
   '/static/js/settings/researchModel.js',
   '/static/js/settings/search.js',
   '/static/js/settings/searchProviders.js',
@@ -378,6 +380,17 @@ const PRECACHE = [
 // Lazily-imported panel modules (js/panels.js). Not in index.html by design;
 // precached so the panel still opens with no network.
 const PANEL_PRECACHE = [
+  // WhatsApp, imported when its window opens first.
+  '/static/js/whatsapp.js',
+  '/static/js/features/whatsapp/application/session.js',
+  '/static/js/features/whatsapp/domain/status.js',
+  '/static/js/features/whatsapp/index.js',
+  '/static/js/features/whatsapp/infrastructure/http.js',
+  '/static/js/features/whatsapp/ui/chatList.js',
+  '/static/js/features/whatsapp/ui/connectView.js',
+  '/static/js/features/whatsapp/ui/conversation.js',
+  '/static/js/features/whatsapp/ui/dom.js',
+  '/static/js/features/whatsapp/ui/panel.js',
   // Image editor — galleryEditor.js and its js/editor/ graph.
   '/static/js/galleryEditor.js?v=20261231release104',
   '/static/js/editor/ai-inpaint.js?v=20260708match1',

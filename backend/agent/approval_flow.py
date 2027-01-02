@@ -3,6 +3,7 @@ import json
 
 from src.agent_runtime.resources import NativeBackendResource, ResourceIdentityError
 from src.tool_capabilities import capabilities_for_action
+from src.whatsapp.names import SEND_TOOLS as WHATSAPP_SEND_TOOLS
 
 
 def propose_exact_operation(*, operation, authority, security, workspace, context=None,
@@ -41,6 +42,13 @@ def propose_exact_operation(*, operation, authority, security, workspace, contex
         raise ValueError('The exact operation is missing required material arguments')
     if not operation.input.strip():
         raise ValueError('The exact operation requires arguments')
+    send_preview = None
+    if operation.tool in WHATSAPP_SEND_TOOLS:
+        from src.whatsapp.agent import send_preview as preview
+
+        if not isinstance(args, dict):
+            raise ValueError('The exact operation requires arguments')
+        send_preview = preview(authority.owner, operation.tool, args)
     pending = tool_approval_store.create(owner=authority.owner, session_id=authority.session_id,
         origin_run_id=security.run_id, tool_name=operation.transport_tool, content=operation.input,
         workspace=workspace, document_id=document_id,
@@ -50,7 +58,7 @@ def propose_exact_operation(*, operation, authority, security, workspace, contex
         private_read_after_outside=bool(security.private_read_after_outside or security.own_data_read),
         capabilities=capabilities_for_action(operation.transport_tool, operation.input),
         request_authority=authority, client_runtime_context=context, exact_only=True,
-        mailbox_message=mailbox_message)
+        mailbox_message=mailbox_message, send_preview=send_preview)
     try:
         bound = pending.backend_operation
         if bound is None:
@@ -88,6 +96,8 @@ def propose_exact_operation(*, operation, authority, security, workspace, contex
         if editor_revision is not None:
             editor_revision.require(pending.owned_operation)
         reason = 'This operation requires exact user approval before execution.'
+        if send_preview is not None:
+            reason = 'The assistant wrote this message. Check the recipient and the text.'
         if bound.resource.namespace in {'execution_bridge', 'client_bridge'}:
             reason = ('This operation will run through the external execution bridge at '
                       f'{bound.resource.endpoint_id}. Approve only the displayed operation and arguments.')

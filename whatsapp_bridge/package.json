@@ -1,0 +1,13 @@
+{
+  "name": "odysseus-whatsapp-bridge",
+  "private": true,
+  "type": "module",
+  "description": "Connects one Odysseus user to WhatsApp through Baileys, over stdin and stdout",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.3.1",
+    "libsignal": "7.0.1"
+  }
+}

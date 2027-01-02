@@ -1,18 +1,37 @@
+function line(parent, label, value) {
+  const row = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = label;
+  const text = document.createElement('bdi');
+  text.textContent = value;
+  row.append(title, ' ', text);
+  parent.append(row);
+}
+
+// Each field has its own element, so text inside one cannot pass for another.
+export function renderMessageApproval(send) {
+  const box = document.createElement('div');
+  box.style.overflowWrap = 'anywhere';
+  line(box, send.group ? 'To group' : 'To', send.recipient);
+  if (!send.group) line(box, 'Number', send.number || 'Unknown. WhatsApp hides it.');
+  if (send.name_by_contact) line(box, 'Check who this is.', 'The contact chose this name. It is not in your contacts.');
+  if (send.file) line(box, 'File', `${send.file.name}, ${send.file.type}, ${send.file.size} bytes`);
+  if (send.text) {
+    line(box, send.file ? 'Caption' : 'Message', '');
+    const text = document.createElement('blockquote');
+    text.style.whiteSpace = 'pre-wrap';
+    text.dir = 'auto';
+    text.textContent = send.text;
+    box.append(text);
+  }
+  return box;
+}
+
 // Only the server supplies these labels and headers. Keep them out of Markdown.
 export function renderEmailApproval(action) {
   const email = action.email;
   const box = document.createElement('div');
   box.style.overflowWrap = 'anywhere';
-
-  function line(parent, label, value) {
-    const row = document.createElement('div');
-    const title = document.createElement('strong');
-    title.textContent = label;
-    const text = document.createElement('bdi');
-    text.textContent = value;
-    row.append(title, ' ', text);
-    parent.append(row);
-  }
 
   function disclosure(label) {
     const details = document.createElement('details');

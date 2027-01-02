@@ -2,6 +2,7 @@ venv/
 .venv/
 node_modules/
 services/node_modules/
+whatsapp_bridge/node_modules/
 __pycache__/
 *.pyc
 *.pyo

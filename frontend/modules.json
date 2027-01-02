@@ -742,6 +742,42 @@
     {
       "source": "features/email/domain/search/suggestions.js",
       "deployment": "js/emailLibrary/domain/search/suggestions.js"
+    },
+    {
+      "source": "features/whatsapp/application/session.js",
+      "deployment": "js/features/whatsapp/application/session.js"
+    },
+    {
+      "source": "features/whatsapp/domain/status.js",
+      "deployment": "js/features/whatsapp/domain/status.js"
+    },
+    {
+      "source": "features/whatsapp/index.js",
+      "deployment": "js/features/whatsapp/index.js"
+    },
+    {
+      "source": "features/whatsapp/infrastructure/http.js",
+      "deployment": "js/features/whatsapp/infrastructure/http.js"
+    },
+    {
+      "source": "features/whatsapp/ui/chatList.js",
+      "deployment": "js/features/whatsapp/ui/chatList.js"
+    },
+    {
+      "source": "features/whatsapp/ui/connectView.js",
+      "deployment": "js/features/whatsapp/ui/connectView.js"
+    },
+    {
+      "source": "features/whatsapp/ui/conversation.js",
+      "deployment": "js/features/whatsapp/ui/conversation.js"
+    },
+    {
+      "source": "features/whatsapp/ui/dom.js",
+      "deployment": "js/features/whatsapp/ui/dom.js"
+    },
+    {
+      "source": "features/whatsapp/ui/panel.js",
+      "deployment": "js/features/whatsapp/ui/panel.js"
     }
   ]
 }

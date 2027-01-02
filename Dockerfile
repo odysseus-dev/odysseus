@@ -152,6 +152,12 @@ COPY --from=realesrgan-wheels /wheels/ /tmp/odysseus-wheels/
 RUN pip install --no-cache-dir --no-deps /tmp/odysseus-wheels/*.whl \
     && rm -rf /tmp/odysseus-wheels
 
+# WhatsApp bridge packages, exact versions from the lock file. No install scripts.
+COPY whatsapp_bridge/package.json whatsapp_bridge/package-lock.json whatsapp_bridge/.npmrc ./whatsapp_bridge/
+RUN npm ci --prefix whatsapp_bridge --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error \
+    && node -e "if (process.versions.node.split('.')[0] < 20) process.exit(1)" \
+    && rm -rf /root/.npm
+
 # Check gRPC's effective defaults and verify orjson/chromadb did not enter the
 # image after all Python dependencies are installed.
 COPY scripts/check_no_orjson.py /usr/local/bin/check-no-orjson.py

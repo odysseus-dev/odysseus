@@ -2366,12 +2366,14 @@ async def execute_tool_block(
         normalized = resource_operation or owned_operation
         sealed_document = owned_operation or (exact_approval.pending if approval_claimed else None)
         from src.containment import network_isolation
+        from src.whatsapp.agent import confirmed_send
         with (admitted_account_operation(authority.owner),
               bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
               bind_process_operation(process_operation, workspace_guarded=True),
               bind_browser_operation(browser_operation),
-              network_isolation(isolate_network)):
+              network_isolation(isolate_network),
+              confirmed_send(exact_approval.pending if approval_claimed else None)):
             if not authority.owner_is_current():
                 raise AccountBusy("The account for this operation is no longer active.")
             if hook is not None:

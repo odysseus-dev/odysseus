@@ -725,6 +725,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
 
         try:
+            from src.whatsapp.service import service as whatsapp_service
+            await asyncio.to_thread(whatsapp_service.rename, old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename WhatsApp data %s -> %s: %s", old_username, new_username, type(e).__name__)
+
+        try:
             domain_store = getattr(request.app.state, "domain_vector_store", None)
             if domain_store is None:
                 from src.domain_vector import get_domain_vector_store
@@ -1235,6 +1241,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 failed_stages.append("uploads")
 
             try:
+                from src.whatsapp.service import service as whatsapp_service
+                whatsapp_service.remove(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge WhatsApp data for deleted user %s: %s", target_owner, type(exc).__name__)
+                failed_stages.append("whatsapp")
+
+            try:
                 app_state = getattr(getattr(request, "app", None), "state", None)
                 domain_store = getattr(app_state, "domain_vector_store", None) if app_state is not None else None
                 if domain_store is None:
@@ -1403,7 +1416,14 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         for key in current:
             if key in body and isinstance(body[key], bool):
                 current[key] = body[key]
+        whatsapp_was_on = _load_features().get("whatsapp") is True
         _save_features(current)
+        if (current.get("whatsapp") is True) is not whatsapp_was_on:
+            from src.whatsapp.service import service as whatsapp_service, whatsapp_owner_check
+            if not whatsapp_was_on:
+                await asyncio.to_thread(whatsapp_service.resume, whatsapp_owner_check(auth_manager))
+            else:
+                await asyncio.to_thread(whatsapp_service.stop_all)
         return current
 
     # ---- App settings (admin-managed) ----

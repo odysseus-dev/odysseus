@@ -250,6 +250,8 @@ class PendingToolApproval:
     # Names of the untrusted text that the run had seen when it asked.
     external_sources: tuple[str, ...] = ()
     private_read_after_outside: bool = False
+    # Who receives a WhatsApp message and what they receive, as shown to the user.
+    send_preview: dict[str, Any] | None = field(default=None, repr=False, compare=False)
     # In-process presentation and evidence carried by this exact card.
     # This field does not contribute to any approval match or grant.
     continuation: Any = field(default=None, repr=False, compare=False)
@@ -311,6 +313,9 @@ class PendingToolApproval:
             payload["action"]["mcp_source"] = mcp_source
         elif self.email_preview is not None:
             payload["action"]["email"] = deepcopy(self.email_preview)
+        if self.send_preview is not None:
+            payload["action"]["send"] = {
+                key: value for key, value in self.send_preview.items() if key != "address"}
         if self.exact_only:
             payload['question'] = 'Allow this exact operation?'
             payload['options'] = [
@@ -318,6 +323,13 @@ class PendingToolApproval:
                  'description': 'Execute only the displayed operation and arguments, once.'},
                 {'label': 'Deny', 'value': DENY_APPROVAL_DECISION,
                  'description': 'Do not execute this operation.'},
+            ]
+        if self.send_preview is not None:
+            payload['question'] = 'Send this WhatsApp message?'
+            payload['options'] = [
+                {'label': 'Send', 'value': TASK_APPROVAL_DECISION,
+                 'description': 'Send exactly this message to this recipient, once.'},
+                {'label': 'Do not send', 'value': DENY_APPROVAL_DECISION, 'description': 'Nothing is sent.'},
             ]
         return payload
 
@@ -528,6 +540,7 @@ class ToolApprovalStore:
         client_runtime_context: dict | None = None,
         exact_only: bool = False,
         mailbox_message: "MailboxMessage | None" = None,
+        send_preview: dict[str, Any] | None = None,
     ) -> PendingToolApproval:
         if request_authority is not None and not isinstance(request_authority, RequestAuthority):
             raise TypeError("Approval authority must be server-owned RequestAuthority")
@@ -695,6 +708,7 @@ class ToolApprovalStore:
             exact_only=exact_only,
             qualified_binding=qualified_binding,
             mailbox_message=mailbox_message,
+            send_preview=send_preview,
         )
         with self._lock:
             self._purge_expired_locked(now)

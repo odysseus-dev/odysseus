@@ -869,6 +869,7 @@ _APP_API_BLOCKLIST_PREFIXES = (
     "/api/admin",          # admin one-shots (wipe etc.)
     "/api/shell",          # host shell execution must stay behind named command tooling
     "/api/vault",          # Bitwarden/vault credential and session management
+    "/api/whatsapp",       # sending needs the user's confirmation of the exact message
     "/api/export",         # full settings/credential backup export
     "/api/import",         # bulk backup restore/import
     "/api/backup/restore", # legacy destructive restore path

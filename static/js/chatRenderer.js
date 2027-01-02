@@ -1,7 +1,7 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
-import { renderEmailApproval } from './emailApproval.js';
+import { renderEmailApproval, renderMessageApproval } from './emailApproval.js';
 import uiModule from './ui.js?v=20261231release104';
 import markdownModule from './markdown.js?v=20261231release104a';
 import { generatedImageResult } from './generatedImageResult.js';
@@ -3417,8 +3417,10 @@ export function renderAskUserCard(payload, options) {
     const source = aq.action.mcp_source;
     // A server that the user added decides what its tool does, so there are no
     // known effects to list.
+    const send = aq.action.send;
     const effects = !source && Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
-    action.textContent = [
+    if (send) action.append(renderMessageApproval(send));
+    else action.textContent = [
       source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
       aq.action.email ? '' : aq.action.content || '',
       source ? 'Odysseus cannot check what this tool does.' : '',

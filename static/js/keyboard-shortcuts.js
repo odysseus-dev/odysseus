@@ -114,6 +114,7 @@ export function initKeyboardShortcuts(modules) {
     'cookbook-modal':         'tool-cookbook-btn',
     'compare-model-overlay':  'tool-compare-btn',
     'calendar-modal':         'tool-calendar-btn',
+    'whatsapp-modal':         'tool-whatsapp-btn',
     'email-lib-modal':        'email-section-title',
   };
   let _lastWindow = 'settings-modal';

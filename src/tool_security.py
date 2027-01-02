@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Optional, Set
 
+from src.whatsapp import names as whatsapp
+
 logger = logging.getLogger(__name__)
 
 
@@ -132,7 +134,7 @@ PLAN_MODE_READONLY_TOOLS = {
     "chat_with_model",
     "ask_teacher",
     "get_editor_screenshot",
-}
+} | whatsapp.READ_TOOLS
 
 
 # The agent's tool gate is a DENYLIST: execute_tool_block blocks any tool whose
@@ -174,7 +176,7 @@ _PLAN_MODE_KNOWN_MUTATORS = {
     "bash", "python",
     # Controls shell processes (kill); plan mode can't run bash anyway.
     "manage_bg_jobs",
-}
+} | whatsapp.DRAFT_TOOLS | whatsapp.SEND_TOOLS
 
 
 def browser_window_disabled_tools() -> Set[str]:
@@ -384,6 +386,6 @@ def delegated_credential_blocked_tools() -> Set[str]:
     yes: minting a token is an admin-only action, so the empty set comes back
     for every token in existence. A token is a long-lived credential the owner
     hands to a third party, so it is capped at the non-admin policy no matter
-    who minted it.
+    who minted it. WhatsApp is open to every signed-in person, but only to them.
     """
-    return set(NON_ADMIN_BLOCKED_TOOLS)
+    return set(NON_ADMIN_BLOCKED_TOOLS | whatsapp.ALL_TOOLS)

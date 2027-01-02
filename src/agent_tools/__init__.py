@@ -28,6 +28,7 @@ from .document_tools import CreateDocumentTool, UpdateDocumentTool, EditDocument
 from .interaction_tools import AskUserTool, UpdatePlanTool
 from .model_interaction_tools import ChatWithModelTool, AskTeacherTool, ListModelsTool
 from .bg_job_tools import ManageBgJobsTool
+from src.whatsapp.agent import TOOL_HANDLERS as WHATSAPP_TOOL_HANDLERS
 from .session_tools import CreateSessionTool, ListSessionsTool, SendToSessionTool, ManageSessionTool
 from .editor_tools import PlanEditTool, RunEditorCommandTool, GetEditorScreenshotTool, AiEditImageTool
 from .admin_tools import (
@@ -37,6 +38,7 @@ from .admin_tools import (
 )
 
 TOOL_HANDLERS = {
+    **WHATSAPP_TOOL_HANDLERS,
     "bash": BashTool().execute,
     "host_shell": HostShellTool().execute,
     "python": PythonTool().execute,

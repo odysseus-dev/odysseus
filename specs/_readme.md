@@ -65,6 +65,7 @@ project documentation.
 - [speech.md](speech.md): text-to-speech service, routes, settings, optional dependencies.
 - [frontend.md](frontend.md): static native-ESM SPA, maintained Notes source/deployment graph, module loading, UI conventions and shared ownership.
 - [integrations.md](integrations.md): Codex/Claude scoped APIs, companion pairing, webhooks, external agent access.
+- [whatsapp.md](whatsapp.md): optional WhatsApp accounts per user, Node bridge process, storage, agent tools and confirmed sending.
 - [shell-mcp.md](shell-mcp.md): shell execution, background jobs, MCP manager, built-in MCP servers.
 - [settings-admin.md](settings-admin.md): settings, preferences, presets, backup/import/export, diagnostics, admin wipe.
 - [testing-devops.md](testing-devops.md): pytest, JS tests, Docker, scripts, requirements, local dev expectations.
