@@ -830,12 +830,25 @@ def _forwarded_ollama_port(value: str) -> int:
 
     # Only a colon outside the brackets can introduce a port. Keep the
     # default here so an IPv6 digit never reaches the generic port heuristic.
-    match = re.fullmatch(r"(?:\[[^\]]+\]|[^:\[\]]*):\+?0*([0-9]{1,5})", address.partition("/")[0])
-    if match:
-        port = int(match.group(1))
-        if port <= 65535:
-            return port
-    return default
+    host, separator, port = address.partition("/")[0].rpartition(":")
+    if not separator:
+        return default
+    if len(host) > 2 and host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    elif ":" in host:
+        return default
+    if "[" in host or "]" in host:
+        return default
+
+    # Accept a leading plus and zero padding, but bound the integer conversion.
+    digits = port.removeprefix("+")
+    if not digits.isascii() or not digits.isdecimal():
+        return default
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 5:
+        return default
+    number = int(digits)
+    return number if number <= 65535 else default
 
 
 def _ollama_serve_port(

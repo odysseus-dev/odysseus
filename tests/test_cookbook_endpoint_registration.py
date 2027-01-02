@@ -253,6 +253,28 @@ def test_ollama_direct_bash_keeps_existing_session(endpoint_db, cmd, port):
     assert _infer_serve_port(cmd) == port
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("[::1]:+00011435", 11435),
+        ("[::1]:0", 0),
+        ("http://[::1]:65535/v1", 65535),
+        ("https://[::1]:65536/v1", 443),
+        ("2001:db8::7", 11434),
+        ("[[::1]:11435", 11434),
+        ("[::1]:１２３", 11434),
+        ("[::1]:" + "0" * 5000 + "11435", 11435),
+        ("[::1]:" + "9" * 5000, 11434),
+    ],
+    ids=["zero-padded", "zero", "max", "too-large", "bare-ipv6", "nested-bracket",
+         "non-ascii", "long-padding", "long-port"],
+)
+def test_forwarded_ollama_port(value, expected):
+    from routes.cookbook_helpers import _forwarded_ollama_port
+
+    assert _forwarded_ollama_port(value) == expected
+
+
 def test_repeated_ollama_host_assignments_register_quickly(endpoint_db):
     import time
 
