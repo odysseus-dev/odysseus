@@ -1884,21 +1884,6 @@ def add_clock(history, note=''):
             return
 
 
-# What is left of a tool call when the server could not read its start.
-_CUT_CALL_TAG = re.compile(r'</(?:parameter|function|tool_call|tool_response)>\Z', re.I)
-
-
-def without_cut_call(content):
-    """The text before the tail of an unreadable tool call, or None when there is no such tail."""
-    text = content.rstrip()
-    if not text.lower().endswith(('</tool_call>', '</tool_response>')) or re.search(
-            r'<tool_(?:call|response)>', text, re.I):
-        return None
-    while tag := _CUT_CALL_TAG.search(text):
-        text = text[:tag.start()].rstrip()
-    return text.lstrip()
-
-
 def fit_preview_size(name, args, schema):
     """Use the nearest allowed preview size instead of refusing the whole call."""
     size = args.get('max_dimension')
@@ -2476,6 +2461,21 @@ def tool_deliberation_reason(name, args):
     if name == 'manage_skills' and action in {'add', 'edit', 'patch', 'publish', 'audit'}:
         return 'skill_evaluation'
     return ''
+
+
+# What is left of a tool call when the server could not read its start.
+_CUT_CALL_TAG = re.compile(r'</(?:parameter|function|tool_call|tool_response)>\Z', re.I)
+
+
+def without_cut_call(content):
+    """The text before the tail of an unreadable tool call, or None when there is no such tail."""
+    text = content.rstrip()
+    if not text.lower().endswith(('</tool_call>', '</tool_response>')) or re.search(
+            r'<tool_(?:call|response)>', text, re.I):
+        return None
+    while tag := _CUT_CALL_TAG.search(text):
+        text = text[:tag.start()].rstrip()
+    return text.lstrip()
 
 
 # Models whose server sends the thought inside the text instead of apart from it.
