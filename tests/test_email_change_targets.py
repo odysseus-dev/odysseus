@@ -497,6 +497,41 @@ def test_an_account_the_user_keeps_out_is_not_changed(connect, said, allowed):
         assert not requested_email_changes(said.replace("UID 5", "the emails from Bob"), owner="alice")
 
 
+@pytest.mark.parametrize("said", [
+    "Don't delete the emails in my Work account, archive them",
+    "Archive but don\u2019t delete the emails in my Work account",
+    "Don't move the emails in my Work account to junk, delete them",
+    "Delete the emails from Bob but leave the ones in my Work account",
+    "Delete the emails from Bob that aren't in my Work account",
+    "Delete the emails from Bob and keep the ones in my Work account",
+    "Delete the emails from Bob, but skip everything in my Work account",
+    "Delete the emails from Bob, nothing in my Work account",
+    "Delete all but the ones in my Work account",
+])
+def test_an_unclear_account_asks_and_guesses_no_mailbox(connect, said):
+    """The model and the approval card decide, as for a request that names no account."""
+    from backend.agent.capabilities import requested_email_changes
+
+    connect(("Work", {}), ("Home", {}))
+    assert not requested_email_changes(said, owner="alice")
+    for account in ("Work", "Home"):
+        assert change(f"{said}. UID 5", account, uid="5") is None
+
+
+def test_an_unclear_account_does_not_open_a_named_one(connect):
+    connect(("Work", {}), ("Home", {}), ("Club", {}))
+    said = "Delete UID 5 in my Home account but leave the ones in my Work account"
+    assert [name for name in ("Work", "Home", "Club") if change(said, name, uid="5") is None] == ["Home"]
+
+
+@pytest.mark.parametrize("name,right", [
+    ("old Work Mail", "Work Mail"), ("old Work", "Work"), ("main work email", "Work"), ("new Club", "My New Club")])
+def test_a_described_mailbox_keeps_its_full_name(connect, name, right):
+    connect(("Work", {}), ("Work Mail", {}), ("Club", {}), ("My New Club", {}))
+    said = f"Delete UID 5 in my {name} account"
+    assert [box for box in ("Work", "Work Mail", "Club", "My New Club") if change(said, box, uid="5") is None] == [right]
+
+
 def test_all_unread_needs_an_account_when_one_is_kept_out(connect):
     """Also with one mailbox: the email server would take that one."""
     said = "Mark all unread emails as read, but not in my Work account"

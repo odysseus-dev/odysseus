@@ -211,6 +211,8 @@ STILL_ASKS = {
                                                "GitHub account", [SEARCH, DELETE])],
     "an account the user keeps out": [("Delete the emails from Weekly Deals, but not in my Work account",
                                        [SEARCH, DELETE])],
+    "another change in an account": [("Don't delete the emails from Weekly Deals in my Fixture account, archive them",
+                                      [SEARCH, DELETE])],
     "an account name that fits two mailboxes": [("Delete the emails from Weekly Deals in my example account",
                                                  [SEARCH, DELETE])],
     "a summary": [("Send me an email summary", [LIST, UNASKED["send"]])],

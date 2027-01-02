@@ -89,6 +89,12 @@ _KEPT_OUT = re.compile(
     r"|\b(?:do\s+not|don['’]?t|never)\s+(?:delete|remove|trash|archive|move|touch|change|mark|junk))"
     r"\s+(?:(?:any\s+of\s+|all\s+of\s+)?(?:the\s+|any\s+|my\s+)?(?:ones?|those|them|e-?mails?|mails?|messages|any|anything|everything)\s+)?$",
     re.I)
+# "Don't delete the emails in my Work account, archive them" keeps nothing out, and "leave the ones in my
+# Work account" can be said in too many ways. These ask, and no mailbox is guessed.
+_KEPT_ORDER = re.compile(r"(?:do\s+not|don['’]?t|never)\s+(?:delete|remove|trash|archive|move|mark|junk)\b", re.I)
+_UNCLEAR_ACCOUNT = re.compile(
+    r"(?:\b(?:leave|keep|skip|ignore|avoid|spare|nothing|(?:everywhere|everything|all)\s+but|(?:except|unless)\s+if"
+    r"|(?:do\s+not|never)\s+(?:delete|remove|trash|archive|move|mark|junk))\b|n['’]t\b)[^.;!?\n,]*$", re.I)
 _ANY_ACCOUNT = re.compile(r"\be-?mail\b|\bmail\b", re.I)
 
 # An answer that accepts the question as it was asked and adds nothing to it.
@@ -307,7 +313,11 @@ def named_accounts(text, accounts):
         name = ' '.join(match[1].split())
         called = accounts_called(name, accounts)
         if called or _without_mail(name):
-            found = kept_out if _KEPT_OUT.search(text[:match.start()]) else wanted
+            before = text[:match.start()]
+            out, unclear = _KEPT_OUT.search(before), _UNCLEAR_ACCOUNT.search(before)
+            found = kept_out if out or unclear else wanted
+            if unclear and (not out or _KEPT_ORDER.match(out[0])):
+                called = []
             found.setdefault(frozenset(called) or _without_mail(name).casefold(), (name, called))
     return list(wanted.values()), list(kept_out.values())
 
@@ -348,12 +358,15 @@ def _without_mail(name):
     return ' '.join(_ANY_ACCOUNT.sub(' ', name).split())
 
 
+def _undescribed(name):
+    described = _DESCRIBED_ACCOUNT.match(name)
+    return name[described.end():] if described else name
+
+
 def accounts_called(name, accounts):
     """The accounts a name can stand for: "Work", "me@work.example", "old Work", "work email"."""
     full = _label(name).casefold()
     wanted = _without_mail(full)
-    described = _DESCRIBED_ACCOUNT.match(wanted)
-    plain = wanted[described.end():] if described else wanted
     names = {account: {part.strip().casefold() for part in (*re.split(r'[<>]', account), getattr(account, 'address', ''))
                        if part.strip()} for account in accounts}
     exact = lambda short: [  # noqa: E731
@@ -365,7 +378,7 @@ def accounts_called(name, accounts):
     if not found and wanted:
         # With "Work" and "Bob Work Mail", "my work mail account" can be either.
         close = [*exact(wanted), *(inside(full) if full != wanted else ())]
-        found = list(dict.fromkeys(close)) or inside(wanted) or exact(plain)
+        found = list(dict.fromkeys(close)) or inside(wanted) or exact(_undescribed(full)) or exact(_undescribed(wanted))
     return [account for account in found if is_enabled(account)] or found
 
 
