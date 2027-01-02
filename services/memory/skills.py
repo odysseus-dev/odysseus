@@ -56,6 +56,16 @@ def _to_float(x, default: float = 0.0) -> float:
         return default
 
 
+def _usage_count(value) -> int:
+    """Read a nonnegative counter from current or legacy skill storage."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def approval_policy(owner: Optional[str]) -> tuple[bool, float]:
     """Read the user's automatic skill-approval gate without breaking retrieval."""
     try:
@@ -279,7 +289,7 @@ class SkillsManager:
                 continue
             d = sk.to_dict()
             u = self._usage_entry(usage, sk.name, sk.owner)
-            d["uses"] = int(u.get("uses", 0))
+            d["uses"] = _usage_count(u.get("uses"))
             d["last_used"] = u.get("last_used")
             audit_verdict = u.get("audit_verdict")
             try:
@@ -334,7 +344,7 @@ class SkillsManager:
                             "problem": row.get("problem", ""),
                             "solution": row.get("solution", ""),
                             "steps": row.get("steps") or [],
-                            "uses": row.get("uses", 0),
+                            "uses": _usage_count(row.get("uses")),
                             "last_used": row.get("last_used"),
                             "_legacy": True,
                         })
@@ -629,9 +639,10 @@ class SkillsManager:
     def record_use(self, skill_id: str, owner: Optional[str] = None) -> None:
         usage = self._load_usage()
         key = self._usage_key(skill_id, owner)
-        entry = usage.setdefault(key, {"uses": 0, "last_used": None})
-        entry["uses"] = int(entry.get("uses", 0)) + 1
+        entry = self._usage_entry(usage, skill_id, owner)
+        entry["uses"] = _usage_count(entry.get("uses")) + 1
         entry["last_used"] = int(time.time())
+        usage[key] = entry
         self._save_usage(usage)
 
     # ----------------------------------------------------------------------
