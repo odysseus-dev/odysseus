@@ -8,14 +8,15 @@ This is the single place that handles:
 - Session lifecycle (create, archive, delete)
 """
 
+import hashlib
 import json
 import uuid
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from .database import Session as DbSession, ChatMessage as DbChatMessage, Document as DbDocument, SessionLocal, utcnow_naive
 from .models import Session, ChatMessage
@@ -27,6 +28,93 @@ from src.upload_handler import reserve_message_upload_references
 from .models import set_session_manager_instance, get_session_manager_instance
 
 logger = logging.getLogger(__name__)
+
+
+class HistoryConflictError(RuntimeError):
+    """Raised when persisted session history changed before a conditional replace."""
+
+
+def _db_dialect_name(db) -> Optional[str]:
+    """Return the SQLAlchemy dialect name for a database session, or None if unavailable."""
+    get_bind = getattr(db, "get_bind", None)
+    if not callable(get_bind):
+        return None
+    bind = get_bind()
+    dialect = getattr(bind, "dialect", None)
+    name = getattr(dialect, "name", None)
+    return name if isinstance(name, str) else None
+
+
+def lock_db_session_row(db, session_id: str) -> None:
+    """Acquire a row lock on the parent session row on non-SQLite backends."""
+    dialect = _db_dialect_name(db)
+    if dialect is not None and dialect != "sqlite":
+        db.query(DbSession.id).filter(DbSession.id == session_id).with_for_update().first()
+
+
+def _query_db_message_rows(db, session_id: str):
+    """Query persisted chat_messages rows for revision hashing in stable DB order."""
+    query = (
+        db.query(
+            DbChatMessage.id,
+            DbChatMessage.role,
+            DbChatMessage.content,
+            DbChatMessage.timestamp,
+            DbChatMessage.meta_data,
+        )
+        .filter(DbChatMessage.session_id == session_id)
+    )
+    if _db_dialect_name(db) == "sqlite":
+        query = query.order_by(DbChatMessage.timestamp, text("rowid"))
+    else:
+        query = query.order_by(DbChatMessage.timestamp, DbChatMessage.id)
+    return query.all()
+
+
+def _hash_db_message_rows(session_id: str, rows) -> str:
+    """Compute a deterministic SHA-256 digest over ordered persisted chat_messages rows."""
+    digest = hashlib.sha256()
+    digest.update(f"v1:{session_id}:{len(rows)}\n".encode("utf-8"))
+    for msg_id, role, content, ts, meta_data in rows:
+        ts_str = (
+            _message_timestamp_iso(ts)
+            if isinstance(ts, datetime)
+            else (str(ts) if ts is not None else "")
+        )
+        entry = json.dumps(
+            [msg_id, role, content, ts_str, meta_data],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        digest.update(entry.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _compute_db_history_state(
+    db,
+    session_id: str,
+    *,
+    session_verified: bool = False,
+) -> Optional[Tuple[str, List[str]]]:
+    """Return (revision_digest, row_ids) for a session's persisted messages, or None if missing."""
+    if not session_verified:
+        exists = db.query(DbSession.id).filter(DbSession.id == session_id).first()
+        if exists is None:
+            return None
+    rows = _query_db_message_rows(db, session_id)
+    return _hash_db_message_rows(session_id, rows), [row[0] for row in rows]
+
+
+def _compute_db_history_revision(
+    db,
+    session_id: str,
+    *,
+    session_verified: bool = False,
+) -> Optional[str]:
+    """Return a deterministic revision digest for a session's persisted messages, or None if missing."""
+    state = _compute_db_history_state(db, session_id, session_verified=session_verified)
+    return state[0] if state is not None else None
 
 
 @dataclass(frozen=True)
@@ -100,6 +188,48 @@ class SessionManager:
         self.upload_handler = None
         self._on_session_deleted = on_session_deleted
         self.load_sessions()
+
+    def get_history_revision(self, session_id: str) -> Optional[str]:
+        """Return the current persisted DB history revision digest, or None if missing."""
+        db = SessionLocal()
+        try:
+            return _compute_db_history_revision(db, session_id)
+        finally:
+            db.close()
+
+    def capture_history_revision(self, session_id: str, ram_history=None) -> str:
+        """Capture the DB history revision and ensure RAM includes every persisted row.
+
+        Raises ``KeyError`` when the session does not exist in the database and
+        ``HistoryConflictError`` when the database has persisted message row IDs
+        that are missing from ``ram_history``.
+        """
+        db = SessionLocal()
+        try:
+            state = _compute_db_history_state(db, session_id)
+        finally:
+            db.close()
+        if state is None:
+            raise KeyError(f"Session {session_id} not found")
+        revision, db_row_ids = state
+        if ram_history is not None:
+            ram_ids = set()
+            for msg in ram_history:
+                if isinstance(msg, ChatMessage):
+                    meta = msg.metadata
+                elif isinstance(msg, dict):
+                    meta = msg.get("metadata")
+                else:
+                    meta = getattr(msg, "metadata", None)
+                if isinstance(meta, dict):
+                    msg_id = meta.get("_db_id")
+                    if msg_id is not None:
+                        ram_ids.add(msg_id)
+            if any(row_id not in ram_ids for row_id in db_row_ids):
+                raise HistoryConflictError(
+                    f"Session {session_id} has persisted messages missing from in-memory history"
+                )
+        return revision
 
     def _session_deleted(self, owner, session_id):
         """Notify an explicitly supplied listener of a committed owned delete."""
@@ -343,11 +473,11 @@ class SessionManager:
         db = SessionLocal()
         try:
             query = db.query(DbSession).filter(DbSession.id == session_id)
-            if expected_identity is not None:
-                if db.get_bind().dialect.name == "sqlite":
-                    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                else:
-                    query = query.with_for_update()
+            dialect = _db_dialect_name(db)
+            if expected_identity is not None and dialect == "sqlite":
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            elif dialect is not None and dialect != "sqlite":
+                query = query.with_for_update()
             db_session = query.first()
             if expected_identity is not None and (
                 db_session is None or db_session.incarnation != expected_identity[1]
@@ -607,6 +737,12 @@ class SessionManager:
 
         db = SessionLocal()
         try:
+            session_query = db.query(DbSession).filter(DbSession.id == session_id)
+            dialect = _db_dialect_name(db)
+            if dialect is not None and dialect != "sqlite":
+                session_query = session_query.with_for_update()
+            db_session = session_query.first()
+
             db_messages = db.query(DbChatMessage).filter(
                 DbChatMessage.session_id == session_id
             ).order_by(DbChatMessage.timestamp).all()
@@ -616,7 +752,6 @@ class SessionManager:
                 db.delete(msg)
                 deleted += 1
 
-            db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
             if db_session:
                 # keep_count can exceed the real message total (e.g. the AI tool
                 # defaults to keep_count=10 on a short session); message_count must
@@ -640,15 +775,52 @@ class SessionManager:
         finally:
             db.close()
 
-    def replace_messages(self, session_id: str, messages: list) -> bool:
-        """Replace a session's persisted and in-memory history atomically."""
-        session = self.get_session(session_id)
+    def replace_messages(
+        self,
+        session_id: str,
+        messages: list,
+        *,
+        expected_revision: Optional[str] = None,
+    ) -> bool:
+        """Replace a session's persisted and in-memory history atomically.
+
+        When ``expected_revision`` is provided, the revision check and row
+        replacement execute inside one write transaction before touching cached
+        RAM. Raises ``KeyError`` if the session row no longer exists and
+        ``HistoryConflictError`` if persisted history changed since the snapshot.
+        """
+        session = None
+        if expected_revision is None:
+            session = self.get_session(session_id)
+
         db = SessionLocal()
         try:
-            db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
+            dialect = _db_dialect_name(db)
+            if expected_revision is not None and dialect == "sqlite":
+                # Start the SQLite write transaction before reading so revision
+                # compare and replacement cannot interleave with concurrent writes.
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+            query = db.query(DbSession).filter(DbSession.id == session_id)
+            if dialect is not None and dialect != "sqlite":
+                query = query.with_for_update()
+            db_session = query.first()
             if db_session is None:
+                db.rollback()
+                if expected_revision is not None:
+                    raise KeyError(f"Session {session_id} not found")
                 logger.warning("Cannot replace history for missing session %s", session_id)
                 return False
+
+            if expected_revision is not None:
+                live_revision = _compute_db_history_revision(
+                    db, session_id, session_verified=True
+                )
+                if live_revision != expected_revision:
+                    db.rollback()
+                    raise HistoryConflictError(
+                        f"Session {session_id} history changed before replacement"
+                    )
 
             # Reserve every incoming attachment before removing any durable
             # message row. reserve_upload() shares the upload lifecycle lock
@@ -702,11 +874,22 @@ class SessionManager:
                     message.metadata = {}
                 message.metadata["_db_id"] = msg_id
 
-            session.history = list(messages)
-            session._history = session.history
-            session.message_count = len(messages)
+            cached_session = session if session is not None else self.sessions.get(session_id)
+            if cached_session is not None:
+                cached_session.history = list(messages)
+                cached_session._history = cached_session.history
+                cached_session.message_count = len(messages)
             logger.info("Replaced session %s history with %d messages", session_id, len(messages))
             return True
+        except HistoryConflictError:
+            db.rollback()
+            raise
+        except KeyError:
+            db.rollback()
+            if expected_revision is not None:
+                raise
+            logger.error("Error replacing session history: missing key", exc_info=True)
+            return False
         except Exception as e:
             logger.error("Error replacing session history: %s", e)
             db.rollback()
@@ -919,6 +1102,14 @@ class SessionManager:
         db = SessionLocal()
         deleted_owner = None
         try:
+            # Lock the parent session row before child rows on non-SQLite backends
+            # so delete_session matches replace_messages lock ordering.
+            session_query = db.query(DbSession).filter(DbSession.id == session_id)
+            dialect = _db_dialect_name(db)
+            if dialect is not None and dialect != "sqlite":
+                session_query = session_query.with_for_update()
+            db_session = session_query.first()
+
             try:
                 from src.session_image_cleanup import cleanup_session_images, preserve_session_images
                 if delete_images:
@@ -943,8 +1134,6 @@ class SessionManager:
             except Exception as e:
                 logger.debug(f"session_projects cleanup: {e}")
 
-            # Delete session
-            db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
             if db_session:
                 deleted_owner = db_session.owner
                 db.delete(db_session)

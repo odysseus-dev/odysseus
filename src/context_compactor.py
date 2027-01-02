@@ -1301,6 +1301,52 @@ async def maybe_compact(
         and isinstance(session.history, list)
         and len(session.history) > 0
     )
+
+    # Capture the persisted DB revision BEFORE planning from RAM so any
+    # out-of-band DB row missing from RAM or capture failure aborts cleanly.
+    expected_revision: Optional[str] = None
+    if has_session_history and not safe_mode and getattr(session, "id", None):
+        try:
+            from core.models import get_session_manager_instance
+
+            revision_manager = get_session_manager_instance()
+        except Exception:
+            logger.warning(
+                "Skipping auto-compaction for session %s: unable to resolve session manager",
+                session.id,
+                exc_info=True,
+            )
+            return messages, context_length, False
+        if revision_manager is not None:
+            sessions_map = getattr(revision_manager, "sessions", None)
+            is_managed = not isinstance(sessions_map, dict) or session.id in sessions_map
+            if is_managed and hasattr(revision_manager, "capture_history_revision"):
+                from core.session_manager import HistoryConflictError
+
+                try:
+                    expected_revision = revision_manager.capture_history_revision(
+                        session.id, session.history
+                    )
+                except (HistoryConflictError, KeyError):
+                    logger.info(
+                        "Skipping auto-compaction for session %s: persisted history does not match in-memory snapshot",
+                        session.id,
+                    )
+                    return messages, context_length, False
+                except Exception:
+                    logger.warning(
+                        "Skipping auto-compaction for session %s: failed to capture persisted history revision",
+                        session.id,
+                        exc_info=True,
+                    )
+                    return messages, context_length, False
+                if not isinstance(expected_revision, str) or not expected_revision:
+                    logger.warning(
+                        "Skipping auto-compaction for session %s: missing persisted history revision",
+                        session.id,
+                    )
+                    return messages, context_length, False
+
     if has_session_history:
         working_messages = _attach_history_coordinates(messages, session.history)
     else:
@@ -1556,6 +1602,8 @@ async def maybe_compact(
         })
         if safe_mode:
             compaction_state["source_snapshot"] = source_snapshot
+        if expected_revision is not None:
+            compaction_state["expected_revision"] = expected_revision
     if persist:
         updated = _update_session_history(
             session,
@@ -1568,6 +1616,7 @@ async def maybe_compact(
             planned_state=planned_state,
             nondestructive=safe_mode,
             source_snapshot=source_snapshot,
+            expected_revision=expected_revision,
         )
         if updated is False:
             return messages, context_length, False
@@ -1623,6 +1672,8 @@ def apply_compaction_state(
         call_kwargs["planned_state"] = planned_state
     if "source_snapshot" in state:
         call_kwargs["source_snapshot"] = state["source_snapshot"]
+    if isinstance(state.get("expected_revision"), str):
+        call_kwargs["expected_revision"] = state["expected_revision"]
     updated = _update_session_history(
         session,
         split_point if isinstance(split_point, int) else 0,
@@ -1647,6 +1698,7 @@ def _update_session_history(
     planned_state: Optional[Dict[str, Any]] = None,
     nondestructive: bool = False,
     source_snapshot: Optional[Dict[str, Any]] = None,
+    expected_revision: Optional[str] = None,
 ):
     """Update the in-memory session history after compaction.
 
@@ -1806,8 +1858,29 @@ def _update_session_history(
         sessions_map = getattr(manager, "sessions", None)
         is_managed = not isinstance(sessions_map, dict) or session.id in sessions_map
         if is_managed:
+            from core.session_manager import HistoryConflictError
+
             try:
-                ok = manager.replace_messages(session.id, new_history)
+                if expected_revision is not None:
+                    ok = manager.replace_messages(
+                        session.id,
+                        new_history,
+                        expected_revision=expected_revision,
+                    )
+                else:
+                    ok = manager.replace_messages(session.id, new_history)
+            except HistoryConflictError:
+                logger.info(
+                    "Aborted stale auto-compaction for session %s because persisted history changed",
+                    session.id,
+                )
+                return False
+            except KeyError:
+                logger.info(
+                    "Aborted auto-compaction for missing session %s",
+                    session.id,
+                )
+                return False
             except Exception:
                 logger.error("Failed to replace persisted history for session %s", session.id, exc_info=True)
                 return False

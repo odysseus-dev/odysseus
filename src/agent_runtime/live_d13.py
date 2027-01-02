@@ -120,7 +120,7 @@ class D13Request:
 async def stream_prepared_d13(http_request, cohort, session_manager, session, identity, content):
     """Seal the selected HTTP turn, commit its occurrence, and enter the held root."""
     from core.models import ChatMessage
-    from src import shutdown
+    from src import agent_runs, shutdown
     from src.model_profiles import tool_schema_profile
     from src.tool_approvals import tool_approval_store
     from src.tool_policy import build_effective_tool_policy
@@ -152,25 +152,26 @@ async def stream_prepared_d13(http_request, cohort, session_manager, session, id
         execution_allowed=owner_is_admin_or_single_user(cohort.owner),
         policy=policy, project_id=project_id,
     )
-    message = ChatMessage("user", content, metadata={"interaction_mode": "agent"})
-    source = session_manager.add_d13_user_message(session, message, identity, authority, cohort.store)
-    request = D13Request(cohort, source, identity[1], content, project_id)
-    retired = tool_approval_store.retire_for_session(owner=cohort.owner, session_id=cohort.session_id)
-    admission = cohort.store.admit(authority, source.message_incarnation, request.prepared)
-    provider = cohort.provider
-    journal = ActionJournal(effects=EffectLog(uuid4().hex, directory=cohort.store.evidence.directory))
-    invocation = ExecutionInvocation(
-        journal, authority, endpoint_url=provider.url, model=provider.model,
-        schema_profile=tool_schema_profile(provider.model),
-        selection_mode=cohort.turn_contract.selection_mode, workload="foreground",
-        budget=InvocationBudget(max_tokens=provider.output_reserve, max_rounds=1,
-                                context_length=provider.context_window),
-    )
-    holder = ExecutionInvocationHolder(cohort.store, admission, invocation, d13_request=request)
-    async with aclosing(consume_live_d13(holder, session_manager, policy=policy,
-                                         retired_approval_taint=bool(retired))) as stream:
-        async for chunk in stream:
-            yield chunk
+    with agent_runs.track_hv2_turn(cohort.session_id):
+        message = ChatMessage("user", content, metadata={"interaction_mode": "agent"})
+        source = session_manager.add_d13_user_message(session, message, identity, authority, cohort.store)
+        request = D13Request(cohort, source, identity[1], content, project_id)
+        retired = tool_approval_store.retire_for_session(owner=cohort.owner, session_id=cohort.session_id)
+        admission = cohort.store.admit(authority, source.message_incarnation, request.prepared)
+        provider = cohort.provider
+        journal = ActionJournal(effects=EffectLog(uuid4().hex, directory=cohort.store.evidence.directory))
+        invocation = ExecutionInvocation(
+            journal, authority, endpoint_url=provider.url, model=provider.model,
+            schema_profile=tool_schema_profile(provider.model),
+            selection_mode=cohort.turn_contract.selection_mode, workload="foreground",
+            budget=InvocationBudget(max_tokens=provider.output_reserve, max_rounds=1,
+                                    context_length=provider.context_window),
+        )
+        holder = ExecutionInvocationHolder(cohort.store, admission, invocation, d13_request=request)
+        async with aclosing(consume_live_d13(holder, session_manager, policy=policy,
+                                             retired_approval_taint=bool(retired))) as stream:
+            async for chunk in stream:
+                yield chunk
 
 
 async def consume_live_d13(holder, session_manager, *, policy, retired_approval_taint=False):
