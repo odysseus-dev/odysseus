@@ -184,6 +184,8 @@ BROWSE = [('private_browser', {'action': 'open', 'url': 'https://example.com'})]
 WRITE = [('write_file', {'path': 'NAME.txt', 'content': 'hello'})]
 DOCUMENT = [('create_document', {'title': 'NAME', 'content': 'text', 'language': 'markdown'})]
 NOTE = [('manage_notes', {'action': 'add', 'title': 'NAME', 'content': 'text'})]
+REMEMBER = [('manage_memory', {'action': 'add', 'text': 'The user likes blue otters'})]
+MEMORIES = [('manage_memory', {'action': 'list'})]
 LIST = [('ls', {'path': '.'})]
 TASKS = [('manage_tasks', {'action': 'list'})]
 RUN = [('manage_tasks', {'action': 'run', 'task_id': 'task-NAME'})]
@@ -228,6 +230,18 @@ async def with_login(client):
     assert remembered.status_code == 200, remembered.text
     TEA = 'Write the file NAME.txt about my green tea'
     await case('full access memory', alice, 'alice', [(TEA, [WRITE]), (TEA, [WRITE])], workspace=True, no_memory='false')
+    await case('full access remember', alice, 'alice', [
+        ('Remember that I like blue otters, then write the file NAME.txt with hello', [REMEMBER, WRITE]),
+        (SAVE, [WRITE])], workspace=True)
+    await case('full access list memories', alice, 'alice', [
+        ('List my memories, then write the file NAME.txt with hello', [MEMORIES, WRITE]), (SAVE, [WRITE])],
+               workspace=True)
+    persona = await alice.post('/api/presets/custom', json={
+        'name': 'Robin', 'temperature': 1.0, 'max_tokens': 0, 'system_prompt': 'Be kind.', 'enabled': True,
+        'persona_memory': 'The user likes green tea'})
+    assert persona.status_code == 200, persona.text
+    await case('full access persona', alice, 'alice', [(SAVE, [WRITE]), (SAVE, [WRITE])], workspace=True,
+               preset_id='custom')
     await case('full access page then note', alice, 'alice', [(LOOK + ', then add a note NAME', [BROWSE, NOTE])])
     settings(full_access=False, guard=True)
     await case('ask allow', alice, 'alice', [(CHAT, [DOCUMENT])], decision='approve')
@@ -464,7 +478,9 @@ def test_ajax_keeps_its_own_engine(signed_in):
 
 
 @pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("label", ["full access", "full access memory"])
+@pytest.mark.parametrize("label", [
+    "full access", "full access memory", "full access remember", "full access list memories", "full access persona",
+])
 def test_full_access_without_outside_text_does_not_ask(signed_in, label, model):
     for step in signed_in[label][model]["steps"]:
         assert step["cards"] == [] and step["effects"] == {**NOTHING, "file": "hello"}

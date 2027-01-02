@@ -1225,17 +1225,20 @@ def can_hold_outside_text(source: str) -> bool:
 
 # These report the workspace's name or the change that the model just made.
 _OWN_CHANGE_TOOLS = frozenset({"apply_patch", "edit_file", "get_workspace", "write_file"})
-# What the user's saved memories are called when ChatProcessor adds them to a chat.
-_SAVED_MEMORY_SOURCES = frozenset({"saved memory: pinned context", "saved memory: retrieved context"})
+# Saved memories and the notes of a persona, as the chat adds them, and the tool for memories.
+_SAVED_MEMORY_SOURCES = frozenset({
+    "manage_memory", "persona memory: continuity notes",
+    "saved memory: pinned context", "saved memory: retrieved context",
+})
 # One saves to a cache folder that the app chooses, the other only looks at jobs or stops them.
 _NO_COMMAND_OR_CHOSEN_FILE_TOOLS = frozenset({"download_attachment", "manage_bg_jobs"})
 
 
 def _asks_before_commands(source: str) -> bool:
     """Whether commands and file changes ask after this context source, with the guard off too."""
-    if source.casefold() in _SAVED_MEMORY_SOURCES:
+    if source.casefold().removeprefix("tool result: ") in _SAVED_MEMORY_SOURCES | _OWN_CHANGE_TOOLS:
         return False
-    return can_hold_outside_text(source) and source.removeprefix("tool result: ") not in _OWN_CHANGE_TOOLS
+    return can_hold_outside_text(source)
 
 
 def _runs_code_or_writes_files(tool_name: Any, content: Any) -> bool:
