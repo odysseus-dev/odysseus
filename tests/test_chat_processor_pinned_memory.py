@@ -203,3 +203,20 @@ def test_memory_management_detection_does_not_disable_normal_recall():
     assert ChatProcessor._is_memory_management_request("find my saved memories")
     assert ChatProcessor._is_memory_management_request("what do you remember about my nationality?")
     assert not ChatProcessor._is_memory_management_request("Explain how memory allocation works")
+
+
+def test_a_request_learned_from_a_chat_is_not_shown_again():
+    rows = [
+        {"id": "asked", "text": "User wants a daily water reminder at 9 AM.", "source": "auto", "timestamp": 1},
+        {"id": "style", "text": "User wants reminders to be one short line.", "source": "auto", "timestamp": 2},
+        {"id": "own", "text": "User wants a reminder tone that is quiet.", "source": "user", "timestamp": 3},
+    ]
+    processor = _processor(rows)
+    processor._hybrid_retrieve = lambda message, entries, k: entries[:k]
+
+    preface = processor.build_context_preface("Set a reminder for the car service", SimpleNamespace(
+        name="t", history=[], id="s"), use_rag=False, use_web=False, use_memory=True, agent_mode=True)[0]
+
+    text = _context_text(preface)
+    assert "water" not in text
+    assert "one short line" in text and "tone" in text

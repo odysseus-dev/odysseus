@@ -5,7 +5,7 @@ import re
 import time
 from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
-from services.memory.facts import alike, asks_about_themselves, content_words
+from services.memory.facts import alike, asks_about_themselves, content_words, learned_request
 from src.chat_helpers import extract_urls
 from src.hidden_text import NOTE as HIDDEN_TEXT_NOTE
 from src.youtube_handler import is_youtube_url
@@ -420,7 +420,7 @@ class ChatProcessor:
             mem_entries = self.memory_manager.load(owner=owner)
 
             pinned = [m for m in mem_entries if m.get("pinned")]
-            extended = [m for m in mem_entries if not m.get("pinned")]
+            extended = [m for m in mem_entries if not m.get("pinned") and not learned_request(m)]
 
             _used_records: list = []
             _seen_memory_text = set()
