@@ -6882,11 +6882,17 @@ def provider_request_messages(messages):
     return cleaned
 
 
-def provider_wire_messages(messages):
+def provider_wire_messages(messages, model=None):
     """Drop invalid placeholders only at the provider serialization boundary."""
+    keeps_reasoning = is_ajax_model(model)
     cleaned = []
     for item in provider_request_messages(messages):
-        item.pop('_harness_control', None)
+        control = item.pop('_harness_control', None)
+        # Ajax's chat template drops all reasoning before the last user message,
+        # unless that message is a tool response. A reminder in the middle of a
+        # turn must not make the model forget what it worked out so far.
+        if control and keeps_reasoning and item.get('role') == 'user' and isinstance(item.get('content'), str):
+            item['content'] = f"<tool_response>\n{item['content']}\n</tool_response>"
         # A reasoning-only/contentless model turn may be followed by a
         # harness-owned completion recovery.  Persisting that empty assistant
         # placeholder makes strict OpenAI-compatible providers reject the next
@@ -6944,7 +6950,7 @@ async def preview_model_response(
         # Server-only provenance guides trimming, not the model's wire schema.
         provider_request = {
             **request,
-            'messages': provider_wire_messages(request['messages']),
+            'messages': provider_wire_messages(request['messages'], request.get('model')),
         }
         if limit and answer < request['max_tokens']:
             provider_request['max_tokens'] = max(answer, fit_output_token_budget(
