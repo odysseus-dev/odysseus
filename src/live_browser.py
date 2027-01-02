@@ -324,9 +324,9 @@ def _stop_forgotten_browser() -> bool:
     try:
         found = subprocess.run(
             ["ps", "-ww", "-o", "command=", "-p", pid],
-            capture_output=True, text=True, timeout=5, check=True,
+            capture_output=True, text=True, errors="replace", timeout=5, check=True,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return False
     if f"--user-data-dir={PROFILE_DIR} " not in f"{found.stdout.strip()} ":
         return False

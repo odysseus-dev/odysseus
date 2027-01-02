@@ -79,6 +79,7 @@ def test_a_forgotten_browser_is_stopped_but_no_other_process(profile, ours):
     PermissionError(),
     subprocess.TimeoutExpired("ps", 5),
     subprocess.CalledProcessError(1, "ps"),
+    UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
 ])
 async def test_locked_profile_when_process_cannot_be_checked(profile, monkeypatch, error):
     path, lock = profile
@@ -86,13 +87,17 @@ async def test_locked_profile_when_process_cannot_be_checked(profile, monkeypatc
     browser = live_browser.LiveBrowser()
     open_page = AsyncMock(side_effect=live_browser.LiveBrowserError("ProcessSingleton"))
     monkeypatch.setattr(browser, "_run", open_page)
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=error))
+    run = Mock(side_effect=error)
+    monkeypatch.setattr(subprocess, "run", run)
     kill = Mock()
     monkeypatch.setattr(os, "kill", kill)
 
     with pytest.raises(live_browser.LiveBrowserError, match="restart Odysseus"):
         await browser._launch("about:blank")
 
+    run.assert_called_once()
+    assert run.call_args.kwargs.get("check") is True
+    assert run.call_args.kwargs.get("errors") == "replace"
     open_page.assert_awaited_once()
     kill.assert_not_called()
     assert _left(path) == list(NAMES)
