@@ -30,6 +30,8 @@
 
 ## Quick Start
 
+### With Docker
+
 You need Docker.
 
 ```bash
@@ -41,7 +43,31 @@ docker compose up -d --build
 
 Open `http://localhost:7011` when the containers are healthy and create your account.
 
-For native installs, Windows, macOS, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
+### Without Docker
+
+On Windows and macOS, this is the better choice for running models on your own computer.
+
+**Windows:** install [Python 3.14](https://www.python.org/downloads/windows/) (3.11.5 or newer works, but not 3.15 yet) and [Git for Windows](https://git-scm.com/download/win). Python's main download button gives 3.15, so pick 3.14 from the list. Then run this in PowerShell:
+
+```powershell
+git clone -b main https://github.com/odysseus-dev/odysseus.git
+cd odysseus
+powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
+```
+
+**macOS:** install [Homebrew](https://brew.sh), then run this in Terminal:
+
+```bash
+git clone -b main https://github.com/odysseus-dev/odysseus.git
+cd odysseus
+./start-macos.sh
+```
+
+The first start takes a few minutes. Your browser then opens `http://localhost:7000` on Windows or `http://localhost:7860` on macOS, where you create your account.
+
+### More options
+
+For Linux without Docker, GPUs, HTTPS and production setups, see the [setup guide](website/setup.md). If something doesn't start, see the [container startup guide](docs/container-startup.md).
 
 `dev` is the default branch and gets changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) for the more curated version.
 
