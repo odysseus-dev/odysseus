@@ -524,7 +524,8 @@ class VectorRAG:
         """Index a directory, and forget what its files no longer say.
 
         Adding a directory again replaces the chunks of changed and deleted
-        files. A file that could not be read or stored keeps its old chunks.
+        files. A file that could not be read keeps its old chunks, and so does
+        a changed file in a lane that did not store all of its new ones.
         """
         if file_extensions is None:
             file_extensions = DEFAULT_FILE_EXTENSIONS
@@ -572,16 +573,13 @@ class VectorRAG:
                             meta['owner'] = owner
 
                         chunk_ids = set()
-                        stored = True
                         for i, chunk in enumerate(self._split_into_chunks(content)):
+                            chunk_ids.add(_generate_doc_id(chunk, owner or "", fpath))
                             if self.add_document(chunk, {**meta, 'chunk_id': i}):
                                 indexed += 1
-                                chunk_ids.add(_generate_doc_id(chunk, owner or "", fpath))
                             else:
                                 failed += 1
-                                stored = False
-                        if stored:
-                            current_ids[fpath] = chunk_ids
+                        current_ids[fpath] = chunk_ids
                     except Exception as e:
                         logger.error(f"index {fpath}: {e}")
                         failed += 1
@@ -601,19 +599,30 @@ class VectorRAG:
     def _forget_stale_chunks(self, directory: str, owner: Optional[str], current_ids: Dict[str, Set[str]]) -> None:
         """Delete this owner's chunks that no file in the directory holds now.
 
-        ``current_ids`` maps each file that was fully stored to its chunk ids.
+        ``current_ids`` maps each file that was read to the chunk ids it should
+        have. Lanes fail independently, so a lane drops a changed file's old
+        chunks only if it holds all the current ones itself. The legacy
+        collection never gets new chunks and is copied into the lanes at every
+        start, so it drops them as soon as one lane holds the current ones.
         """
         directory = os.path.abspath(directory)
+        in_some_lane: Set[str] = set()
+        # The active lanes come before the legacy collection.
         for lane_name, collection in self._collections_for_delete():
             try:
                 rows = collection.get(include=["metadatas"])
+                held = set(rows["ids"])
+                replaced = {source for source, ids in current_ids.items() if ids <= held}
+                in_some_lane |= replaced
+                if lane_name == "legacy":
+                    replaced = in_some_lane
                 stale = []
                 for doc_id, meta in zip(rows["ids"], rows["metadatas"]):
                     source = meta.get("source") if isinstance(meta, dict) else None
                     if not isinstance(source, str) or (meta.get("owner") or "") != (owner or ""):
                         continue
                     if source in current_ids:
-                        if doc_id not in current_ids[source]:
+                        if source in replaced and doc_id not in current_ids[source]:
                             stale.append(doc_id)
                     elif _is_under(os.path.abspath(source), directory) and _is_gone(source):
                         stale.append(doc_id)
