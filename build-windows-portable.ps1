@@ -70,6 +70,15 @@ $dataArgs = @(
     "--add-data", "mcp_servers;mcp_servers",
     "--add-data", "services/hwfit/data;services/hwfit/data",
     "--add-data", "config;config",
+    "--add-data", "integrations;integrations",
+    # Files the app reads or starts by path, which PyInstaller cannot see.
+    "--add-data", "routes/cookbook/package_probe.py;routes/cookbook",
+    "--add-data", "services/cookbook/llama_prebuilt.py;services/cookbook",
+    "--add-data", "services/hwfit/kv_cache.py;services/hwfit",
+    "--add-data", "src/containment_worker.py;src",
+    "--add-data", "src/landlock_launcher.py;src",
+    "--add-data", "src/live_browser_stealth.js;src",
+    "--add-data", "src/realesrgan_wheel_builder.py;src",
     "--add-data", ".env.example;.env.example"
 )
 
