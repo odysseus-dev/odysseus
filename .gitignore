@@ -127,6 +127,11 @@ compound.config.json
 _scratch/
 /odysseus/
 
+# Rust & Tauri Build Output
+src-tauri/target/
+target/
+src-tauri/gen/
+
 # Real-application browser validation reports (scripts/run_real_playwright_validation.py)
 /artifacts/
 
