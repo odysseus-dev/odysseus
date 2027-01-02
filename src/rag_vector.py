@@ -630,6 +630,8 @@ class VectorRAG:
                 # Hard-split the long sentence
                 for start in range(0, sent_len, chunk_size - overlap):
                     chunks.append(sentence[start:start + chunk_size])
+                    if start + chunk_size >= sent_len:
+                        break
                 continue
 
             if current_len + sent_len + 1 > chunk_size and current_chunk:

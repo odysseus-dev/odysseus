@@ -6,6 +6,7 @@ the last `overlap` characters. That duplicate is indexed and keyword-scored
 twice, so retrieve_personal_keyword returns the same tail content twice.
 """
 from src.personal_docs import split_chunks
+from src.rag_vector import VectorRAG
 
 
 def test_no_duplicate_tail_chunk():
@@ -34,3 +35,11 @@ def test_overlap_is_preserved_between_chunks():
 
 def test_short_text_single_chunk():
     assert split_chunks("hello world", size=1000, overlap=200) == ["hello world"]
+
+
+def test_vector_split_keeps_only_chunks_that_add_text():
+    rag = VectorRAG.__new__(VectorRAG)  # No embedding service needed for splitting.
+    text = "abcdefghijklmnopqr"
+    assert rag._split_into_chunks(text[:-1], chunk_size=10, overlap=2) == [text[:10], text[8:-1]]
+    assert rag._split_into_chunks(text, chunk_size=10, overlap=2) == [text[:10], text[8:]]
+    assert rag._split_into_chunks(text + "s", chunk_size=10, overlap=2) == [text[:10], text[8:], "qrs"]
