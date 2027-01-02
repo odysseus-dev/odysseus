@@ -28,6 +28,7 @@ import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
 import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261231release104';
 import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArrowUpRecall.js?v=20260714promptrecall';
+import { wireTypeToFocus } from './composerTypeToFocus.js?v=20270102typetofocus1';
 import {
   createIncrementalDisplayProjector,
   createLiveThinkingThrottle,
@@ -1811,6 +1812,12 @@ import { invalidateSettings } from './appConfig.js';
     if (!_wireComposerSwipeSearch(composer)) {
       try { requestAnimationFrame(() => _wireComposerSwipeSearch(document.getElementById('message'))); } catch (_) {}
       setTimeout(() => _wireComposerSwipeSearch(document.getElementById('message')), 250);
+    }
+
+    // Typing a printable character outside inputs/overlays focuses #message.
+    if (!wireTypeToFocus(composer)) {
+      try { requestAnimationFrame(() => wireTypeToFocus(document.getElementById('message'))); } catch (_) {}
+      setTimeout(() => wireTypeToFocus(document.getElementById('message')), 250);
     }
   }
 
