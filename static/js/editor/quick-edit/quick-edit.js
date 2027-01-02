@@ -549,6 +549,13 @@ export function createQuickEdit({
     for (const [id, label, tid] of names) {
       if (q === label || q === tid) return id;
     }
+    // The whole rest of the prompt first, so names of two words match too.
+    const rest = q.replace(/^(?:use|select|switch\s+to|open|pick|choose|activate)\s+(?:the\s+)?/, '');
+    if (rest !== q) {
+      const wanted = [rest, rest.replace(/\s+tool$/, ''), rest.replace(/\s+(?:tool|brush)$/, '')];
+      const hit = names.find(([, label, tid]) => wanted.includes(label) || wanted.includes(tid));
+      if (hit) return hit[0];
+    }
     const m = q.match(/\b(?:use|select|switch\s+to|open|pick|choose|activate|apply)\b\s+(?:the\s+)?(.+?)\s*(?:tool|brush)?\b/);
     if (m) {
       const want = m[1].replace(/\s+tool$/, '').trim();

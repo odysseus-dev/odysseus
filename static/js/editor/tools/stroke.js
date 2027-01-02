@@ -33,14 +33,16 @@
 import { state } from '../state.js';
 import { canvasCoords } from '../canvas-coords.js';
 import { isLayerPixelLocked, isLayerTransparencyLocked } from '../layer-groups.js';
+import { historySourceFor } from '../history-brush.js';
 
-const STROKE_TOOLS = new Set(['brush', 'pixel', 'eraser', 'smudge', 'dodge', 'burn', 'inpaint']);
+const STROKE_TOOLS = new Set(['brush', 'pixel', 'eraser', 'historybrush', 'smudge', 'dodge', 'burn', 'inpaint']);
 
 function strokeLabel(tool) {
   if (tool === 'brush') return 'Brush stroke';
   if (tool === 'pixel') return 'Pixel stroke';
   if (tool === 'eraser') return 'Eraser stroke';
   if (tool === 'inpaint') return state.inpaintEraseStroke ? 'Erase mask' : 'Paint mask';
+  if (tool === 'historybrush') return 'History Brush stroke';
   if (tool === 'smudge') return 'Smudge stroke';
   if (tool === 'dodge') return 'Dodge stroke';
   if (tool === 'burn') return 'Burn stroke';
@@ -73,17 +75,29 @@ export function createStrokeTool({
       const activeMask = state.quickMaskActive && state.wandMask
         ? { mode: 'quick-selection', canvas: state.wandMask, ctx: state.wandMask.getContext('2d') }
         : getActiveMaskLayer();
-      if (['brush', 'pixel', 'eraser', 'smudge', 'dodge', 'burn'].includes(state.tool) && !activeMask && parent?.kind === 'placed') {
+      if (['brush', 'pixel', 'eraser', 'historybrush', 'smudge', 'dodge', 'burn'].includes(state.tool) && !activeMask && parent?.kind === 'placed') {
         showToast?.('Rasterize the placed layer before painting its pixels');
         return true;
       }
-      if (['brush', 'pixel', 'eraser', 'smudge', 'dodge', 'burn'].includes(state.tool) && !activeMask && isLayerPixelLocked(state, parent)) {
+      if (['brush', 'pixel', 'eraser', 'historybrush', 'smudge', 'dodge', 'burn'].includes(state.tool) && !activeMask && isLayerPixelLocked(state, parent)) {
         showToast?.('Unlock image pixels before painting');
         return true;
       }
       if (state.tool === 'eraser' && !activeMask && isLayerTransparencyLocked(state, parent)) {
         showToast?.('Unlock transparent pixels before erasing');
         return true;
+      }
+      if (state.tool === 'historybrush') {
+        const source = historySourceFor(state, parent);
+        if (source.error) {
+          showToast?.(source.error);
+          return true;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = source.imageData.width;
+        canvas.height = source.imageData.height;
+        canvas.getContext('2d', { willReadFrequently: true }).putImageData(source.imageData, 0, 0);
+        state.historyBrushSource = canvas;
       }
       // Capture the inpaint-erase flag for this stroke. Ctrl+Alt
       // pressed at pointerdown flips the persistent toggle for one
@@ -146,6 +160,7 @@ export function createStrokeTool({
       const wasDrawingInpaint = state.tool === 'inpaint';
       state.drawing = false;
       endStroke(e ? eventSample(e) : null);
+      state.historyBrushSource = null;
       composite();
       // Strokes composite every frame while drawing, but the layer panel is
       // intentionally not rebuilt at that frequency. Refresh once at the end
@@ -159,6 +174,7 @@ export function createStrokeTool({
       if (!state.drawing) return false;
       state.drawing = false;
       state.cloneSourceSnapshot = null;
+      state.historyBrushSource = null;
       undo?.();
       state.redoStack = [];
       composite();

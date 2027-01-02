@@ -8,6 +8,7 @@
  */
 import { state } from '../state.js';
 import { canvasCoords } from '../canvas-coords.js';
+import { isLayerPixelLocked, isLayerTransparencyLocked } from '../layer-groups.js';
 
 export function hexToRgb(color) {
   const hex = String(color || '').replace('#', '');
@@ -35,7 +36,8 @@ function matches(data, i, target, tolerance) {
  * @param {[number,number,number]} rgb fill colour (alpha forced opaque).
  * @param {{tolerance?: number, mask?: Uint8ClampedArray|null}} options
  *   `mask` is an optional RGBA alpha buffer; only pixels whose mask alpha
- *   is >= 128 are eligible (confines the fill to a selection).
+ *   is >= 128 are eligible (confines the fill to a selection). `erase` clears
+ *   the matching pixels to transparent instead (the Magic Eraser).
  * @returns {number} number of pixels filled.
  */
 export function floodFillImageData(data, width, height, startX, startY, rgb, options = {}) {
@@ -47,8 +49,10 @@ export function floodFillImageData(data, width, height, startX, startY, rgb, opt
   const startIdx = (y0 * width + x0) * 4;
   if (mask && mask[startIdx + 3] < 128) return 0;
   const target = [data[startIdx], data[startIdx + 1], data[startIdx + 2], data[startIdx + 3]];
-  const fill = [rgb[0], rgb[1], rgb[2], 255];
-  if (target[3] === 255
+  const erase = !!options.erase;
+  const fill = erase ? [0, 0, 0, 0] : [rgb[0], rgb[1], rgb[2], 255];
+  if (erase && target[3] === 0) return 0;
+  if (!erase && target[3] === 255
     && Math.abs(target[0] - fill[0]) <= tolerance
     && Math.abs(target[1] - fill[1]) <= tolerance
     && Math.abs(target[2] - fill[2]) <= tolerance) return 0;
@@ -77,7 +81,7 @@ export function floodFillImageData(data, width, height, startX, startY, rgb, opt
       data[i] = fill[0];
       data[i + 1] = fill[1];
       data[i + 2] = fill[2];
-      data[i + 3] = 255;
+      data[i + 3] = fill[3];
       filled++;
       if (sy > 0) {
         const up = eligible(x, sy - 1);
@@ -107,7 +111,7 @@ export function createBucketTool({ activeLayer, saveState, composite, renderLaye
   }
 
   // Flood-fill `layer` at layer-local pixel (x, y). Returns pixels filled.
-  function fillAtPoint(layer, x, y, { color, tolerance } = {}) {
+  function fillAtPoint(layer, x, y, { color, tolerance, erase = false } = {}) {
     if (!layer?.canvas || !layer.ctx) return 0;
     const lx = Math.floor(x);
     const ly = Math.floor(y);
@@ -116,10 +120,10 @@ export function createBucketTool({ activeLayer, saveState, composite, renderLaye
     const img = layer.ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height);
     const count = floodFillImageData(
       img.data, layer.canvas.width, layer.canvas.height, lx, ly,
-      hexToRgb(color || state.color), { tolerance: tol, mask: maskFor(layer) },
+      hexToRgb(color || state.color), { tolerance: tol, mask: maskFor(layer), erase },
     );
     if (!count) return 0;
-    saveState?.();
+    saveState?.(erase ? 'Magic Eraser' : undefined);
     layer.ctx.putImageData(img, 0, 0);
     invalidateLayerCaches?.(layer);
     composite?.();
@@ -140,9 +144,13 @@ export function createBucketTool({ activeLayer, saveState, composite, renderLaye
     return null;
   }
 
-  function fill(e) {
+  function fill(e, { erase = false } = {}) {
     const layer = paintableLayer();
-    if (!layer) { showToast?.('Select a pixel layer to fill'); return 0; }
+    if (!layer) { showToast?.(erase ? 'Select a pixel layer to erase' : 'Select a pixel layer to fill'); return 0; }
+    if (erase && (isLayerPixelLocked(state, layer) || isLayerTransparencyLocked(state, layer))) {
+      showToast?.('Unlock transparent pixels before erasing');
+      return 0;
+    }
     if (state.activeLayerId !== layer.id) {
       state.activeLayerId = layer.id;
       state.selectedLayerIds = [layer.id];
@@ -150,8 +158,8 @@ export function createBucketTool({ activeLayer, saveState, composite, renderLaye
     }
     const point = canvasCoords(e, state.mainCanvas);
     const off = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-    const count = fillAtPoint(layer, point.x - off.x, point.y - off.y);
-    if (!count) showToast?.('Nothing to fill there');
+    const count = fillAtPoint(layer, point.x - off.x, point.y - off.y, { erase });
+    if (!count) showToast?.(erase ? 'Nothing to erase there' : 'Nothing to fill there');
     return count;
   }
 

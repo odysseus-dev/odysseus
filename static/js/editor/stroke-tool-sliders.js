@@ -66,7 +66,7 @@ function wireToolSliders(prefix, fields) {
   });
 }
 
-export function wireStrokeToolSliders({ onPresetApplied, signal } = {}) {
+export function wireStrokeToolSliders({ onPresetApplied, onSymmetryChanged, signal } = {}) {
   wireToolSliders('eraser', { opacity: 'eraserOpacity', flow: 'eraserFlow', softness: 'eraserSoftness' });
   wireToolSliders('brush',  { opacity: 'brushOpacity',  flow: 'brushFlow',  softness: 'brushSoftness'  });
   wireToolSliders('clone',  { opacity: 'cloneOpacity',  flow: 'cloneFlow',  softness: 'cloneSoftness'  });
@@ -115,6 +115,22 @@ export function wireStrokeToolSliders({ onPresetApplied, signal } = {}) {
       const innerStop = Math.max(0, 70 - state.brushSmoothing * 0.7);
       smoothingPrev.style.background = `radial-gradient(circle, var(--fg) 0%, var(--fg) ${innerStop}%, transparent 90%)`;
     }
+  });
+  const symmetry = document.getElementById('ge-paint-symmetry');
+  const segments = document.getElementById('ge-symmetry-segments');
+  if (symmetry) symmetry.value = state.paintSymmetry;
+  if (segments) {
+    segments.value = String(state.symmetrySegments);
+    segments.hidden = state.paintSymmetry !== 'radial';
+  }
+  symmetry?.addEventListener('change', () => {
+    state.paintSymmetry = symmetry.value;
+    if (segments) segments.hidden = symmetry.value !== 'radial';
+    onSymmetryChanged?.();
+  });
+  segments?.addEventListener('input', () => {
+    state.symmetrySegments = Math.max(2, Math.min(24, parseInt(segments.value, 10) || 6));
+    onSymmetryChanged?.();
   });
   blend?.addEventListener('change', (e) => { state.brushBlendMode = e.target.value; });
   document.getElementById('ge-pressure-flow')?.addEventListener('change', e => { state.pressureFlow = e.target.checked; });

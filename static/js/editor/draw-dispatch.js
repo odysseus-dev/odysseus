@@ -28,7 +28,7 @@ let _pendingCursorEvent = null;
 
 const _cursorOverlayTools = new Set([
   'eraser', 'pixel', 'inpaint', 'lasso', 'brush', 'clone', 'heal',
-  'smudge', 'dodge', 'burn', 'liquify', 'quickselect', 'objectselect'
+  'historybrush', 'smudge', 'dodge', 'burn', 'liquify', 'quickselect', 'objectselect'
 ]);
 
 function _invalidateCoordsCaches() {
@@ -302,6 +302,7 @@ export function createDrawDispatch({
     if (state.tool === 'move') return _beginMove(e);
     if (state.tool === 'crop') return _beginCrop(e);
     if (state.tool === 'bucket') return _bucketTool.fill(e);
+    if (state.tool === 'magiceraser') return _bucketTool.fill(e, { erase: true });
     if (state.tool === 'lasso') return _beginLasso(e);
     if (state.tool === 'quickselect') return _quickSelectTool.begin(e);
     if (state.tool === 'objectselect') return _objectSelectTool.begin(e);

@@ -4332,6 +4332,31 @@ body.ge-editor-open textarea.ge-direct-text-editor {
   border-radius: 4px;
   font-size: 10px;
 }
+.ge-layer-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 92px);
+  gap: 6px;
+  padding: 4px 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.ge-layer-filter-row[hidden] { display: none; }
+.ge-layer-filter-row input,
+.ge-layer-filter-row select {
+  width: 100%;
+  min-width: 0;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.ge-layer-filter-empty {
+  padding: 14px 10px;
+  font-size: 11px;
+  text-align: center;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+#ge-symmetry-segments { width: 46px; flex: 0 0 auto; }
+#ge-symmetry-segments[hidden] { display: none; }
 .ge-layer-selection-bar {
   min-height: 30px;
   display: flex;

@@ -1,3 +1,5 @@
+import { LAYER_KINDS } from '../layer-filter.js';
+
 /**
  * Build the editor's right-panel controls innerHTML.
  *
@@ -86,6 +88,15 @@ export function controlsHTML({ color, brushSize, wandTolerance, bucketTolerance 
                 <option value="screen">Screen</option><option value="overlay">Overlay</option>
                 <option value="soft-light">Soft Light</option><option value="color">Color</option>
               </select>
+            </div>
+            <div class="ge-control-row" id="ge-symmetry-row">
+              <label for="ge-paint-symmetry">Symmetry</label>
+              <select id="ge-paint-symmetry" title="Repeat every stroke mirrored around the centre of the picture">
+                <option value="off">Off</option><option value="vertical">Left / right</option>
+                <option value="horizontal">Top / bottom</option><option value="both">Four ways</option>
+                <option value="radial">Circle</option>
+              </select>
+              <input type="number" id="ge-symmetry-segments" min="2" max="24" step="1" value="6" title="How many times the stroke repeats around the circle" aria-label="Repeats around the circle" hidden />
             </div>
             <div class="ge-brush-stroke-group" data-stroke-tool="brush">
               <div class="ge-section-title" id="ge-stroke-title-brush">Brush</div>
@@ -886,6 +897,10 @@ export function layerPanelHTML() {
       <label class="ge-layer-opacity-head" for="ge-layer-header-opacity" title="Active layer opacity">Opacity
         <input type="number" id="ge-layer-header-opacity" min="0" max="100" step="1" value="100" />
       </label>
+    </div>
+    <div class="ge-layer-filter-row" id="ge-layer-filter-row" role="search">
+      <input type="search" id="ge-layer-search" placeholder="Find a layer" aria-label="Find a layer" autocomplete="off" />
+      <select id="ge-layer-kind" aria-label="Kind of layer">${LAYER_KINDS.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select>
     </div>
     <div class="ge-layer-selection-bar" id="ge-layer-selection-bar" hidden>
       <span id="ge-layer-selection-count">2 layers</span>

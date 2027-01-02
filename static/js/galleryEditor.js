@@ -2864,6 +2864,7 @@ function _buildEditor(container) {
   // Clone) — full implementation in editor/stroke-tool-sliders.js.
   wireStrokeToolSliders({
     signal,
+    onSymmetryChanged: () => composite(),
     onPresetApplied: () => {
       _brushSizeSync(null);
       const values = {

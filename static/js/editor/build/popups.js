@@ -30,6 +30,7 @@ export function shortcutsPopupHTML() {
           <div><kbd>B</kbd> Brush</div>
           <div><kbd>E</kbd> Eraser</div>
           <div><kbd>${TOOL_SHORTCUTS.clone}</kbd> Clone Stamp <span style="opacity:0.5">(Alt-click = set source)</span></div>
+          <div><kbd>1</kbd>–<kbd>0</kbd> Brush opacity <span style="opacity:0.5">(Shift = flow)</span></div>
           <div><kbd>L</kbd> Lasso</div>
           <div><kbd>W</kbd> Wand</div>
           <div><kbd>${TOOL_SHORTCUTS.marquee}</kbd> Marquee</div>
