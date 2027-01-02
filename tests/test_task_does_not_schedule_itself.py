@@ -14,7 +14,7 @@ def task(prompt="Remind me every Monday to water the plants.", **extra):
 
 @pytest.mark.parametrize("extra", [{}, {"schedule": "cron"}, {"trigger_type": None}])
 def test_a_repeating_task_says_it_is_already_scheduled(extra):
-    due = task(**extra)
+    due = task("Tell me a joke every Monday.", **extra)
     assert task_scheduler._due_prompt(due).startswith(due.prompt)
     assert "already scheduled" in task_scheduler._due_prompt(due)
 
