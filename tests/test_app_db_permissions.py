@@ -6,6 +6,23 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize("driver", ["sqlite", "sqlite+pysqlite"])
+def test_startup_creates_missing_sqlite_parent(tmp_path, driver):
+    db_file = tmp_path / "nested" / "store" / "app.db"
+    env = {
+        **os.environ,
+        "ODYSSEUS_DATA_DIR": str(tmp_path / "data"),
+        "DATABASE_URL": f"{driver}:///{db_file.as_posix()}?cache=shared",
+    }
+    subprocess.run(
+        [sys.executable, "-c", "import core.database"],
+        env=env,
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+    )
+    assert db_file.is_file()
+
+
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="POSIX mode bits (0o600) don't exist on Windows; safe_chmod no-ops there.",
