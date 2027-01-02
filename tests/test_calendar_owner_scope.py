@@ -157,6 +157,7 @@ def _import_calendar_routes(monkeypatch):
     import routes
     monkeypatch.setattr(routes, "calendar_routes", None, raising=False)
     monkeypatch.delitem(sys.modules, "routes.calendar_routes", raising=False)
+    monkeypatch.delattr("routes.calendar_routes", raising=False)
     mod = __import__("routes.calendar_routes", fromlist=["setup_calendar_routes"])
     monkeypatch.setattr(mod, "or_", lambda *args: _Expr("or", children=args))
     monkeypatch.setattr(mod, "and_", lambda *args: _Expr("and", children=args))
