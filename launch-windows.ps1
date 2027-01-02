@@ -62,7 +62,7 @@ function Find-GitBash {
     return $null
 }
 
-# 1. Locate a Python interpreter (3.11.5+ required; current maintained patch release recommended)
+# 1. Locate a Python interpreter (3.11.5 up to 3.14; current maintained patch release recommended)
 Write-Step "Checking for Python"
 function Get-PythonVersionText($launcher, $launcherArgs) {
     try {
@@ -83,7 +83,8 @@ function Test-SupportedPythonVersion($ver) {
     } catch {
         return $false
     }
-    return ($major -gt 3) -or ($major -eq 3 -and $minor -gt 11) -or ($major -eq 3 -and $minor -eq 11 -and $patch -ge 5)
+    # onnxruntime has no wheels for Python 3.15 yet, so pip fails there. Raise the limit once it does.
+    return ($major -eq 3) -and (($minor -eq 11 -and $patch -ge 5) -or ($minor -ge 12 -and $minor -le 14))
 }
 
 $pyExe = $null
@@ -126,16 +127,24 @@ if ($pyExe -like "*WindowsApps*python.exe") {
     }
 }
 
+# An existing venv can use a Python that py and PATH do not list, such as one installed by uv.
+$venvDir = Join-Path $PSScriptRoot "venv"
+$venvPy = Join-Path $venvDir "Scripts\python.exe"
+if (-not $pyExe -and (Test-Path $venvPy)) {
+    $ver = Get-PythonVersionText $venvPy @()
+    if (Test-SupportedPythonVersion $ver) {
+        $pyExe = (& $venvPy -c "import sys; print(sys._base_executable)").Trim()
+        $pyVersion = $ver
+    }
+}
+
 if (-not $pyExe) {
-    Fail "Couldn't find Python 3.11.5+ for Windows setup (required for patched soupsieve>=4.0.0; a current maintained Python patch release is recommended). Install from https://www.python.org/downloads/, then re-run this script."
+    Fail "Couldn't find a supported Python for Windows setup. Odysseus needs 3.11.5 up to 3.14 (onnxruntime cannot be installed on 3.15 yet). Install Python 3.14 from https://www.python.org/downloads/windows/, then re-run this script. Newer versions can stay installed."
 }
 $pythonLabel = ("Using Python {0}: {1} {2}" -f $pyVersion, $pyExe, ($pyArgs -join ' ')).TrimEnd()
 Write-Host $pythonLabel
 
-# 2. Create the virtualenv if missing (and verify existing venv meets 3.11.5+ and has no deprecated orjson/chromadb packages)
-$venvDir = Join-Path $PSScriptRoot "venv"
-$venvPy = Join-Path $venvDir "Scripts\python.exe"
-
+# 2. Create the virtualenv if missing (and verify existing venv uses a supported Python and has no deprecated orjson/chromadb packages)
 # --- BEGIN_APP_VENV_HELPERS ---
 function Invoke-NoOrjsonGuard($targetPy) {
     $guardScript = Join-Path "scripts" "check_no_orjson.py"
@@ -188,7 +197,7 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
         $venvVer = Get-PythonVersionText $venvPy @()
         if (-not (Test-SupportedPythonVersion $venvVer)) {
             $detected = if ($venvVer) { $venvVer } else { "unknown" }
-            Fail ("Existing venv uses Python {0}, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0). Remove the venv folder and re-run this script with a current maintained Python release." -f $detected)
+            Fail ("Existing venv uses Python {0}, which is not supported (needs 3.11.5 up to 3.14). Remove the venv folder and re-run this script." -f $detected)
         }
         $guard = Invoke-NoOrjsonGuard $venvPy
         if ($guard.ExitCode -eq 0) {

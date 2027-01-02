@@ -25,7 +25,7 @@ if (-not (Test-Path $launcherPath)) {
 # 1. Verify full launch-windows.ps1 parses with zero syntax errors.
 $parseTokens = $null
 $parseErrors = $null
-$null = [System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$parseTokens, [ref]$parseErrors)
+$launcherAst = [System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$parseTokens, [ref]$parseErrors)
 if ($parseErrors -and $parseErrors.Count -gt 0) {
     $details = ($parseErrors | ForEach-Object { $_.Message }) -join "; "
     throw "launch-windows.ps1 syntax parse failed: $details"
@@ -42,6 +42,10 @@ if ($startIdx -lt 0 -or $endIdx -lt 0 -or $endIdx -le $startIdx) {
     throw "Could not locate app venv helper markers in launch-windows.ps1"
 }
 $helpersCode = $launcherText.Substring($startIdx, ($endIdx + $endMarker.Length) - $startIdx)
+$versionCheckCode = $launcherAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Test-SupportedPythonVersion"
+}, $true).Extent.Text
 
 function Assert-True($condition, $message) {
     if (-not $condition) {
@@ -162,13 +166,7 @@ function Get-PythonVersionText(`$launcher, `$launcherArgs) {
         return `$null
     }
 }
-function Test-SupportedPythonVersion(`$ver) {
-    if (-not `$ver) { return `$false }
-    `$parts = `$ver.Split('.')
-    if (`$parts.Length -lt 3) { return `$false }
-    `$major = [int]`$parts[0]; `$minor = [int]`$parts[1]; `$patch = [int]`$parts[2]
-    return (`$major -gt 3) -or (`$major -eq 3 -and `$minor -gt 11) -or (`$major -eq 3 -and `$minor -eq 11 -and `$patch -ge 5)
-}
+$versionCheckCode
 
 $helpersCode
 
@@ -574,6 +572,47 @@ try { Ensure-AppVenv '$basePyI' @() '$venvDirI' '$venvPyI' } catch { }
     }
     Assert-True ($seenBackups[0] -ne $seenBackups[1]) ("Backup names collided within same PID: $($seenBackups -join ', ')")
     Write-Host "PASS: Backup directory name uses unique per-run GUID suffix ($($seenBackups[0]) != $($seenBackups[1]))"
+
+    # Scenario J: Only Python versions that requirements.txt can be installed on are accepted
+    . ([scriptblock]::Create($versionCheckCode))
+    foreach ($ver in @("3.11.5", "3.12.0", "3.13.2", "3.14.3")) {
+        Assert-True (Test-SupportedPythonVersion $ver) "Python $ver should be accepted"
+    }
+    foreach ($ver in @("3.10.11", "3.11.4", "3.15.0", "3.15.2", "4.0.0", "3.14", "unknown", "")) {
+        Assert-True (-not (Test-SupportedPythonVersion $ver)) "Python '$ver' should be rejected"
+    }
+    Write-Host "PASS: Python version check accepts 3.11.5 up to 3.14 only"
+
+    # Scenario K: A venv left behind by a failed install on Python 3.15 is reported, not reused
+    $wsK = New-CaseWorkspace $tmpRoot "case_venv_too_new"
+    $logK = Join-Path $wsK "calls.log"
+    $venvDirK = Join-Path $wsK "venv"
+    New-Item -ItemType Directory -Force -Path (Join-Path $venvDirK "Scripts") | Out-Null
+    Set-Content -Path (Join-Path $venvDirK ".marker") -Value "original"
+    $venvPyK = Join-Path (Join-Path $venvDirK "Scripts") ("python.exe" + $ext)
+    $basePyK = Join-Path $wsK ("base_py" + $ext)
+    New-FakePythonStub $venvPyK $logK 0 0 1 $venvPyK
+    (Get-Content -Raw $venvPyK).Replace("3.12.8", "3.15.2") | Set-Content -Path $venvPyK -Encoding Ascii -NoNewline
+    New-FakePythonStub $basePyK $logK 0 0 0 $venvPyK
+
+    $resK = Invoke-IsolatedScenario "VenvTooNew" $wsK @"
+`$launched = `$false
+try {
+    Ensure-AppVenv '$basePyK' @() '$venvDirK' '$venvPyK'
+    `$launched = `$true
+} catch {
+    Write-Host ("CAUGHT=" + `$_.Exception.Message)
+}
+Write-Host ("LAUNCHED=" + `$launched)
+"@
+    Assert-True ($resK.ExitCode -eq 0) ("Scenario K runner crashed: " + $resK.Output)
+    Assert-True ($resK.Output.Contains("LAUNCHED=False")) ("Odysseus launched from a Python 3.15 venv: " + $resK.Output)
+    Assert-True ($resK.Output.Contains("Existing venv uses Python 3.15.2")) ("Python 3.15 venv was not reported: " + $resK.Output)
+    $callsK = @(Get-Content $logK)
+    Assert-True (@($callsK | Where-Object { $_ -like "*pip install*" }).Count -eq 0) ("pip ran in a Python 3.15 venv: $($callsK -join ' | ')")
+    Assert-True ((Get-Content -Raw (Join-Path $venvDirK ".marker")).Trim() -eq "original") "Python 3.15 venv was modified"
+    Assert-UserStateUntouched $wsK
+    Write-Host "PASS: Existing Python 3.15 venv is reported before pip runs"
 
     Write-Host "ALL_WINDOWS_LAUNCHER_PS_TESTS_PASSED"
 } finally {
