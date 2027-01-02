@@ -347,10 +347,20 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             normalized_name, args = normalize_native_function_args(name, args)
             if not denial_only:
                 schema = offered.get(normalized_name, schema)
+        parameters = schema.get('parameters') or {'type': 'object'}
         try:
-            jsonschema.validate(args, schema.get('parameters') or {'type': 'object'})
+            jsonschema.validate(args, parameters)
         except jsonschema.ValidationError as exc:
-            raise RunValidationError(_argument_diagnostic(exc)) from exc
+            diagnostic = _argument_diagnostic(exc)
+            # Name them all at once. A model that corrects one at a time runs out of tries.
+            errors = jsonschema.validators.validator_for(parameters)(parameters).iter_errors(args)
+            refused = {error.absolute_path[0] for error in errors
+                       if len(error.absolute_path) == 1 and error.instance is None}
+            nulls = [field for field in parameters.get('properties') or {} if field in refused]
+            if len(nulls) > 1:
+                diagnostic += (f". These fields cannot be null: {', '.join(nulls)}. "
+                               "Give each one a value, or leave it out if it is optional")
+            raise RunValidationError(diagnostic) from exc
         if (note_body_required and name == "manage_notes" and not denial_only
                 and args.get("action") in {"add", "update"}
                 # The request's body belongs to one call. A call that carries its
@@ -655,14 +665,15 @@ async def stream_execution(options, profile):
                                       'completion checks are not supported. No action was performed.'})
                 yield 'data: [DONE]\n\n'
                 return
-            if options.get('turn_contract') is None:
-                raise RunValidationError('Spec routing without an admitted contract is unavailable')
+            # Skill tests, scheduled tasks and job follow-ups carry no contract, so
+            # there is no offer to route. They run as they do for any other model.
+            spec_surface = options.get('turn_contract') is not None
         hook = runtime_hooks.current_runtime_hook(invocation, role='OWNER')
         if hook is not None:
             if hook.abi_version != '1':
                 raise RunValidationError('Unsupported runtime hook ABI')
             hook.require_owner(invocation)
-            if spec_surface:
+            if tool_mode == 'spec':
                 raise RunValidationError('Spec routing is outside the held native cohort')
             if options.get('defer_context_shaping'):
                 raise RunValidationError('Deferred shaping is outside the held native cohort')
@@ -1046,7 +1057,7 @@ async def stream_execution(options, profile):
             exhausted = f'Reached the {limit}'
             if hook is None:
                 recovering_answer = AnswerRecovery.LIMIT
-                history.append({'role': 'system', 'content': (
+                history.append({'role': 'user', '_agent_injected': 'context', 'content': (
                     f'{exhausted} for this turn, so no more tools run. Answer the user now from the results '
                     'above: what you found or finished, and what is still open. Do not call tools.')})
 
@@ -1873,7 +1884,9 @@ async def stream_execution(options, profile):
                                       if m.get('role') == 'user' and isinstance(m.get('content'), str)), '')
                     hint = domain_followup(user_text, records)
                     if hint:
-                        history.append({'role': 'system', 'content': hint})
+                        # Not a system message: transports fold those into the first one,
+                        # and a changed start makes a local server read the whole chat again.
+                        history.append({'role': 'user', 'content': hint, '_agent_injected': 'context'})
     except Exception as exc:
         # Cancellation and GeneratorExit are BaseExceptions: propagate them
         # after owned cleanup, with no fabricated terminal event.

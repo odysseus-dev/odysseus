@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from contextvars import ContextVar
 from typing import List, Optional
 from urllib.parse import urljoin, urlparse, parse_qs
 
@@ -16,6 +17,9 @@ from .analytics import RateLimitError, error_logger
 from .query import build_enhanced_query
 
 logger = logging.getLogger(__name__)
+
+# Engines that refused a SearXNG search in this request, with the reason they gave.
+refused_engines: ContextVar[dict | None] = ContextVar("refused_engines", default=None)
 
 # Provider registry — maps setting value to (label, needs_key, needs_url)
 PROVIDER_INFO = {
@@ -315,6 +319,12 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
             unresponsive = data.get("unresponsive_engines") if isinstance(data, dict) else None
             if unresponsive:
                 logger.info(f"SearXNG unresponsive engines for {query!r}: {unresponsive}")
+                refused = refused_engines.get()
+                if refused is not None:
+                    general = {name.strip() for name in _GENERAL_ENGINES.split(",")}
+                    refused.update((str(row[0]), str(row[1])) for row in unresponsive
+                                   if isinstance(row, (list, tuple)) and len(row) > 1
+                                   and str(row[0]).split(" ")[0] in general)
         return parsed
     except Exception as e:
         logger.warning(f"SearXNG JSON API search failed: {e}")

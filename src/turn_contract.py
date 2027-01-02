@@ -855,6 +855,122 @@ def _explicit_email_attachment_read(message: str) -> tuple[str, int] | None:
     return None
 
 
+_NUMBER = r"-?\d+(?:\.\d+)?"
+_ARITHMETIC_START = re.compile(r"(?:what(?: is|'s) |calculate )?" + _NUMBER, re.I)
+_ARITHMETIC_STEP = re.compile(
+    r"(?: ?[+*/×÷−-] ?| (?:plus|minus|times|divided by|multiplied by) )" + _NUMBER, re.I,
+)
+_ARITHMETIC_END = re.compile(
+    r"[?.!]?(?: (?:reply|answer) (?:with )?(?:just |only )?(?:the )?(?:number|result)[.!]?)?",
+    re.I,
+)
+_EXPLANATION = re.compile(
+    r"(?:please )?explain (?:how|why) ([a-z]+(?: [a-z]+){1,7}?)"
+    r"(?: in (?:one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2}) (?:short )?sentences?)?[.!?]?",
+    re.I,
+)
+_CONTEXTUAL_WORDS = frozenset(
+    "i my our your you this that these those it here now today yesterday tomorrow latest current recent "
+    "currently live last next new and then from via using use with search sources citations cite citing according references referencing verify "
+    "is are was were did had went fell broke happened incident outage production deployment logs status "
+    "fail fails crash crashes error errors build pipeline tests inflation price prices".split()
+)
+_RECALL = re.compile(r"(?:please )?repeat (?:the|my) ([a-z]+(?: [a-z]+){0,2})[.!?]?", re.I)
+_FACT = re.compile(
+    r"(?:the|my) (?P<label>[a-z]+(?: [a-z]+){0,2}) is (?P<value>[a-z0-9-]+)[.!]?"
+    r"(?P<ack> (?:reply|answer) (?:with )?(?:only |just )?ok[.!]?)?",
+    re.I,
+)
+
+
+def _is_arithmetic_request(text: str) -> bool:
+    first = _ARITHMETIC_START.match(text)
+    if not first:
+        return False
+    # Consume one operand at a time so an invalid suffix cannot backtrack over the chain.
+    pos = first.end()
+    while step := _ARITHMETIC_STEP.match(text, pos):
+        pos = step.end()
+    return pos > first.end() and _ARITHMETIC_END.fullmatch(text, pos) is not None
+
+
+def clarify_arithmetic_signs(text: str) -> str:
+    """Spell out subtraction of a negative only in complete arithmetic requests."""
+    if len(text) > 200:
+        return text
+    lower = text.lower()
+    if "--" not in text and "- -" not in text and "minus -" not in lower:
+        return text
+    if not _is_arithmetic_request(text.strip()):
+        return text
+    # Keep operator precedence clear when words and consecutive signs are mixed.
+    symbols = {"multiplied by": "*", "times": "*", "divided by": "/", "plus": "+", "minus": "-"}
+    normalized = re.sub(
+        r" (multiplied by|divided by|times|plus|minus) ",
+        lambda match: f" {symbols[match[1].lower()]} ",
+        text,
+        flags=re.I | re.ASCII,
+    )
+    return re.sub(r" ?- ?-", " + ", normalized)
+
+
+def self_contained_answer(message: str, history: list) -> bool:
+    """Only complete requests with no external target qualify for a direct answer."""
+    text = message.strip()
+    if len(text) > 200:
+        return False
+    if _is_arithmetic_request(text):
+        return True
+    if any(re.search(pattern, text, re.I) for pattern in _FAMILY_WORDS.values()):
+        return False
+    explanation = _EXPLANATION.fullmatch(text)
+    if explanation:
+        words = explanation[1].lower().split()
+        return _CONTEXTUAL_WORDS.isdisjoint(words) and not any(
+            len(word) > 4 and word.endswith("ed") for word in words
+        )
+    fact = _FACT.fullmatch(text)
+    if fact:
+        return bool(fact["ack"])
+
+    return recalled_fact_value(text, history) is not None
+
+
+def recalled_fact_value(text: str, history: list) -> str | None:
+    """Copy a single value only from the immediately preceding trusted user turn."""
+    text = text.strip()
+    if len(text) > 200:
+        return None
+    recall = _RECALL.fullmatch(text)
+    if not recall:
+        return None
+    from src.agent_runtime.route_request import message_content_text
+
+    # A transcript may already contain this request. Only the preceding user
+    # can supply the fact, never an assistant guess or a tool result.
+    recent = history[-3:]
+    if recent and recent[-1].get("role") == "user" and message_content_text(recent[-1]).strip() == text:
+        recent = recent[:-1]
+    if len(recent) < 2 or recent[-1].get("role") != "assistant":
+        return None
+    prior = recent[-2]
+    metadata = prior.get("metadata") or {}
+    if (prior.get("role") != "user" or prior.get("_agent_injected")
+            or not isinstance(metadata, dict)
+            or metadata.get("trusted") is False or metadata.get("tool_gate_untrusted")):
+        return None
+    prior_text = message_content_text(prior).strip()
+    if len(prior_text) > 200:
+        return None
+    fact = _FACT.fullmatch(prior_text)
+    if not fact or fact["label"].casefold() != recall[1].casefold():
+        return None
+    # A status like "the backup is complete" can precede a request to run it again.
+    if fact["ack"] or re.fullmatch(r"[a-z]+-\d+", fact["value"], re.I):
+        return fact["value"]
+    return None
+
+
 def inline_text_transformation(message: str) -> bool:
     """An explicit text-editing prefix makes the colon payload data, not a tool request.
 
@@ -1053,6 +1169,16 @@ def _routing_email_scope(message: str) -> str:
     if not (1 <= len(folder_name) <= 64) or not re.fullmatch(r'[\w /\-\"\x27()]{1,64}', folder_name):
         return text
     return stripped[:base_off + use_m.start()] + use_m.group('boundary') + 'Use the email mailbox.'
+
+
+_MCP_AS_MEANS = re.compile(
+    r"\b(?<!to )(?:us(?:e|ing)|with|via|through)\s+(?:[\w'.&-]+\s+){0,5}?mcp(?:\s+(?:servers?|connections?|tools?))?\b", re.I)
+
+
+def uses_mcp_for_a_task(text: str) -> bool:
+    """"Use the Harbor MCP tools to check ..." is a task, not a question about the tools."""
+    rest, found = _MCP_AS_MEANS.subn(" ", text)
+    return bool(found) and not re.search(r"\b(?:tools?|mcp)\b", rest, re.I)
 
 
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
@@ -1521,6 +1647,7 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
         return frozenset({"web_search"})
     if (
         re.search(r"\bmcp\b", text, re.I)
+        and not uses_mcp_for_a_task(text)
         and re.search(r"\b(?:servers?|connections?|tools?)\b", text, re.I)
         and re.search(
             r"\b(?:what|which|wich|show|list|check|connected|configured|hooked\s+up|"
@@ -2081,7 +2208,8 @@ def _selected_tools_for_text(message: str) -> frozenset[str] | None:
             (r"\b(?:api|access)\s+tokens?\b", "manage_tokens"),
             (r"\bwebh(?:ooks?|oks?)\b", "manage_webhooks"),
         )
-        matched_admin = [tool for target, tool in admin_targets if re.search(target, text, re.I)]
+        matched_admin = [tool for target, tool in admin_targets if re.search(target, text, re.I)
+                         and not (tool == "manage_mcp" and uses_mcp_for_a_task(text))]
         if len(matched_admin) == 1:
             return frozenset(matched_admin)
     session_noun = r"(?:chats?|sessions?|conversations?)"
@@ -3780,13 +3908,14 @@ def _required_read_operation_for_request(
         return RequiredReadOperation("manage_documents", {"action": "list"}, maximum)
     if (
         re.search(r"\bmcp\b", text, re.I)
+        and not uses_mcp_for_a_task(text)
         and re.search(r"\btools?\b", text, re.I)
         and re.search(r"\b(?:what|which|wich|show|list|check|available|expose[ds]?)\b", text, re.I)
         and not re.search(r"\b(?:add|delete|remove|enable|disable|reconnect|change)\b", text, re.I)
     ):
         return RequiredReadOperation("manage_mcp", {"action": "list_tools"}, maximum)
     tool_inventory_clauses = re.split(r"[\n.!?;]+", text)
-    if any(
+    if not uses_mcp_for_a_task(text) and any(
         re.search(r"\b(?:agent\s+)?tools?\b", clause, re.I)
         and re.search(
             r"\b(?:disabled|enabled|available|unavailable|toggles?|"

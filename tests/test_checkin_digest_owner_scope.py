@@ -109,3 +109,28 @@ def test_digest_includes_start_and_excludes_end():
         assert [ev.uid for ev in _checkin_calendar_events(db, "alice", start, end)] == [
             "start", "inside",
         ]
+
+
+def test_digest_reads_event_times_on_the_users_clock():
+    from datetime import timezone
+
+    from src.task_scheduler import _local_event_start
+    tokyo = timezone(timedelta(hours=9))
+    db = _TS()
+    try:
+        db.add(CalendarCal(id="tz-cal", owner="alice", name="A"))
+        for uid, start, all_day in (
+            ("passed", datetime(2026, 6, 9, 22, 0), False),     # 07:00 on the 10th in Tokyo
+            ("dentist", datetime(2026, 6, 10, 1, 0), False),    # 10:00 on the 10th in Tokyo
+            ("birthday", datetime(2026, 6, 10), True),
+            ("tomorrow", datetime(2026, 6, 11), True),
+        ):
+            db.add(CalendarEvent(uid=uid, calendar_id="tz-cal", summary=uid, dtstart=start, all_day=all_day,
+                                 dtend=start + timedelta(hours=1), is_utc=not all_day, status="confirmed"))
+        db.commit()
+        found = _checkin_calendar_events(
+            db, "alice", datetime(2026, 6, 10, 8, 0), datetime(2026, 6, 11, 8, 0), tokyo)
+        assert [ev.uid for ev in found] == ["birthday", "dentist"]
+        assert _local_event_start(found[1], tokyo) == datetime(2026, 6, 10, 10, 0)
+    finally:
+        db.close()

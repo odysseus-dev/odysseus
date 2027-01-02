@@ -569,7 +569,7 @@ adapter (and the 0.9 GB vision file for GGUF).
 | [GGUF 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) (`Q8_0`) | 11 GB (9.8 GB model) | Macs and most GPUs | llama.cpp |
 | [GPTQ 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-GPTQ-Int4) | 12 GB (11.9 GB model) | NVIDIA, 24 GB card (Linux / WSL2) | vLLM |
 | [Full size](https://huggingface.co/pewdsiepie/Ajax-9B) | 20 GB (19.3 GB model) | NVIDIA, 48 GB card (Linux / WSL2) | vLLM |
-| [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon (native macOS) | MLX |
+| [MLX 4-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-4bit) | 8 GB (7.5 GB model) | Apple Silicon, 16 GB RAM only with other apps closed (native macOS) | MLX |
 | [MLX 8-bit](https://huggingface.co/pewdsiepie/Ajax-9B-MLX-8bit) | 11 GB (10.4 GB model) | Apple Silicon, 32 GB+ RAM (native macOS) | MLX |
 
 ## Troubleshooting & Advanced Setup
@@ -985,7 +985,7 @@ To back up or restore everything in `data/`, see the
 For upgrading from 1.0.3 to 1.0.4 and rolling back, see the
 [1.0.4 Upgrade Guide](upgrade-1.0.4.md).
 
-From 1.0.4 to 1.0.5 there are no extra steps: make a backup, update the checkout or
+From 1.0.4 or later to 1.0.9 there are no extra steps: make a backup, update the checkout or
 the image, and start Odysseus again.
 
 For using Notes (checklists, images, sharing, reminders and agent actions), see

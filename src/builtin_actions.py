@@ -641,7 +641,9 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
 async def _run_subprocess(argv, *, shell: bool = False, timeout: int = 120, label: str = "Command") -> Tuple[str, bool]:
     """Scheduled local work consumes the request's sealed launch ceiling."""
     from src.agent_runtime.authority import active_request_authority, ExactOperation
-    from src.agent_runtime.process_resources import resolve_process_operation, bind_process_operation
+    from src.agent_runtime.process_resources import (
+        bind_process_operation, guard_process_launch, resolve_process_operation,
+    )
     from src.agent_runtime.resources import NativeBackendResource
     from src.agent_tools.subprocess_tools import _run_owned_command
     authority = active_request_authority()
@@ -655,7 +657,8 @@ async def _run_subprocess(argv, *, shell: bool = False, timeout: int = 120, labe
         return "Scheduled launch differs from the sealed operation.", False
     try:
         bound = resolve_process_operation(authority, operation, NativeBackendResource("bash"))
-        with bind_process_operation(bound):
+        await guard_process_launch(bound)
+        with bind_process_operation(bound, workspace_guarded=True):
             result = await _run_owned_command(command, {"owner": authority.owner,
                 "session_id": authority.session_id}, tool="bash", timeout=timeout)
         return result.get("output") or result.get("error") or "(no output)", result.get("exit_code") == 0
@@ -866,6 +869,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
         from routes.email_helpers import (
             SCHEDULED_DB,
             _decode_header,
+            _decode_address_header,
             _email_cache_owner_clause,
             _extract_reply,
             _extract_text,
@@ -1038,7 +1042,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                         continue
                     msg = _email_mod.message_from_bytes(raw)
                     subject = _decode_header(msg.get("Subject", ""))
-                    sender = _decode_header(msg.get("From", ""))
+                    sender = _decode_address_header(msg.get("From", ""))
                     body = (_extract_text(msg) or "").strip()
                     examined += 1
                     if len(body) < 80:
@@ -1643,7 +1647,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         import json as _json
 
         from core.database import SessionLocal, CalendarEvent, CalendarCal, Note
-        from routes.email_helpers import _imap_connect, _decode_header
+        from routes.email_helpers import _imap_connect, _decode_address_header, _decode_header
         from sqlalchemy import and_, or_
 
         # ----- Calendar: today's events -----
@@ -1712,7 +1716,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
                         hdr = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
                         parsed = _email.message_from_bytes(hdr)
                         subject = _decode_header(parsed.get("Subject") or "") or "(no subject)"
-                        from_raw = _decode_header(parsed.get("From") or "") or "?"
+                        from_raw = _decode_address_header(parsed.get("From") or "") or "?"
                         # Extract just the display name if "Name <addr>" form
                         if "<" in from_raw:
                             name = from_raw.split("<", 1)[0].strip().strip('"') or from_raw
@@ -2076,7 +2080,8 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                 if not due:
                     continue
                 # Inside the due window?
-                if abs((due - now).total_seconds()) > window.total_seconds():
+                # The scan runs every minute, so a reminder rings at most half a minute early.
+                if not -window <= due - now <= _td(seconds=30):
                     continue
                 # Recently pinged? Skip.
                 last = cache.get(n.id)
@@ -2269,7 +2274,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         from datetime import datetime as _dt, timedelta as _td
         from pathlib import Path as _P
         from core.database import SessionLocal as _SL, EmailAccount as _EA
-        from routes.email_helpers import _imap_connect, _decode_header
+        from routes.email_helpers import _imap_connect, _decode_address_header, _decode_header
         from src.llm_core import llm_call_async_with_fallback
 
         # Per-owner state file so multi-user runs don't clobber each other's
@@ -2548,7 +2553,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                                 results.pop()
                                 continue
                             subject = _decode_header(msg.get("Subject") or "")
-                            from_raw = _decode_header(msg.get("From") or "")
+                            from_raw = _decode_address_header(msg.get("From") or "")
                             header_blob = "\n".join(
                                 f"{name}: {msg.get(name, '')}"
                                 for name in (

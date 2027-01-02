@@ -21,7 +21,7 @@ def test_restoring_a_minimized_panel_reloads_tabs():
 
 
 def test_panel_module_version_is_bumped_everywhere():
-    version = "liveBrowser.js?v=20261231release104"
+    version = "liveBrowser.js?v=20270102hftoken1"
     index = (ROOT / "static/index.html").read_text()
     chat = (ROOT / "static/js/chat.js").read_text()
     assert version in index
@@ -145,3 +145,8 @@ def test_mobile_taps_open_the_soft_keyboard_for_remote_text_fields():
     assert "/api/live-browser/focus" in SCRIPT
     assert "void syncSoftKeyboardToRemote();" in SCRIPT
     assert "document.activeElement !== softInput" in SCRIPT
+
+
+def test_a_hidden_panel_stops_retrying():
+    retry = SCRIPT[SCRIPT.index("es.onerror = () => {"):SCRIPT.index("function disconnectStream()")]
+    assert "!overlay?.classList.contains('hidden')) connectStream();" in retry

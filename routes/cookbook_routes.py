@@ -72,6 +72,7 @@ from routes.cookbook_helpers import (
     windows_launch_command, _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines, _parse_serve_phase, FORGET_ACTIVE_ENVIRONMENT, FORGET_ON_FAILED_ACTIVATION,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, append_llama_cpp_clone_line, append_llama_gpu_layer_lines, _cached_model_scan_script,
     load_stored_hf_token,
+    save_stored_hf_token,
     _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
     run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
     _ollama_bind_from_cmd, _pip_install_fallback_chain, _pip_install_no_cache,
@@ -207,9 +208,11 @@ def _ajax_router_address(cmd: str, remote: str | None) -> str:
 def _register_ajax_router(cmd: str, remote: str | None) -> str:
     """Save the address of the Ajax Router launched by `cmd` and return it."""
     from src.settings import load_settings, save_settings
+    from src.spec_router import end_pause
 
     url = _ajax_router_address(cmd, remote)
     save_settings({**load_settings(), "ajax_router_url": url})
+    end_pause()
     return url
 
 
@@ -1256,27 +1259,25 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" } else { Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }')
             else:
                 # Try hf CLI, fall back to Python huggingface_hub, then auto-install
-                ps_lines.append('try {{')
-                ps_lines.append('  $hfPath = Get-Command hf -ErrorAction SilentlyContinue')
-                ps_lines.append('  if ($hfPath) {{')
+                ps_lines.append('try {')
+                ps_lines.append('  if (Get-Command hf -ErrorAction SilentlyContinue) {')
                 # Pipe $null to stdin to suppress interactive "update available? [Y/n]" prompt
                 ps_lines.append(f'    $null | {hf_cmd}')
-                ps_lines.append('  }} else {{')
+                ps_lines.append('  } elseif (Get-Command python -ErrorAction SilentlyContinue) {')
                 ps_lines.append('    python -c "import huggingface_hub" 2>$null')
-                ps_lines.append('    if ($LASTEXITCODE -eq 0) {{')
-                ps_lines.append('      Write-Host "hf CLI not found, using Python huggingface_hub..."')
-                ps_lines.append(f"      python -c \"import os; from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
-                ps_lines.append('    }} else {{')
+                ps_lines.append('    if ($LASTEXITCODE -ne 0) {')
                 ps_lines.append('      Write-Host "Installing huggingface-hub..."')
                 ps_lines.append('      python -m pip install -q huggingface-hub')
-                ps_lines.append(f"      python -c \"import os; from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
-                ps_lines.append('    }}')
-                ps_lines.append('  }}')
-                ps_lines.append('  if ($LASTEXITCODE -eq 0) {{ Write-Host ""; Write-Host "DOWNLOAD_OK" }}')
-                ps_lines.append('  else {{ Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }}')
-                ps_lines.append('}} catch {{')
+                ps_lines.append('    }')
+                ps_lines.append(f"    python -c \"from huggingface_hub import snapshot_download; snapshot_download('{req.repo_id}'{_dl_pyarg}, max_workers={workers})\"")
+                ps_lines.append('  } else {')
+                ps_lines.append('    throw "Python is missing on this PC. Install it from https://www.python.org/downloads/ with Add python.exe to PATH ticked, then try again"')
+                ps_lines.append('  }')
+                ps_lines.append('  if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" }')
+                ps_lines.append('  else { Write-Host ""; Write-Host "DOWNLOAD_FAILED (exit $LASTEXITCODE)" }')
+                ps_lines.append('} catch {')
                 ps_lines.append('  Write-Host ""; Write-Host "DOWNLOAD_FAILED ($_)"')
-                ps_lines.append('}}')
+                ps_lines.append('}')
             ps_lines.append(f'Remove-Item -Force "$HOME\\{remote_runner}" -ErrorAction SilentlyContinue')
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
             # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page,
@@ -3223,6 +3224,47 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             pass
         return {"ok": True, "preserved": len(preserved)}
+
+    @store_transaction(lambda: _cookbook_state_path)
+    def _store_hf_token(token):
+        save_stored_hf_token(token, state_path=_cookbook_state_path)
+
+    class CookbookHfTokenRequest(BaseModel):
+        token: str = ""
+
+    @router.post("/api/cookbook/hf-token")
+    async def set_cookbook_hf_token(request: Request, req: CookbookHfTokenRequest):
+        """Store the Hugging Face token typed into Cookbook -> Settings.
+
+        Admin-gated like the other state writers: the value lands in the same
+        cookbook_state.json that the serve and download builders read back
+        through `load_stored_hf_token()`.
+
+        Why a route of its own: the debounced state sync runs its body through
+        `_stripStateSecrets()` (static/js/cookbookRunning.js), which deletes
+        `env.hfToken` from every POST, so `/api/cookbook/state` never receives
+        the token and the Settings field could not persist (#6361). That
+        redaction stays exactly as it is; this explicit call is the only writer,
+        and the reply reports what is now stored rather than what was typed.
+        """
+        require_admin(request)
+        await asyncio.to_thread(_store_hf_token, req.token)
+        # Answer from what is on disk now, not by echoing the request: the reply
+        # is the same projection GET /state serves, so the field renders the
+        # server's own configured flag and mask. Refreshing the GET /state cache
+        # with that projection is what the state POST does for the same reason.
+        saved = _state_for_client(json.loads(_cookbook_state_path.read_text(encoding="utf-8")))
+        _state_get_cache.update({
+            "ts": time.monotonic(),
+            "mtime": _cookbook_state_path.stat().st_mtime,
+            "value": saved,
+        })
+        env = saved.get("env") or {}
+        return {
+            "ok": True,
+            "hfTokenConfigured": bool(env.get("hfTokenConfigured")),
+            "hfTokenMasked": env.get("hfTokenMasked") or "",
+        }
 
     @router.get("/api/cookbook/hf-latest")
     async def hf_latest(

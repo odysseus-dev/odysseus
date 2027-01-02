@@ -56,7 +56,9 @@ from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
     requires_filesystem_binding, resolve_filesystem_operation,
 )
-from src.agent_runtime.resources import ExternalResource, NativeBackendResource, ResourceIdentityError
+from src.agent_runtime.resources import (
+    ExternalResource, NativeBackendResource, RecordNotFoundError, ResourceIdentityError,
+)
 from src.agent_runtime.remote_resources import (
     active_backend_operation, bind_backend_operation, bind_backend_for_operation,
 )
@@ -1639,6 +1641,14 @@ def _owner_is_present(owner, authority, security_context) -> bool:
             and trusted_full_access(owner))
 
 
+def _opens_a_page(content) -> bool:
+    try:
+        args = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        return False
+    return isinstance(args, dict) and str(args.get("action") or "").lower() in {"open", "goto", "navigate", "search"}
+
+
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
     from src.live_browser import PROFILE_DIR, SESSION_NAME, live_browser
@@ -1660,6 +1670,7 @@ async def _legacy_private_browser(operation, transport, *, progress_cb=None, ses
     try:
         if shared:
             async with live_browser.lock:
+                await live_browser.use_tab_of_chat(session_id, _opens_a_page(operation.input))
                 result = await PrivateBrowserTool().execute(operation.input, ctx)
         else:
             result = await PrivateBrowserTool().execute(operation.input, ctx)
@@ -1770,7 +1781,8 @@ from src.agent_runtime.authority import (
     bind_request_authority,
 )
 from src.agent_runtime.process_resources import (
-    active_process_operation, bind_process_operation, needs_process_binding, resolve_process_operation,
+    active_process_operation, bind_process_operation, guard_process_launch, needs_process_binding,
+    resolve_process_operation,
 )
 from src.browser_identity import (
     native_browser, parse_operation as parse_browser_operation, SESSION_ACTIONS, PAGE_FAILURE,
@@ -2099,6 +2111,8 @@ async def execute_tool_block(
         return f"{transport}: BLOCKED", {
             "error": str(error), "exit_code": 1, "blocked": True,
             "failure_kind": "resource_identity_denied",
+            **({"record_not_found": True}
+               if isinstance(error, RecordNotFoundError) and operation.action in {"view", "get"} else {}),
             **({"policy": "exact_tool_approval"} if exact_approval is not None else {}),
         }
     resource_operation = None
@@ -2336,6 +2350,7 @@ async def execute_tool_block(
     from core.account_operations import AccountBusy, admitted_account_operation
 
     try:
+        await guard_process_launch(process_operation)
         backend_operation.validate(client_runtime_context)
         if process_operation is not None and approval_claimed:
             process_operation = replace(process_operation, exact_approval=exact_approval)
@@ -2347,7 +2362,8 @@ async def execute_tool_block(
         with (admitted_account_operation(authority.owner),
               bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
-              bind_process_operation(process_operation), bind_browser_operation(browser_operation),
+              bind_process_operation(process_operation, workspace_guarded=True),
+              bind_browser_operation(browser_operation),
               network_isolation(isolate_network)):
             if not authority.owner_is_current():
                 raise AccountBusy("The account for this operation is no longer active.")

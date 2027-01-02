@@ -116,7 +116,7 @@ def test_cron_editor_label_includes_timezone(timezone_name, expected_label):
         "const timeSection = { style: {} };\n"
         "const timeLabel = { textContent: '' };\n"
         "const document = { createElement: makeEl, getElementById: (id) => id === 'task-form-time-section' ? timeSection : (id === 'task-form-time-label' ? timeLabel : null) };\n"
-        f"const existing = {json.dumps({'schedule': 'cron', 'cron_expression': '0 9 * * 1', 'timezone': timezone_name})};\n"
+        f"const existing = {json.dumps({'id': 't1', 'schedule': 'cron', 'cron_expression': '0 9 * * 1', 'timezone': timezone_name})};\n"
         f"{code}\n"
         "updateScheduleOpts();\n"
         "console.log(JSON.stringify(nodes.filter(n => n.tag === 'label').map(n => n.textContent)));\n"

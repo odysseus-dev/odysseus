@@ -238,7 +238,7 @@ On each run:
 4. Draft replies where appropriate, but do not send anything without my approval.
 5. If there is nothing new, reply briefly and do nothing else.`;
   try {
-    const mod = await import('../tasks.js?v=20261231release104');
+    const mod = await import('../tasks.js?v=20270102taskzone1');
     const openDraft = mod.openTaskDraft || (mod.default && mod.default.openTaskDraft);
     if (typeof openDraft !== 'function') throw new Error('Task form is unavailable');
     openDraft({
@@ -368,7 +368,7 @@ export function _loadedEmailsHaveVisibleTags() {
 
 export async function _openTasksForEmailTags() {
   try {
-    const mod = await import('../tasks.js?v=20261231release104');
+    const mod = await import('../tasks.js?v=20270102taskzone1');
     const openTasks = mod.openTasks || mod.default?.openTasks;
     if (typeof openTasks === 'function') {
       openTasks(null, { filter: 'Email', focusAction: 'check_email_urgency' });

@@ -68,8 +68,12 @@ def test_the_turn_is_in_the_session_history(client, chat_session):
     assert any(reply_for(MODEL_PRIMARY) in text for text in rendered), rendered
 
 
-@pytest.mark.parametrize("model", [MODEL_PRIMARY, "Ajax"])
-def test_incognito_agent_reuses_only_temporary_history(client, stub_endpoint, stub_provider, model):
+@pytest.mark.parametrize(("model", "followup", "literal"), [
+    (MODEL_PRIMARY, "Repeat the ticket.", False),
+    ("Ajax", "What ticket did I give you?", False),
+    ("Ajax", "Repeat the ticket.", True),
+])
+def test_incognito_agent_reuses_only_temporary_history(client, stub_endpoint, stub_provider, model, followup, literal):
     response = client.post("/api/session", data={
         "name": "temporary", "model": model, "endpoint_id": stub_endpoint,
         "incognito": "true", "skip_validation": "true",
@@ -79,7 +83,7 @@ def test_incognito_agent_reuses_only_temporary_history(client, stub_endpoint, st
     try:
         response = client.post(CHAT_PATH, json={"session": session, "message": "Skip this"})
         assert response.status_code == 400
-        for turn, prompt in enumerate(("The ticket is CYAN-18. Reply only OK.", "Repeat the ticket.")):
+        for turn, prompt in enumerate(("The ticket is CYAN-18. Reply only OK.", followup)):
             stub_provider.recorder.clear()
             response = client.post(CHAT_STREAM_PATH, data={
                 "session": session, "message": prompt, "mode": "agent",
@@ -87,8 +91,13 @@ def test_incognito_agent_reuses_only_temporary_history(client, stub_endpoint, st
                 "allow_bash": "false", "allow_web_search": "false", "workspace_off": "true",
             })
             assert response.status_code == 200
-            assert any("CYAN-18" in seen for seen in stub_provider.recorder.prompts())
-            if turn:
+            if turn and literal:
+                events = [json.loads(line[6:]) for line in response.iter_lines() if line.startswith("data: {")]
+                assert "".join(e.get("delta", "") for e in events) == "CYAN-18"
+                assert not stub_provider.recorder.calls
+            else:
+                assert any("CYAN-18" in seen for seen in stub_provider.recorder.prompts())
+            if turn and not literal:
                 assert any(
                     item.get("role") == "assistant" and reply_for(model) in str(item.get("content"))
                     for call in stub_provider.recorder.calls for item in call.get("messages", [])

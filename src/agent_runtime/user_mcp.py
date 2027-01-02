@@ -52,6 +52,24 @@ def describe(tool_name: Any) -> dict[str, str] | None:
     return {"tool": parts[2], "server": str(status.get("name") or parts[1])}
 
 
+def only_looks_up(tool_name: Any) -> bool:
+    """Whether a call to the user's tool has no change to report. Decides wording only, never permission."""
+    from src.mcp_manager import mcp_tool_declares_reading, mcp_tool_is_readonly
+    from src.tool_utils import get_mcp_manager
+
+    if describe(tool_name) is None:
+        return False
+    _, server, name = str(tool_name).split("__", 2)
+    rows = getattr(get_mcp_manager(), "_tools", None)
+    row = next((row for row in (rows.get(server) or () if isinstance(rows, dict) else ()) if row.get("name") == name), None)
+    if row is None:
+        return False
+    changes = {"and", "or", "add", "create", "delete", "edit", "insert", "mark", "move", "remove", "replace", "run",
+               "send", "set", "update", "write"}
+    words = set(re.findall(r"[a-z]+", _CAMEL.sub(" ", name).casefold()))
+    return mcp_tool_declares_reading(row) or mcp_tool_is_readonly(row) and not words & changes
+
+
 def trusted_reads(names: Iterable[str]) -> frozenset[str]:
     """Those of *names* that read from a server that the administrator trusts."""
     from src.tool_capabilities import _is_trusted_mcp_read_tool
