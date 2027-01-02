@@ -1,0 +1,70 @@
+# Builds the Windows installer with the documented script, installs it, and
+# starts the installed app. Publishes nothing: the installer is unsigned and is
+# only kept as a short-lived workflow artifact for testers.
+
+name: Windows desktop build
+
+on:
+  pull_request:
+    paths:
+      - .github/scripts/smoke_desktop_app.py
+      - .github/workflows/windows-desktop.yml
+      - Odysseus.spec
+      - build-windows-installer.ps1
+      - build-windows-portable.ps1
+      - installer/**
+      - launcher.py
+      - requirements-bootstrap.txt
+      - requirements.txt
+      - src/runtime_paths.py
+  # Any module can start reading a file that the bundle does not contain, so
+  # dev is also checked once a day, whatever changed.
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Build, install and start
+    if: github.event_name != 'schedule' || github.repository == 'odysseus-dev/odysseus'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # The build script prefers .venv over whichever Python the py launcher picks.
+      - name: Create the build environment
+        run: python -m venv .venv
+      - name: Build the app and its installer
+        shell: powershell
+        run: .\build-windows-installer.ps1
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem dist\installer\Odysseus-Setup-*.exe)
+          if ($setup.Count -ne 1) { throw "Expected one installer, found $($setup.Count)." }
+          $arguments = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$env:RUNNER_TEMP\Odysseus"
+          $process = Start-Process $setup[0].FullName -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The installer exited with code $($process.ExitCode)." }
+      - name: Start the installed app
+        shell: pwsh
+        run: python .github/scripts/smoke_desktop_app.py -- "$env:RUNNER_TEMP\Odysseus\Odysseus.exe"
+      - name: Keep the unsigned installer for testers
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odysseus-windows-installer-unsigned
+          path: dist/installer/*.exe
+          retention-days: 7
+          if-no-files-found: error

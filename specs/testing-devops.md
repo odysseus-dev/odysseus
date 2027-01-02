@@ -124,6 +124,7 @@ Native platform launchers:
 
 - `launch-windows.ps1` requires Python 3.11.5+ (current maintained patch release recommended), creates `venv`, verifies existing `venv` patch compatibility, installs `requirements.txt`, runs `setup.py`, discovers per-user Git Bash installs where possible, warns when Git Bash is missing, and starts uvicorn on port 7000 by default.
 - `launcher.py`, `Odysseus.spec`, and `build-windows-portable.ps1` own the PyInstaller-style portable Windows launcher path, including app-root/data-dir differences covered by `src.runtime_paths`.
+- `.github/workflows/windows-desktop.yml` builds the Windows installer, installs it silently and runs `.github/scripts/smoke_desktop_app.py` against the installed app. It runs when packaging files change, daily on `dev`, and on demand. It checks startup, `/login` and a static asset with built-in MCP servers disabled; it does not cover the tray, the app window, signing or upgrades. Outside pull requests it keeps the unsigned installer as a workflow artifact for seven days.
 - `start-macos.sh` reads `.env`, defaults to port 7860 to avoid AirPlay conflicts, prefers Homebrew arm64 Python, installs/tolerates Homebrew Cookbook deps, handles Chroma package conflicts, starts ChromaDB for native runs, runs `setup.py`, and starts uvicorn.
 - `build-macos-app.sh` builds a launcher app around the existing repo venv and logs to `logs/odysseus-app.log`.
 - `update_windows.bat` owns the tested Windows Docker update flow.
