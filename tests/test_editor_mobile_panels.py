@@ -19,3 +19,15 @@ def test_mobile_panel_overlay_is_phone_scoped():
     assert ".ge-mobile-panels {" in CSS
     assert ".ge-layers-panels-btn {" in CSS
     assert ".ge-mobile-panels .ge-dock-select {" in CSS
+
+
+def test_panels_move_to_the_layout_in_use():
+    # Both docks are built from the same elements, and the last one built
+    # holds them, so each layout switch has to claim them.
+    editor = (ROOT / "static" / "js" / "galleryEditor.js").read_text()
+    sync = editor.split("const _syncResponsiveLayout", 1)[1].split("_syncResponsiveLayout(true);", 1)[0]
+    desktop, phone = sync.split("    } else {\n", 1)
+    assert "dock?.mount();" in desktop
+    assert "mobileDock?.mount();" in phone
+    # The layers sheet has a transform, which would position the overlay off screen.
+    assert "container.appendChild(mobilePanels);" in phone

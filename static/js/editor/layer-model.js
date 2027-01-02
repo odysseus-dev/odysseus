@@ -23,6 +23,7 @@ function createLayer(name, width, height) {
     locks: { pixels: false, transparency: false, position: false },
     clipped: false,
     blendMode: 'source-over',
+    blendIf: null,
     kind: 'raster',
     text: null,
     shape: null,

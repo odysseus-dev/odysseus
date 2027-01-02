@@ -549,6 +549,13 @@ export function createQuickEdit({
     for (const [id, label, tid] of names) {
       if (q === label || q === tid) return id;
     }
+    // The whole rest of the prompt first, so names of two words match too.
+    const rest = q.replace(/^(?:use|select|switch\s+to|open|pick|choose|activate)\s+(?:the\s+)?/, '');
+    if (rest !== q) {
+      const wanted = [rest, rest.replace(/\s+tool$/, ''), rest.replace(/\s+(?:tool|brush)$/, '')];
+      const hit = names.find(([, label, tid]) => wanted.includes(label) || wanted.includes(tid));
+      if (hit) return hit[0];
+    }
     const m = q.match(/\b(?:use|select|switch\s+to|open|pick|choose|activate|apply)\b\s+(?:the\s+)?(.+?)\s*(?:tool|brush)?\b/);
     if (m) {
       const want = m[1].replace(/\s+tool$/, '').trim();
@@ -576,11 +583,24 @@ export function createQuickEdit({
       .map(hit => hit.item);
   }
 
-  // On phones the layers panel is a bottom sheet that can cover the editor
-  // footer (zoom / setup). Float the footer just above the sheet's top edge so
-  // its controls stay tappable; restore it to normal flow when the sheet is
-  // collapsed or on desktop.
+  // Height of the open tool options sheet. Its entrance slides up from below
+  // the screen, so the height is read instead of the moving top edge.
+  const _toolSheetHeight = () => {
+    const controls = document.querySelector('.ge-controls');
+    return controls && !controls.classList.contains('dismissed') ? controls.offsetHeight : 0;
+  };
+  // On phones the layers and tool options are bottom sheets that can cover the
+  // editor footer (zoom / setup). Float the footer just above the upper one so
+  // its controls stay tappable and the canvas fills the rest; restore it to
+  // normal flow when the layers are expanded or on desktop.
   let _lastFooterDelta = 0;
+  // Top edge of the layers sheet once its slide has ended. Fitting the picture
+  // to the moving edge would resize it again and again under the finger.
+  const _restingSheetTop = (sheet) => {
+    const shown = sheet.classList.contains('minimized') ? 24
+      : parseFloat(getComputedStyle(sheet).getPropertyValue('--peek-height')) || 110;
+    return window.innerHeight - Math.min(sheet.offsetHeight, shown);
+  };
   const _placeMobileFooter = () => {
     const footer = document.querySelector('.ge-editor-footer');
     if (!footer) return;
@@ -603,18 +623,19 @@ export function createQuickEdit({
     };
     if (window.innerWidth > 700) { _clear(); return; }
     const sheet = document.querySelector('.ge-right-panel');
-    if (!sheet || sheet.classList.contains('minimized') || sheet.classList.contains('expanded')) { _clear(); return; }
-    const r = sheet.getBoundingClientRect();
+    if (!sheet || sheet.classList.contains('expanded')) { _clear(); return; }
     const vh = window.innerHeight;
-    if (r.height <= 0 || r.top >= vh || r.top <= 140) { _clear(); return; }
+    const sheetTop = Math.min(_restingSheetTop(sheet), vh - _toolSheetHeight());
+    if (!sheet.offsetHeight || sheetTop >= vh || sheetTop <= 140) { _clear(); return; }
     footer.classList.add('ge-footer-floating');
     footer.style.position = 'fixed';
     footer.style.left = '0';
     footer.style.right = '0';
     footer.style.zIndex = '60';
     // Dock the footer flush to the sheet top: no seam / dead space between them.
-    footer.style.bottom = Math.max(0, Math.round(vh - r.top)) + 'px';
-    document.body.classList.add('ge-footer-docked');
+    footer.style.bottom = Math.max(0, Math.round(vh - sheetTop)) + 'px';
+    // A minimized sheet keeps its handle, which is the way to bring it back.
+    document.body.classList.toggle('ge-footer-docked', !sheet.classList.contains('minimized'));
     // Dock the canvas image flush too: with the dock padding off, the image
     // fills the region so its bottom meets the footer top (no dead space).
     state._footerDocked = true;
@@ -624,7 +645,7 @@ export function createQuickEdit({
     // ge-footer-docked class also hides the sheet grab handle.
     if (area) {
       const footerH = footer.getBoundingClientRect().height || 0;
-      const desiredBottom = Math.round(r.top - footerH);
+      const desiredBottom = Math.round(sheetTop - footerH);
       const want = Math.max(0, Math.round(desiredBottom - area.getBoundingClientRect().top));
       if (want !== _lastFooterDelta) {
         area.style.flex = want ? '0 0 auto' : '';
@@ -951,6 +972,7 @@ export function createQuickEdit({
     // The sheet animates (transform .22s), so a single sample lands mid-flight;
     // re-sample for a moment after it changes.
     const _settleMobileChrome = () => {
+      _syncMobileChrome();
       let n = 0;
       const t = setInterval(() => { _syncMobileChrome(); if (++n >= 14) clearInterval(t); }, 60);
     };
@@ -961,6 +983,8 @@ export function createQuickEdit({
       try {
         const mo = new MutationObserver(_settleMobileChrome);
         mo.observe(sheet, { attributes: true, attributeFilter: ['class', 'style'] });
+        const controls = document.querySelector('.ge-controls');
+        if (controls) mo.observe(controls, { attributes: true, attributeFilter: ['class'] });
         _onEditorSessionEnd(() => mo.disconnect());
       } catch (_) {}
       if (typeof ResizeObserver !== 'undefined') {
@@ -970,6 +994,8 @@ export function createQuickEdit({
           ro.observe(sheet);
           const layers = sheet.querySelector('.ge-layers');
           if (layers) ro.observe(layers);
+          const controls = document.querySelector('.ge-controls');
+          if (controls) ro.observe(controls);
         } catch (_) {}
       }
     };

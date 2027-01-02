@@ -133,6 +133,11 @@ export const state = {
   // Paint Bucket: colour tolerance (0-255) for the flood fill. 0 fills only
   // exactly-matching pixels; higher values spill across anti-aliased edges.
   bucketTolerance: 32,
+  // Mirrored painting: off | vertical | horizontal | both | radial.
+  paintSymmetry: 'off',
+  symmetrySegments: 6,
+  historyBrushSource: null,
+  layerFilter: { query: '', kind: 'all' },
   gradientStart: '#e06c75',
   gradientMid: '#808080',
   gradientMidPosition: 50,
@@ -331,6 +336,8 @@ export const state = {
   zoom: 1,
   panX: 0,
   panY: 0,
+  // Degrees the view is turned. The picture itself stays as it is.
+  viewAngle: 0,
   spacePanActive: false,
   navigationPanning: false,
   rulersVisible: true,

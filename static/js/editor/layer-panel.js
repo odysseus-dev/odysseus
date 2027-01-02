@@ -40,6 +40,7 @@
  * }} deps
  */
 import { state } from './state.js';
+import { layerFilterActive, layerMatchesFilter } from './layer-filter.js';
 import { rasterizeTextLayer } from './text-layer.js';
 import { rasterizeShapeLayer } from './shape-layer.js';
 import {
@@ -1341,6 +1342,30 @@ export function createLayerPanelRenderer(deps) {
       });
     }
     list.innerHTML = '';
+    const filterRow = document.getElementById('ge-layer-filter-row');
+    if (filterRow) {
+      const search = filterRow.querySelector('#ge-layer-search');
+      const kind = filterRow.querySelector('#ge-layer-kind');
+      filterRow.hidden = state.layers.length < 5 && !layerFilterActive(state.layerFilter);
+      if (!filterRow.dataset.wired) {
+        filterRow.dataset.wired = 'true';
+        const apply = () => {
+          state.layerFilter = { query: search.value, kind: kind.value };
+          render();
+        };
+        search.addEventListener('input', apply);
+        kind.addEventListener('change', apply);
+        search.addEventListener('keydown', event => {
+          if (event.key !== 'Escape' || !search.value) return;
+          event.preventDefault();
+          event.stopPropagation();
+          search.value = '';
+          apply();
+        });
+        search.value = state.layerFilter.query;
+        kind.value = state.layerFilter.kind;
+      }
+    }
     const groups = normalizeLayerGroups(state);
 
     const groupByLayer = new Map();
@@ -1360,16 +1385,19 @@ export function createLayerPanelRenderer(deps) {
       groupsAtTopIndex.get(index).push(group);
     }
 
+    const filtering = layerFilterActive(state.layerFilter);
+    let shown = 0;
     // Render in reverse order (top layer first).
     for (let i = state.layers.length - 1; i >= 0; i--) {
       const layer = state.layers[i];
       for (const group of (groupsAtTopIndex.get(i) || []).sort((a, b) => groupDepth(state, a) - groupDepth(state, b))) {
-        if (groupAncestors(state, group).some(parent => parent.collapsed)) continue;
+        if (filtering || groupAncestors(state, group).some(parent => parent.collapsed)) continue;
         appendGroupRow(list, group, groupDepth(state, group));
       }
       const lineage = groupsForLayer(state, layer.id);
       const group = lineage[0] || null;
-      if (lineage.some(item => item.collapsed)) continue;
+      if (filtering ? !layerMatchesFilter(layer, state.layerFilter) : lineage.some(item => item.collapsed)) continue;
+      shown += 1;
       const item = document.createElement('div');
       // Parent row is highlighted ONLY when it's actually the paint
       // target — activated AND no mask sub-layer is currently active.
@@ -1695,6 +1723,7 @@ export function createLayerPanelRenderer(deps) {
         copy.locks = normalizeLayerLocks(layer.locks);
         copy.clipped = !!layer.clipped;
         copy.blendMode = layer.blendMode || 'source-over';
+        copy.blendIf = layer.blendIf ? { ...layer.blendIf } : null;
         copy.kind = layer.kind || 'raster';
         copy.text = layer.text ? JSON.parse(JSON.stringify(layer.text)) : null;
         copy.shape = layer.shape ? JSON.parse(JSON.stringify(layer.shape)) : null;
@@ -2410,6 +2439,12 @@ export function createLayerPanelRenderer(deps) {
         : Math.max(0, rowTop - Math.max(0, (list.clientHeight - activeRow.offsetHeight) / 2));
     } else {
       list.scrollTop = prevScrollTop;
+    }
+    if (filtering && !shown) {
+      const empty = document.createElement('div');
+      empty.className = 'ge-layer-filter-empty';
+      empty.textContent = 'No layers match.';
+      list.appendChild(empty);
     }
     syncSelectionUi();
   }

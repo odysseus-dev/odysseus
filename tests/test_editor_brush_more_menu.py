@@ -44,7 +44,7 @@ def test_brush_size_label_drops_the_redundant_word():
 def test_stroke_groups_are_gated_per_tool():
     # Every brush-family tool shares one strip; the caret menu swaps the
     # secondary sliders by data-stroke-tool group.
-    assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in WIRE_TOOLBAR
+    assert "const strokeTool = ['brush', 'pixel', 'dodge', 'burn', 'historybrush'].includes(toolId) ? 'brush'" in WIRE_TOOLBAR
     assert "document.querySelectorAll('#ge-brush-more-menu [data-stroke-tool]')" in WIRE_TOOLBAR
     assert "row.dataset.strokeTool === strokeTool ? '' : 'none';" in WIRE_TOOLBAR
     for group in ('eraser', 'clone', 'smudge'):

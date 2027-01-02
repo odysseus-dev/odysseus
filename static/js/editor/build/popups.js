@@ -5,10 +5,12 @@
  * el.querySelector after appending.
  */
 
-import { TOOL_SHORTCUTS } from '../tool-shortcuts.js';
+import { toolKeys } from '../preferences.js';
 
 /** Keyboard-shortcuts popover. */
 export function shortcutsPopupHTML() {
+  const keys = toolKeys();
+  const key = id => `<kbd>${keys[id] || '–'}</kbd>`;
   return `
       <div id="ge-shortcuts-handle" style="display:flex;align-items:center;gap:6px;margin:-4px -6px 4px;padding:4px 6px;cursor:grab;user-select:none;touch-action:none;">
         <span style="display:inline-flex;flex-direction:column;gap:2px;margin-right:2px;opacity:0.35;">
@@ -23,19 +25,21 @@ export function shortcutsPopupHTML() {
       <div class="ge-shortcuts-grid">
         <div class="ge-shortcuts-col">
           <h5>Tools</h5>
-          <div><kbd>V</kbd> Move</div>
-          <div><kbd>H</kbd> Hand <span style="opacity:0.5">(hold Space temporarily)</span></div>
+          <div>${key('move')} Move</div>
+          <div>${key('hand')} Hand <span style="opacity:0.5">(hold Space temporarily)</span></div>
+          <div>${key('rotateview')} Rotate view <span style="opacity:0.5">(Shift = 15° steps, double-click = straight)</span></div>
           <div><kbd>Arrow</kbd> Move 1 px <span style="opacity:0.5">(Shift = 10 px)</span></div>
-          <div><kbd>T</kbd> Text</div>
-          <div><kbd>B</kbd> Brush</div>
-          <div><kbd>E</kbd> Eraser</div>
-          <div><kbd>${TOOL_SHORTCUTS.clone}</kbd> Clone Stamp <span style="opacity:0.5">(Alt-click = set source)</span></div>
-          <div><kbd>L</kbd> Lasso</div>
-          <div><kbd>W</kbd> Wand</div>
-          <div><kbd>${TOOL_SHORTCUTS.marquee}</kbd> Marquee</div>
-          <div><kbd>C</kbd> Crop</div>
-          <div><kbd>${TOOL_SHORTCUTS.gradient}</kbd> Gradient</div>
-          <div><kbd>${TOOL_SHORTCUTS.zoom}</kbd> Zoom <span style="opacity:0.5">(Alt-click = zoom out)</span></div>
+          <div>${key('text')} Text</div>
+          <div>${key('brush')} Brush</div>
+          <div>${key('eraser')} Eraser</div>
+          <div>${key('clone')} Clone Stamp <span style="opacity:0.5">(Alt-click = set source)</span></div>
+          <div><kbd>1</kbd>–<kbd>0</kbd> Brush opacity <span style="opacity:0.5">(Shift = flow)</span></div>
+          <div>${key('lasso')} Lasso</div>
+          <div>${key('wand')} Wand</div>
+          <div>${key('marquee')} Marquee</div>
+          <div>${key('crop')} Crop</div>
+          <div>${key('gradient')} Gradient</div>
+          <div>${key('zoom')} Zoom <span style="opacity:0.5">(Alt-click = zoom out)</span></div>
         </div>
         <div class="ge-shortcuts-col">
           <h5>Edit</h5>
@@ -72,7 +76,7 @@ export function shortcutsPopupHTML() {
           <div>Three-finger tap → Redo</div>
         </div>
       </div>
-      <div style="margin-top:8px;font-size:10px;opacity:0.5;text-align:center;">Press <kbd>?</kbd> or click the keyboard icon to toggle.</div>
+      <div style="margin-top:8px;font-size:10px;opacity:0.5;text-align:center;">Press <kbd>?</kbd> or click the keyboard icon to toggle. <a href="#" id="ge-shortcuts-edit">Change the tool keys</a></div>
     `;
 }
 

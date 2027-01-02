@@ -55,6 +55,7 @@ import {
   nextPanOffset,
   syncPanCursor,
 } from './canvas-navigation.js';
+import { wireViewRotation } from './view-rotation.js';
 import { wireCanvasContextMenu } from './canvas-context-menu.js';
 
 let canvasWindowBindings;
@@ -164,7 +165,7 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
   });
   state.mainCanvas.addEventListener('mouseenter', (e) => {
     if (state.tool === 'eyedropper') updateEyedropperPreview?.(e);
-    if (['brush', 'eraser', 'inpaint', 'lasso', 'clone', 'heal', 'smudge', 'dodge', 'burn'].includes(state.tool)) updateBrushCursor(e);
+    if (['brush', 'eraser', 'inpaint', 'lasso', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn'].includes(state.tool)) updateBrushCursor(e);
   });
   state.mainCanvas.addEventListener('mouseleave', () => {
     // Only hide the brush-cursor overlay on leave — DO NOT end the
@@ -444,6 +445,12 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
     syncPanCursor(state, canvasArea, false);
     if (state.cursorEl) state.cursorEl.style.display = 'none';
   }, { signal });
+  wireViewRotation({
+    canvasArea,
+    signal,
+    onChange: onViewportChange,
+    isBlocked: e => isUiChrome(e) || !!e.target.closest?.('.ge-crop-apply, .ge-adj-popup, .ge-transform-popup, .ge-fx-popup, .ge-inpaint-popup, .ge-fx-menu'),
+  });
   // Reset offset whenever zoom/fit changes the canvas size.
   canvasArea._resetPan = () => applyOffset(0, 0);
   const navigation = {
@@ -453,6 +460,8 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
       syncPanCursor(state, canvasArea, panning);
     },
     updateCursor() {
+      // The crop frame is drawn straight.
+      if (state.tool === 'crop') canvasArea._setViewAngle(0);
       syncPanCursor(state, canvasArea, panning);
     },
   };

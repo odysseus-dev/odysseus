@@ -167,9 +167,9 @@ def test_pixel_brush_snaps_only_while_shift_is_held():
     # Shift held => snap to the nearest axis/diagonal.
     assert "if (sample.shift) {" in source
     assert "const dir = snapDirection(ddx, ddy);" in source
-    assert "pixelLine(target.ctx, pixelAnchor.x, pixelAnchor.y, end.x, end.y," in source
+    assert "line(pixelAnchor.x, pixelAnchor.y, end.x, end.y)" in source
     # Freehand by default (no shift).
-    assert "if (pixelLast) pixelLine(target.ctx, pixelLast.x, pixelLast.y, px, py," in source
+    assert "if (pixelLast) line(pixelLast.x, pixelLast.y, px, py)" in source
     # The shift modifier has to reach the pipeline from the DOM event.
     stroke = (ROOT / "static/js/editor/tools/stroke.js").read_text()
     assert "shift: !!e?.shiftKey" in stroke

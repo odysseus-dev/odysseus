@@ -29,7 +29,7 @@ export function applyCanvasPan(state, canvasArea, x, y) {
   state.panY = panY;
   canvasArea.dataset.panX = String(panX);
   canvasArea.dataset.panY = String(panY);
-  const transform = `translate3d(${panX}px, ${panY}px, 0)`;
+  const transform = `translate3d(${panX}px, ${panY}px, 0)${state.viewAngle ? ` rotate(${state.viewAngle}deg)` : ''}`;
   if (state.mainCanvas) state.mainCanvas.style.transform = transform;
   if (state.selectionOverlay) state.selectionOverlay.style.transform = transform;
   if (state.transformOverlay) state.transformOverlay.style.transform = transform;

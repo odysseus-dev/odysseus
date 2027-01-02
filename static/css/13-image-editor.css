@@ -4332,6 +4332,31 @@ body.ge-editor-open textarea.ge-direct-text-editor {
   border-radius: 4px;
   font-size: 10px;
 }
+.ge-layer-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 92px);
+  gap: 6px;
+  padding: 4px 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.ge-layer-filter-row[hidden] { display: none; }
+.ge-layer-filter-row input,
+.ge-layer-filter-row select {
+  width: 100%;
+  min-width: 0;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.ge-layer-filter-empty {
+  padding: 14px 10px;
+  font-size: 11px;
+  text-align: center;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+#ge-symmetry-segments { width: 46px; flex: 0 0 auto; }
+#ge-symmetry-segments[hidden] { display: none; }
 .ge-layer-selection-bar {
   min-height: 30px;
   display: flex;
@@ -5008,26 +5033,30 @@ body.ge-editor-open textarea.ge-direct-text-editor {
 .ge-export-field input:focus { outline: none; border-color: var(--red); }
 .ge-export-format {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  overflow: hidden;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
 }
 .ge-export-format button {
   min-height: 30px;
-  border: 0;
-  border-right: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 5px;
   background: var(--bg);
   color: var(--fg);
   font: inherit;
   font-size: 10px;
   cursor: pointer;
 }
-.ge-export-format button:last-child { border-right: 0; }
 .ge-export-format button.active {
+  border-color: var(--red);
   background: color-mix(in srgb, var(--red) 18%, var(--bg));
   color: var(--red);
 }
+.ge-panel-body .ge-blend-if { margin: 0; padding: 0; border: 0; background: none; }
+.ge-blend-if > summary,
+.ge-blend-if > summary:hover { padding: 8px 0; border: 0; background: none; color: inherit; font-size: 11px; }
+.ge-panel-body .ge-blend-if-heading { margin: 8px 0 4px; padding: 0; font-size: 10px; opacity: 0.7; }
+.ge-blend-if .ge-btn { margin-top: 8px; }
+.ge-export-quality[hidden] { display: none; }
 .ge-export-dimensions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);

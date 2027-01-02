@@ -25,6 +25,18 @@
       "icon": "4d013f83"
     },
     {
+      "label": "Rotate View",
+      "insert": "rotate view",
+      "hint": "Tool",
+      "kind": "Tool",
+      "toolId": "rotateview",
+      "toolAction": null,
+      "aliases": [
+        "rotateview"
+      ],
+      "icon": "82d49f08"
+    },
+    {
       "label": "Zoom",
       "insert": "zoom",
       "hint": "Tool",
@@ -131,6 +143,30 @@
         "eraser"
       ],
       "icon": "e4a28962"
+    },
+    {
+      "label": "Magic Eraser",
+      "insert": "magic eraser",
+      "hint": "Tool",
+      "kind": "Tool",
+      "toolId": "magiceraser",
+      "toolAction": null,
+      "aliases": [
+        "magiceraser"
+      ],
+      "icon": "49f1fe65"
+    },
+    {
+      "label": "History Brush",
+      "insert": "history brush",
+      "hint": "Tool",
+      "kind": "Tool",
+      "toolId": "historybrush",
+      "toolAction": null,
+      "aliases": [
+        "historybrush"
+      ],
+      "icon": "c8d0b06b"
     },
     {
       "label": "Pixel",
@@ -750,6 +786,34 @@
       "hand"
     ],
     [
+      "Rotate View",
+      "rotateview"
+    ],
+    [
+      "ROTATE VIEW",
+      "rotateview"
+    ],
+    [
+      "rotateview",
+      "rotateview"
+    ],
+    [
+      "use the rotate view tool",
+      "rotateview"
+    ],
+    [
+      "switch to rotateview",
+      "rotateview"
+    ],
+    [
+      "select rotate view",
+      "rotateview"
+    ],
+    [
+      "pick the rotateview brush",
+      "rotateview"
+    ],
+    [
       "Zoom",
       "zoom"
     ],
@@ -959,7 +1023,7 @@
     ],
     [
       "use the paint bucket tool",
-      null
+      "bucket"
     ],
     [
       "switch to bucket",
@@ -967,7 +1031,7 @@
     ],
     [
       "select paint bucket",
-      null
+      "bucket"
     ],
     [
       "pick the bucket brush",
@@ -1000,6 +1064,62 @@
     [
       "pick the eraser brush",
       "eraser"
+    ],
+    [
+      "Magic Eraser",
+      "magiceraser"
+    ],
+    [
+      "MAGIC ERASER",
+      "magiceraser"
+    ],
+    [
+      "magiceraser",
+      "magiceraser"
+    ],
+    [
+      "use the magic eraser tool",
+      "magiceraser"
+    ],
+    [
+      "switch to magiceraser",
+      "magiceraser"
+    ],
+    [
+      "select magic eraser",
+      "magiceraser"
+    ],
+    [
+      "pick the magiceraser brush",
+      "magiceraser"
+    ],
+    [
+      "History Brush",
+      "historybrush"
+    ],
+    [
+      "HISTORY BRUSH",
+      "historybrush"
+    ],
+    [
+      "historybrush",
+      "historybrush"
+    ],
+    [
+      "use the history brush tool",
+      "historybrush"
+    ],
+    [
+      "switch to historybrush",
+      "historybrush"
+    ],
+    [
+      "select history brush",
+      "historybrush"
+    ],
+    [
+      "pick the historybrush brush",
+      "historybrush"
     ],
     [
       "Pixel",
@@ -1351,7 +1471,7 @@
     ],
     [
       "use the pen path tool",
-      "pen"
+      "path"
     ],
     [
       "switch to path",
@@ -1359,7 +1479,7 @@
     ],
     [
       "select pen path",
-      "pen"
+      "path"
     ],
     [
       "pick the path brush",
@@ -1407,7 +1527,7 @@
     ],
     [
       "use the quick select tool",
-      null
+      "quickselect"
     ],
     [
       "switch to quickselect",
@@ -1415,7 +1535,7 @@
     ],
     [
       "select quick select",
-      null
+      "quickselect"
     ],
     [
       "pick the quickselect brush",
@@ -1435,7 +1555,7 @@
     ],
     [
       "use the object select tool",
-      null
+      "objectselect"
     ],
     [
       "switch to objectselect",
@@ -1443,7 +1563,7 @@
     ],
     [
       "select object select",
-      null
+      "objectselect"
     ],
     [
       "pick the objectselect brush",
@@ -1519,7 +1639,7 @@
     ],
     [
       "use the bg remove tool",
-      null
+      "rembg"
     ],
     [
       "switch to rembg",
@@ -1527,7 +1647,7 @@
     ],
     [
       "select bg remove",
-      null
+      "rembg"
     ],
     [
       "pick the rembg brush",
@@ -1635,7 +1755,7 @@
         "Rotate 180|Local",
         "Rotate 90|Local",
         "Rotate left|Local",
-        "Crop|Tool"
+        "Rotate View|Tool"
       ]
     ],
     [
@@ -1643,7 +1763,8 @@
       [
         "Rotate 180|Local",
         "Rotate 90|Local",
-        "Rotate left|Local"
+        "Rotate left|Local",
+        "Rotate View|Tool"
       ]
     ],
     [
@@ -1779,13 +1900,15 @@
     [
       "BRUSH",
       [
-        "Brush|Tool"
+        "Brush|Tool",
+        "History Brush|Tool"
       ]
     ],
     [
       " eraser ",
       [
-        "Eraser|Tool"
+        "Eraser|Tool",
+        "Magic Eraser|Tool"
       ]
     ],
     [
@@ -1844,8 +1967,8 @@
       [
         "Flip horizontal|Local",
         "Harmonize|AI",
-        "Marquee|Tool",
-        "Merge down|Local"
+        "Magic Eraser|Tool",
+        "Marquee|Tool"
       ]
     ],
     [

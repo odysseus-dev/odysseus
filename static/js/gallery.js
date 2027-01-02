@@ -2358,6 +2358,7 @@ export function openGallery() {
             <div class="gallery-image-model-current" id="gallery-image-model-current">Loading…</div>
             <button type="button" class="ge-vision-link gallery-image-model-link" id="gallery-image-model-link">Open image model settings</button>
           </div>
+          <div class="admin-card" id="gallery-editor-settings"></div>
         </div>
       </div>
     </div>
@@ -2472,6 +2473,10 @@ export function openGallery() {
         // If the editor isn't already holding an image, render a chooser so the
         // tab does something useful instead of opening an empty grey pane.
         if (!isEditorOpen()) _renderEditorLanding();
+      } else if (target === 'settings') {
+        import('./editor/preferences-card.js')
+          .then(({ renderPreferencesCard }) => renderPreferencesCard(document.getElementById('gallery-editor-settings')))
+          .catch(error => console.error('Could not load the image editor settings', error));
       }
     });
   });

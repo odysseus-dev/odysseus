@@ -25,7 +25,7 @@ SLIDERS = _read("static/js/editor/stroke-tool-sliders.js")
 def test_pixel_is_a_tool_with_an_icon():
     assert "pixel: { label: 'Pixel'," in TOOLBAR
     # it sits next to brush + eraser in the flyout slot
-    assert "['brush', 'eraser', 'pixel']" in TOOLBAR
+    assert "['brush', 'eraser', 'magiceraser', 'pixel']" in TOOLBAR
 
 
 def test_pixel_is_not_listed_as_a_brush_preset():
@@ -46,8 +46,8 @@ def test_pixel_stroke_is_handled_by_the_shared_pipeline():
 def test_editor_registers_the_pixel_tool_everywhere():
     rasterize = _read("static/js/editor/rasterize-prompts.js")
     assert "'brush', 'pixel', 'eraser'" in rasterize  # _pixelPaintTools
-    assert "const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn'].includes(toolId);" in WIRE_TOOLBAR
-    assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in WIRE_TOOLBAR
+    assert "const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn'].includes(toolId);" in WIRE_TOOLBAR
+    assert "const strokeTool = ['brush', 'pixel', 'dodge', 'burn', 'historybrush'].includes(toolId) ? 'brush'" in WIRE_TOOLBAR
     assert "'brush', 'pixel', 'gradient', 'bucket'" in WIRE_TOOLBAR  # hasToolControls
     assert "'brush', 'pixel', 'eraser', 'inpaint', 'lasso'" in WIRE_TOOLBAR  # useCircle
     # selecting the Pixel tool forces the pixel flag; brush/eraser drop it

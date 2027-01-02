@@ -6,6 +6,7 @@
  * drops its pending frame and cached rect when the editor closes. The factory
  * takes the tools and the coordinator functions the dispatch calls.
  */
+import { canvasFrame } from './view-rotation.js';
 import { state } from './state.js';
 import { canvasCoords as _canvasCoords, invalidateCanvasCoordsCache } from './canvas-coords.js';
 import { isCursorLoupeVisible as _isCursorLoupeVisible, setCursorLoupe as _setCursorLoupe } from './cursor-loupe.js';
@@ -28,7 +29,7 @@ let _pendingCursorEvent = null;
 
 const _cursorOverlayTools = new Set([
   'eraser', 'pixel', 'inpaint', 'lasso', 'brush', 'clone', 'heal',
-  'smudge', 'dodge', 'burn', 'liquify', 'quickselect', 'objectselect'
+  'historybrush', 'smudge', 'dodge', 'burn', 'liquify', 'quickselect', 'objectselect'
 ]);
 
 function _invalidateCoordsCaches() {
@@ -44,7 +45,7 @@ function _updateBrushCursor(e) {
   if (_lastCursorRect && (state.drawing || (now - _lastCursorRectTime < 32))) {
     rect = _lastCursorRect;
   } else {
-    rect = state.mainCanvas.getBoundingClientRect();
+    rect = canvasFrame(state.mainCanvas);
     _lastCursorRect = rect;
     _lastCursorRectTime = now;
   }
@@ -95,7 +96,7 @@ function _updateBrushCursor(e) {
   // Updating an inline style on every move invalidates document-wide :has()
   // selectors. A paused animation keeps the same transform in the rendering
   // pipeline without mutating the cursor's style attribute on every frame.
-  const cursorTransform = `translate3d(${clientX - diameterX / 2}px, ${clientY - diameterY / 2}px, 0)`;
+  const cursorTransform = `translate3d(${clientX - diameterX / 2}px, ${clientY - diameterY / 2}px, 0)${pixelBrush && state.viewAngle ? ` rotate(${state.viewAngle}deg)` : ''}`;
   if (!state.cursorEl._positionAnimation || state.cursorEl._positionAnimation.playState === 'idle') {
     state.cursorEl._positionAnimation = state.cursorEl.animate(
       [{ transform: cursorTransform }, { transform: cursorTransform }],
@@ -213,12 +214,13 @@ export function createDrawDispatch({
   }
 
   function _beginDraw(e) {
+    if (state.tool === 'rotateview') return;
     if (state.mainCanvas) {
       // Prime canvas rect and cursor rect once before stroke begins
       // to avoid synchronous layout reads during pointermove.
       _canvasCoords(e, state.mainCanvas);
       const now = performance.now();
-      _lastCursorRect = state.mainCanvas.getBoundingClientRect();
+      _lastCursorRect = canvasFrame(state.mainCanvas);
       _lastCursorRectTime = now;
     }
     // Move-tool auto-select (Photoshop parity): when the Auto-Select option is
@@ -302,6 +304,7 @@ export function createDrawDispatch({
     if (state.tool === 'move') return _beginMove(e);
     if (state.tool === 'crop') return _beginCrop(e);
     if (state.tool === 'bucket') return _bucketTool.fill(e);
+    if (state.tool === 'magiceraser') return _bucketTool.fill(e, { erase: true });
     if (state.tool === 'lasso') return _beginLasso(e);
     if (state.tool === 'quickselect') return _quickSelectTool.begin(e);
     if (state.tool === 'objectselect') return _objectSelectTool.begin(e);

@@ -255,6 +255,33 @@ test('transform previews remain source-derived and reject unsafe allocations', a
   await page.locator('#ge-transform-cancel-btn').click();
 });
 
+test('opening a tool on a phone moves the picture once', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: 'block' });
+  const page = await context.newPage();
+  try {
+    await openBlankEditor(page, { width: 640, height: 480 }, 'Phone tool layout');
+    await page.waitForTimeout(2500);
+    await page.evaluate(async () => {
+      const { state } = await import('/static/js/editor/state.js');
+      window.__frames = [];
+      const sample = () => {
+        const rect = state.mainCanvas.getBoundingClientRect();
+        const frame = [rect.left, rect.top, rect.width].map(Math.round).join(' ');
+        if (frame !== window.__frames.at(-1)) window.__frames.push(frame);
+        requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    await selectTool(page, 'transform');
+    await expect(page.locator('#ge-transform-section')).toBeVisible();
+    await page.waitForTimeout(1500);
+    const frames = await page.evaluate(() => window.__frames);
+    expect(frames.length, frames.join(' | ')).toBeLessThanOrEqual(2);
+  } finally {
+    await context.close();
+  }
+});
+
 test('mobile touch input can grab every transform handle', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'Uses Chromium CDP touch injection');
   const context = await browser.newContext({

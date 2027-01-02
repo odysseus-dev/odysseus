@@ -99,7 +99,7 @@ def test_bucket_tool_is_registered_and_wired():
     assert "if (state.tool === 'bucket') return _bucketTool.fill(e);" in draw_dispatch
     assert "'fill.flood':" in control_commands
     rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text()
-    assert "_pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'liquify'])" in rasterize
+    assert "_pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'magiceraser', 'liquify'])" in rasterize
 
     state = (ROOT / "static/js/editor/state.js").read_text()
     assert "bucketTolerance: 32" in state

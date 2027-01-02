@@ -20,6 +20,7 @@
  *   uiModule: { showToast: (message: string, ms?: number) => void } | null,
  * }} deps
  */
+import { normalizeBlendIf as _normalizeBlendIf } from './blend-if.js';
 import { state } from './state.js';
 import {
   cloneDocumentValue as _cloneDocumentValue,
@@ -115,6 +116,7 @@ export function createDraftRestore({
       layer.clipped = !!s.clipped;
       layer.isBase = !!s.isBase;
       layer.blendMode = s.blendMode || 'source-over';
+      layer.blendIf = _normalizeBlendIf(s.blendIf);
       layer.kind = s.kind || 'raster';
       layer.text = layer.kind === 'text' ? _normalizeTextData(s.text) : null;
       layer.shape = layer.kind === 'shape' ? _normalizeShapeData(s.shape) : null;

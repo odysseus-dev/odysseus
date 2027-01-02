@@ -3,6 +3,7 @@
  * the canvas. Reads the shared `state` store directly; the factory takes the tool.
  */
 import { state } from './state.js';
+import { canvasFrame, canvasToClient } from './view-rotation.js';
 
 export function createGradientFill({ _gradientTool }) {
   // One-click gradient fill used by the Gradients panel: paints the tool's
@@ -11,11 +12,15 @@ export function createGradientFill({ _gradientTool }) {
   function _applyFullGradient() {
     const canvas = state.mainCanvas;
     if (!canvas) return false;
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return false;
-    const midY = rect.top + rect.height / 2;
-    const from = { clientX: rect.left + 1, clientY: midY };
-    const to = { clientX: rect.right - 1, clientY: midY };
+    const frame = canvasFrame(canvas);
+    if (!frame.width || !frame.height) return false;
+    const at = x => {
+      const point = canvasToClient(frame, canvas, x, canvas.height / 2);
+      return { clientX: point.x, clientY: point.y };
+    };
+    const edge = canvas.width / frame.width;
+    const from = at(edge);
+    const to = at(canvas.width - edge);
     if (!_gradientTool.begin(from)) return false;
     _gradientTool.drag(to);
     _gradientTool.end(to);

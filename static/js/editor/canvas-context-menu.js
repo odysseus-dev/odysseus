@@ -126,8 +126,9 @@ export function buildCanvasMenuItems(tool) {
       { label: 'Swap Foreground / Background', onSelect: () => clickEl('#ge-swap-colors') },
     );
     sep();
-  } else if (tool === 'hand') {
+  } else if (tool === 'hand' || tool === 'rotateview') {
     push(
+      { label: 'Straighten View', disabled: !state.viewAngle, onSelect: () => state.container?.querySelector('.ge-canvas-area')?._setViewAngle?.(0) },
       { label: 'Zoom In', hint: 'Ctrl++', onSelect: () => clickEl('#ge-zoom-in') },
       { label: 'Zoom Out', hint: 'Ctrl+-', onSelect: () => clickEl('#ge-zoom-out') },
       { label: 'Fit on Screen', hint: 'Ctrl+0', onSelect: () => clickEl('#ge-zoom-100') },

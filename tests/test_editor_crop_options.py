@@ -43,7 +43,7 @@ def test_gallery_shows_section_and_wires_presets():
     src = _read(GALLERY)
     wire_toolbar = _read(WIRE_TOOLBAR)
     assert "cropSection.style.display = toolId === 'crop'" in wire_toolbar
-    assert "'gradient', 'bucket', 'crop', 'eraser'" in wire_toolbar
+    assert "'gradient', 'bucket', 'magiceraser', 'crop', 'eraser'" in wire_toolbar
     assert "applyCropPreset" in src
     # Wiring runs after the controls mount, so it resolves via getElementById.
     assert "document.getElementById('ge-crop-presets')" in src

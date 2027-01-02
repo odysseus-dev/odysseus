@@ -11,7 +11,7 @@ def test_mobile_footer_sits_flush_on_the_sheet():
     # The floating phone footer docks flush to the sheet top (footer bottom ==
     # sheet top, no 6px canvas gap that the overlapping shadows greyed into a
     # fake scrollbar).
-    assert "Math.round(vh - r.top)" in QUICK_EDIT
+    assert "Math.round(vh - sheetTop)" in QUICK_EDIT
     assert "Math.round(vh - r.top + 6)" not in EDITOR_JS + QUICK_EDIT
 
 

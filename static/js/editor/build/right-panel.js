@@ -181,6 +181,7 @@ export function buildRightPanel({ controlsHTML, layerPanelHTML, extraPanels = []
   // entries in a compact `<select>` overlay reachable from a "Panels"
   // button in the layers header, without touching the peek/expand model.
   let mobilePanels = null;
+  let mobileDock = null;
   if (Array.isArray(extraPanels) && extraPanels.length) {
     const mDock = buildDock({
       entries: extraPanels,
@@ -222,6 +223,7 @@ export function buildRightPanel({ controlsHTML, layerPanelHTML, extraPanels = []
     }
     if (useDock) overlay.style.display = 'none';
     mobilePanels = overlay;
+    mobileDock = mDock;
   }
 
   // Desktop dock: Tool Options + Layers as tabs (PhotoCraft-parity).
@@ -290,5 +292,5 @@ export function buildRightPanel({ controlsHTML, layerPanelHTML, extraPanels = []
     } catch {}
   }, { signal });
 
-  return { rightPanel, controls, layerPanel, panelResize, dock, mobilePanels };
+  return { rightPanel, controls, layerPanel, panelResize, dock, mobilePanels, mobileDock };
 }

@@ -1,5 +1,6 @@
 /** Rulers, grid, and document-space guides. These are viewport overlays only. */
 import { state } from './state.js';
+import { symmetryGuides } from './paint-symmetry.js';
 
 export const RULER_SIZE = 18;
 
@@ -130,11 +131,13 @@ export function createPrecisionGuides({ canvasArea, composite, saveState, schedu
     if (frame) cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
       frame = null;
-      canvasArea.classList.toggle('ge-rulers-visible', !!state.rulersVisible);
-      corner.hidden = !state.rulersVisible;
-      horizontal.hidden = !state.rulersVisible;
-      vertical.hidden = !state.rulersVisible;
-      if (state.rulersVisible) {
+      // A ruler can only measure a straight picture.
+      const visible = !!state.rulersVisible && !state.viewAngle;
+      canvasArea.classList.toggle('ge-rulers-visible', visible);
+      corner.hidden = !visible;
+      horizontal.hidden = !visible;
+      vertical.hidden = !visible;
+      if (visible) {
         drawRuler(horizontal, 'horizontal');
         drawRuler(vertical, 'vertical');
       }
@@ -163,6 +166,15 @@ export function createPrecisionGuides({ canvasArea, composite, saveState, schedu
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(state.imgWidth, y);
         ctx.strokeStyle = Math.round(y / spacing) % 4 === 0 ? strong : weak;
         ctx.stroke();
+      }
+    }
+    if (['brush', 'pixel', 'eraser', 'dodge', 'burn'].includes(state.tool)) {
+      ctx.strokeStyle = 'rgba(255, 120, 200, 0.85)';
+      ctx.lineWidth = 1 / state.zoom;
+      ctx.setLineDash([6 / state.zoom, 4 / state.zoom]);
+      const size = { width: state.imgWidth, height: state.imgHeight, segments: state.symmetrySegments };
+      for (const [x0, y0, x1, y1] of symmetryGuides(state.paintSymmetry, size)) {
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
       }
     }
     const guides = normalizedGuides();

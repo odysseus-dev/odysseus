@@ -93,6 +93,8 @@ export function createPerspectiveCropTool({ getCanvas, onApply, showToast = () =
 
   function open() {
     close();
+    // The corner frame is drawn straight.
+    getCanvas?.()?.closest?.('.ge-canvas-area')?._setViewAngle?.(0);
     const inset = 0.06;
     corners = [
       { x: state.imgWidth * inset, y: state.imgHeight * inset },

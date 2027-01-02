@@ -107,7 +107,7 @@ export function wireToolbar({
       // panel auto-minimises the layers sheet so the controls aren't
       // covered. Swiping the layers handle back up restores it.
       const isMobile = window.innerWidth <= 820;
-      const hasToolControls = ['move', 'transform', 'brush', 'pixel', 'gradient', 'bucket', 'crop', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'liquify', 'eyedropper', 'text', 'shape', 'path', 'marquee', 'lasso', 'pen', 'quickselect', 'objectselect', 'wand', 'inpaint', 'sam'].includes(toolId);
+      const hasToolControls = ['move', 'transform', 'brush', 'pixel', 'gradient', 'bucket', 'magiceraser', 'crop', 'eraser', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn', 'liquify', 'eyedropper', 'text', 'shape', 'path', 'marquee', 'lasso', 'pen', 'quickselect', 'objectselect', 'wand', 'inpaint', 'sam'].includes(toolId);
       const controlsVisible = controls && !controls.classList.contains('dismissed');
       if (isMobile && hasToolControls && controlsVisible) {
         const rp = document.querySelector('.ge-right-panel');
@@ -121,6 +121,8 @@ export function wireToolbar({
       const statusTool = document.getElementById('ge-status-tool');
       if (statusTool) statusTool.textContent = _TOOLS[toolId]?.label || toolId || '';
       _renderOptionsBar(getOptionsBar(), state.tool);
+      // The mirror lines are only drawn for painting tools.
+      if (state.paintSymmetry !== 'off' && state.mainCanvas) composite();
       // Desktop dock: Move/Transform drive the Position X/Y/W/H fields that
       // now live in the Properties panel, so reveal them. (Tool Options is
       // no longer a dock panel — it renders in the options bar.)
@@ -133,7 +135,7 @@ export function wireToolbar({
       // Show/hide brush controls. Brush, Eraser AND Clone use the
       // shared size+color row; Inpaint has its OWN size slider.
       const brushControls = document.getElementById('ge-brush-controls');
-      const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn'].includes(toolId);
+      const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn'].includes(toolId);
       if (brushControls) brushControls.style.display = needsBrush ? '' : 'none';
       // Surface the brush-preset picker inline in the options bar for
       // painting tools instead of burying it behind the "..." overflow.
@@ -161,12 +163,12 @@ export function wireToolbar({
       if (['move', 'transform'].includes(toolId)) _layerGeometry.sync();
       // Eraser and Clone don't care about color — hide the color row.
       const colorRow = document.getElementById('ge-color-row');
-      if (colorRow) colorRow.style.display = ['eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(toolId) ? 'none' : '';
+      if (colorRow) colorRow.style.display = ['eraser', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn', 'liquify'].includes(toolId) ? 'none' : '';
       const colorLabel = colorRow?.querySelector('label');
       if (colorLabel) colorLabel.textContent = 'Color';
       // Secondary modifiers stay in More; brush softness remains in the main
       // strip. Only the active tool's secondary group is shown.
-      const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'
+      const strokeTool = ['brush', 'pixel', 'dodge', 'burn', 'historybrush'].includes(toolId) ? 'brush'
         : toolId === 'eraser' ? 'eraser'
           : (toolId === 'clone' || toolId === 'heal') ? 'clone'
             : toolId === 'smudge' ? 'smudge'
@@ -176,7 +178,7 @@ export function wireToolbar({
       });
       const dodgeBurnRow = document.getElementById('ge-dodgeburn-intensity-row');
       const brushSoftnessRow = document.getElementById('ge-brush-softness-row');
-      if (brushSoftnessRow) brushSoftnessRow.style.display = ['brush', 'dodge', 'burn'].includes(toolId) ? '' : 'none';
+      if (brushSoftnessRow) brushSoftnessRow.style.display = ['brush', 'dodge', 'burn', 'historybrush'].includes(toolId) ? '' : 'none';
       // Intensity sits in the strip next to Size, so it must show for Dodge and
       // Burn only (and never for the other brush-family tools).
       if (dodgeBurnRow) dodgeBurnRow.style.display = (toolId === 'dodge' || toolId === 'burn') ? '' : 'none';
@@ -217,7 +219,13 @@ export function wireToolbar({
       const eyedropperSection = document.getElementById('ge-eyedropper-section');
       if (eyedropperSection) eyedropperSection.style.display = toolId === 'eyedropper' ? '' : 'none';
       const bucketSection = document.getElementById('ge-bucket-section');
-      if (bucketSection) bucketSection.style.display = toolId === 'bucket' ? '' : 'none';
+      if (bucketSection) {
+        bucketSection.style.display = ['bucket', 'magiceraser'].includes(toolId) ? '' : 'none';
+        const bucketTitle = bucketSection.querySelector('.ge-section-title');
+        if (bucketTitle) bucketTitle.textContent = _TOOLS[toolId]?.label || 'Paint Bucket';
+      }
+      const symmetryRow = document.getElementById('ge-symmetry-row');
+      if (symmetryRow) symmetryRow.style.display = ['brush', 'pixel', 'eraser', 'dodge', 'burn'].includes(toolId) ? '' : 'none';
       const cropSection = document.getElementById('ge-crop-section');
       if (cropSection) cropSection.style.display = toolId === 'crop' ? '' : 'none';
       const lassoSection = document.getElementById('ge-lasso-section');
@@ -321,7 +329,7 @@ export function wireToolbar({
       // Toggle cursor — hide native cursor for tools that draw via our
       // own circle overlay (brush/eraser/inpaint/lasso); for other tools
       // pick a cursor that matches the tool's affordance.
-      const useCircle = ['brush', 'pixel', 'eraser', 'inpaint', 'lasso', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'liquify'].includes(state.tool);
+      const useCircle = ['brush', 'pixel', 'eraser', 'inpaint', 'lasso', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn', 'liquify'].includes(state.tool);
       if (state.mainCanvas) {
         // Custom SVG cursor for the Move tool — white fill with black
         // stroke so it reads on both light and dark canvases.
@@ -337,7 +345,7 @@ export function wireToolbar({
         let cursor = 'crosshair';
         if (state.tool === 'move') cursor = `url("${moveCursorSvg}") 12 12, move`;
         else if (state.tool === 'eyedropper') cursor = `url("${eyedropperCursorSvg}") 2 22, crosshair`;
-        else if (state.tool === 'hand') cursor = 'grab';
+        else if (state.tool === 'hand' || state.tool === 'rotateview') cursor = 'grab';
         else if (state.tool === 'transform') cursor = 'default';
         else if (state.tool === 'zoom') cursor = 'zoom-in';
         else if (useCircle) cursor = 'none';

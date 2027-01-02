@@ -9,7 +9,7 @@ import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedi
 import modelsModule from './js/models.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20270102browserchat1';
+import chatModule from './js/chat.js?v=20270103editor1';
 import compareModule from './js/compare/index.js?v=20261231release104';
 import documentModule from './js/document.js?v=20261231release104';
 import searchChatModule from './js/search-chat.js';
@@ -32,11 +32,11 @@ import { startBackgroundToolJobs } from './js/backgroundToolJobs.js';
 import memoryModule from './js/memory.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js?v=20261231release104';
-import { SIMPLE_MENU_OFF, UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20270102browserchat1';
+import { SIMPLE_MENU_OFF, UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20270103editor1';
 import tasksModule from './js/tasks.js?v=20270102taskzone1';
 import calendarModule from './js/calendar.js?v=20261231release104';
 import notesModule from './js/notes.js?v=20261216inlinenotes37';
-import adminModule from './js/admin.js?v=20270102browserchat1';
+import adminModule from './js/admin.js?v=20270103editor1';
 import settingsModule from './js/settings.js?v=20261231release104';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import { isRegistered as isManagedModal } from './js/modalManager.js';

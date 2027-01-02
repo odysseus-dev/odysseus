@@ -139,7 +139,7 @@ export function createLayerPanelHost({
     lassoToMask: () => _lassoToMask(),
     wandToMask: () => _wandToMask(),
     getActiveMaskLayer: () => _getActiveMaskLayer(),
-    onSelectLayer: () => { _syncTextControls(); _syncShapeControls(); _layerGeometry.sync(); },
+    onSelectLayer: () => { _syncTextControls(); _syncShapeControls(); _layerGeometry.sync(); _scheduleSidePanelRefresh(); },
     syncFxPanelToActiveLayerIfPresent: () => _syncFxPanelToActiveLayerIfPresent(),
     dragSortModule,
     uiModule,

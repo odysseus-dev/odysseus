@@ -25,7 +25,7 @@ def test_bucket_options_section_exists_with_tolerance_range():
 def test_bucket_section_toggles_for_the_bucket_tool():
     wire_toolbar = WIRE_TOOLBAR.read_text(encoding="utf-8")
     assert "document.getElementById('ge-bucket-section')" in wire_toolbar
-    assert "bucketSection.style.display = toolId === 'bucket' ? '' : 'none';" in wire_toolbar
+    assert "bucketSection.style.display = ['bucket', 'magiceraser'].includes(toolId) ? '' : 'none';" in wire_toolbar
 
 
 def test_bucket_tolerance_is_wired_to_state():

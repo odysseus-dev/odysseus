@@ -1,13 +1,21 @@
 /** Controlled image export dialog and canvas encoding helpers. */
 
+import { encodeBmp, encodeGif, encodePdf, encodeTiff } from './export-formats.js';
 import { exportPsd } from './psd.js';
 
 const FORMAT_META = {
-  png: { mime: 'image/png', extension: 'png', quality: undefined },
-  jpeg: { mime: 'image/jpeg', extension: 'jpg', quality: 0.9 },
-  webp: { mime: 'image/webp', extension: 'webp', quality: 0.9 },
-  psd: { mime: 'image/vnd.adobe.photoshop', extension: 'psd', quality: undefined },
+  png: { label: 'PNG', mime: 'image/png', extension: 'png', quality: undefined },
+  jpeg: { label: 'JPEG', mime: 'image/jpeg', extension: 'jpg', quality: 0.9, opaque: true },
+  webp: { label: 'WebP', mime: 'image/webp', extension: 'webp', quality: 0.9 },
+  tiff: { label: 'TIFF', mime: 'image/tiff', extension: 'tif', quality: undefined },
+  gif: { label: 'GIF', mime: 'image/gif', extension: 'gif', quality: undefined },
+  bmp: { label: 'BMP', mime: 'image/bmp', extension: 'bmp', quality: undefined, opaque: true },
+  pdf: { label: 'PDF', mime: 'application/pdf', extension: 'pdf', quality: 0.9, opaque: true },
+  psd: { label: 'PSD', mime: 'image/vnd.adobe.photoshop', extension: 'psd', quality: undefined },
 };
+
+/** Formats the Gallery can store, for Save Copy. */
+export const GALLERY_FORMATS = ['png', 'jpeg', 'webp', 'tiff', 'gif'];
 
 function clampNumber(value, min, max, fallback) {
   const parsed = Number(value);
@@ -21,7 +29,7 @@ export function normalizeExportSettings(settings, sourceWidth, sourceHeight) {
     width: Math.round(clampNumber(settings?.width, 1, 16384, sourceWidth)),
     height: Math.round(clampNumber(settings?.height, 1, 16384, sourceHeight)),
     quality: clampNumber(settings?.quality, 0.01, 1, FORMAT_META[format].quality ?? 1),
-    transparency: format !== 'jpeg' && settings?.transparency !== false,
+    transparency: !FORMAT_META[format].opaque && settings?.transparency !== false,
     matte: /^#[0-9a-f]{6}$/i.test(settings?.matte || '') ? settings.matte : '#ffffff',
     filename: String(settings?.filename || 'edited-image').trim() || 'edited-image',
   };
@@ -43,25 +51,34 @@ export function prepareExportCanvas(sourceCanvas, settings) {
   return canvas;
 }
 
-export function encodeExportCanvas(sourceCanvas, settings) {
+function canvasToBlob(canvas, mime, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Image encoding failed')), mime, quality);
+  });
+}
+
+const ENCODERS = {
+  psd: canvas => exportPsd(canvas),
+  tiff: canvas => encodeTiff(canvasPixels(canvas)),
+  gif: canvas => encodeGif(canvasPixels(canvas)),
+  bmp: canvas => encodeBmp(canvasPixels(canvas)),
+  pdf: async (canvas, quality) => {
+    const jpeg = await canvasToBlob(canvas, 'image/jpeg', quality);
+    return encodePdf(new Uint8Array(await jpeg.arrayBuffer()), canvas.width, canvas.height);
+  },
+};
+
+const canvasPixels = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+
+export async function encodeExportCanvas(sourceCanvas, settings) {
   const normalized = normalizeExportSettings(settings, sourceCanvas.width, sourceCanvas.height);
   const output = prepareExportCanvas(sourceCanvas, normalized);
-  if (normalized.format === 'psd') {
-    const bytes = exportPsd(output);
-    return Promise.resolve({
-      blob: new Blob([bytes], { type: FORMAT_META.psd.mime }),
-      settings: normalized,
-      extension: 'psd',
-    });
-  }
   const meta = FORMAT_META[normalized.format];
-  return new Promise((resolve, reject) => {
-    output.toBlob(
-      blob => blob ? resolve({ blob, settings: normalized, extension: meta.extension }) : reject(new Error('Image encoding failed')),
-      meta.mime,
-      meta.quality == null ? undefined : normalized.quality,
-    );
-  });
+  const encode = ENCODERS[normalized.format];
+  const blob = encode
+    ? new Blob([await encode(output, normalized.quality)], { type: meta.mime })
+    : await canvasToBlob(output, meta.mime, meta.quality == null ? undefined : normalized.quality);
+  return { blob, settings: normalized, extension: meta.extension };
 }
 
 function formatBytes(bytes) {
@@ -78,6 +95,7 @@ export function openExportDialog({
   submitLabel = 'Export',
   attachColorPicker = null,
   returnFocus = null,
+  formats = Object.keys(FORMAT_META),
 }) {
   return new Promise(resolve => {
     const previouslyFocused = returnFocus || document.activeElement;
@@ -94,10 +112,7 @@ export function openExportDialog({
           <div class="ge-export-fields">
             <label class="ge-export-field"><span>Filename</span><input id="ge-export-filename" type="text" value="${String(defaultName).replace(/[<>&"']/g, '')}" /></label>
             <div class="ge-export-field"><span>Format</span><div class="ge-export-format" role="group" aria-label="Export format">
-              <button type="button" class="active" data-format="png">PNG</button>
-              <button type="button" data-format="jpeg">JPEG</button>
-              <button type="button" data-format="webp">WebP</button>
-              <button type="button" data-format="psd">PSD</button>
+              ${formats.map(id => `<button type="button"${id === 'png' ? ' class="active"' : ''} data-format="${id}">${FORMAT_META[id].label}</button>`).join('')}
             </div></div>
             <div class="ge-export-dimensions">
               <label class="ge-export-field"><span>Width</span><input id="ge-export-width" type="number" min="1" max="16384" value="${sourceCanvas.width}" /></label>
@@ -133,6 +148,7 @@ export function openExportDialog({
     const ratio = sourceCanvas.width / sourceCanvas.height;
     let format = 'png';
     let ratioLocked = true;
+    let keepTransparency = true;
     let estimateTimer = null;
     let estimateVersion = 0;
 
@@ -166,11 +182,11 @@ export function openExportDialog({
     };
 
     const update = () => {
-      const lossy = format !== 'png';
-      qualityField.hidden = !lossy;
-      transparency.disabled = format === 'jpeg';
-      if (format === 'jpeg') transparency.checked = false;
-      matteField.classList.toggle('disabled', transparency.checked && format !== 'jpeg');
+      const { opaque, quality } = FORMAT_META[format];
+      qualityField.hidden = quality == null;
+      transparency.disabled = !!opaque;
+      transparency.checked = keepTransparency && !opaque;
+      matteField.classList.toggle('disabled', transparency.checked);
       qualityOutput.textContent = `${qualityInput.value}%`;
       renderPreview();
       estimate.textContent = 'Estimating...';
@@ -208,6 +224,7 @@ export function openExportDialog({
       if (ratioLocked) widthInput.value = String(Math.max(1, Math.round(Number(heightInput.value || 1) * ratio)));
       update();
     });
+    transparency.addEventListener('input', () => { keepTransparency = transparency.checked; });
     [qualityInput, transparency, matte].forEach(input => input.addEventListener('input', update));
 
     const close = result => {

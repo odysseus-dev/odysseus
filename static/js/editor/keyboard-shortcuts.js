@@ -59,6 +59,15 @@ import { isAltGrEvent } from '../platform.js';
 import { createMarqueeMask } from './selection-mask.js';
 
 let keyboardBindings;
+let lastDigit = null;
+
+const BRUSH_SLIDERS = { opacity: 'ge-brush-opacity', flow: 'ge-brush-flow' };
+const CLONE_SLIDERS = { opacity: 'ge-clone-opacity', flow: 'ge-clone-flow' };
+const STROKE_SLIDERS = {
+  brush: BRUSH_SLIDERS, dodge: BRUSH_SLIDERS, burn: BRUSH_SLIDERS, historybrush: BRUSH_SLIDERS,
+  eraser: { opacity: 'ge-eraser-opacity', flow: 'ge-eraser-flow' },
+  clone: CLONE_SLIDERS, heal: CLONE_SLIDERS, smudge: { opacity: 'ge-smudge-strength' },
+};
 
 export function wireKeyboardShortcuts(deps) {
   keyboardBindings?.abort();
@@ -380,6 +389,24 @@ export function wireKeyboardShortcuts(deps) {
         return;
       }
     }
+    // 1-9 set the opacity of the painting tool to 10-90%, 0 to 100%; with Shift
+    // they set its flow. Two quick digits give an exact value.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const digit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code || '')?.[1];
+      const ids = digit === undefined ? null : STROKE_SLIDERS[state.tool];
+      const slider = ids && document.getElementById(e.shiftKey && ids.flow ? ids.flow : ids.opacity);
+      if (slider) {
+        e.preventDefault();
+        e.stopPropagation();
+        const now = performance.now();
+        const exact = lastDigit && lastDigit.slider === slider && now - lastDigit.time < 600;
+        const value = exact ? Number(lastDigit.digit + digit) || 100 : Number(digit) * 10 || 100;
+        lastDigit = exact ? null : { slider, digit, time: now };
+        slider.value = String(value);
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+    }
     const toolId = toolKeyMap[e.key.toLowerCase()];
     if (toolId) {
       e.preventDefault();
@@ -395,7 +422,11 @@ export function wireKeyboardShortcuts(deps) {
       if (slotEl) {
         const firstMember = slotEl.querySelector('.ge-tool-flyout-item[data-tool-option]');
         const defaultTool = firstMember ? firstMember.dataset.toolOption : null;
-        if (toolId === defaultTool) toolBtn = slotEl.querySelector('.ge-tool-slot-face');
+        // A member with a key of its own (E for the eraser) does not take over
+        // the slot's key, so B always gets back to the brush after E.
+        const shown = slotEl.querySelector('.ge-tool-slot-face')?.dataset.tool;
+        const shownHasKey = shown !== toolId && Object.values(toolKeyMap).includes(shown);
+        if (toolId === defaultTool && !shownHasKey) toolBtn = slotEl.querySelector('.ge-tool-slot-face');
       }
       toolBtn = toolBtn || toolbar.querySelector(`[data-tool="${toolId}"]`) || flyoutItem;
       if (toolBtn) toolBtn.click();

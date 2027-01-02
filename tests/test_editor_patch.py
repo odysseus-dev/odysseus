@@ -95,7 +95,7 @@ def test_patch_is_exposed_in_the_toolbar_and_edit_menu():
     extra = _read("static/js/editor", "wire-extra-menus.js")
 
     assert "patch: { label: 'Patch'," in toolbar
-    assert "['clone', 'heal', 'patch']" in toolbar
+    assert "['clone', 'heal', 'historybrush', 'patch']" in toolbar
     assert 'data-edit-action="content-aware-move"' in topbar
     assert "else if (action === 'content-aware-move')" in extra
     assert "window.geEditorControl?.invoke('edit.contentAwareMove', { dx: Math.round(parts[0]), dy: Math.round(parts[1]) });" in extra

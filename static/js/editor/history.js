@@ -19,10 +19,17 @@ import {
 import { normalizeTextData as _normalizeTextData } from './text-layer.js';
 import { normalizeShapeData as _normalizeShapeData } from './shape-layer.js';
 import { createPlacedData as _createPlacedData, renderPlacedLayer as _renderPlacedLayer } from './placed-layer.js';
+import { normalizeBlendIf as _normalizeBlendIf } from './blend-if.js';
 import { normalizeLayerLocks as _normalizeLayerLocks, normalizeLayerGroups as _normalizeLayerGroups } from './layer-groups.js';
 import { normalizeLayerClipping as _normalizeLayerClipping } from './layer-clipping.js';
 import { getActiveMaskLayer as _getActiveMaskLayer } from './layer-model.js';
 import { createHistoryPanel } from './history-panel.js';
+import { undoLimits } from './preferences.js';
+
+function _trimHistory(stack) {
+  const { entries, bytes } = undoLimits();
+  return _trimHistoryStack(stack, entries, bytes);
+}
 
 // Undo/Redo snapshots are raw RGBA data, so entry count alone is not a safe
 // bound for large layered documents. history-budget.js applies both limits.
@@ -157,6 +164,7 @@ export function createHistory({
           locks: _normalizeLayerLocks(l.locks),
           clipped: !!l.clipped,
           blendMode: l.blendMode || 'source-over',
+          blendIf: _normalizeBlendIf(l.blendIf),
           kind: l.kind || 'raster',
           text: _cloneDocumentValue(l.text, null),
           shape: _cloneDocumentValue(l.shape, null),
@@ -241,7 +249,7 @@ export function createHistory({
       snap._label = label || 'Edit';
       snap._ts = Date.now();
       state.undoStack.push(snap);
-      _trimHistoryStack(state.undoStack);
+      _trimHistory(state.undoStack);
       state.redoStack = [];
     } catch (e) {
       console.error('[gallery] saveState snapshot failed (continuing without this undo step):', e);
@@ -305,6 +313,7 @@ export function createHistory({
       layer.locks = _normalizeLayerLocks(s.locks);
       layer.clipped = !!s.clipped;
       layer.blendMode = s.blendMode || 'source-over';
+      layer.blendIf = _normalizeBlendIf(s.blendIf);
       layer.kind = s.kind || 'raster';
       layer.text = layer.kind === 'text' ? _normalizeTextData(s.text) : null;
       layer.shape = layer.kind === 'shape' ? _normalizeShapeData(s.shape) : null;
@@ -469,7 +478,7 @@ export function createHistory({
     cur._label = target._label || 'Edit';
     cur._ts = Date.now();
     state.redoStack.push(cur);
-    _trimHistoryStack(state.redoStack);
+    _trimHistory(state.redoStack);
     _restoreState(target);
     _schedulePersist();
     _refreshHistoryPanelIfOpen();
@@ -483,7 +492,7 @@ export function createHistory({
     cur._label = target._label || 'Edit';
     cur._ts = Date.now();
     state.undoStack.push(cur);
-    _trimHistoryStack(state.undoStack);
+    _trimHistory(state.undoStack);
     _restoreState(target);
     _schedulePersist();
     _refreshHistoryPanelIfOpen();
@@ -522,7 +531,7 @@ export function createHistory({
       cur._label = 'Before snapshot: ' + (snap._label || 'Snapshot');
       cur._ts = Date.now();
       state.undoStack.push(cur);
-      _trimHistoryStack(state.undoStack);
+      _trimHistory(state.undoStack);
       state.redoStack = [];
     } catch (e) { console.error('[gallery] snapshot restore push:', e); }
     _restoreState(snap);

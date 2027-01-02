@@ -26,7 +26,7 @@ export function createRasterizePrompts({
   uiModule,
 }) {
   let _rasterizePromptPending = false;
-  const _pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'liquify']);
+  const _pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'historybrush', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'magiceraser', 'liquify']);
 
   async function _offerRasterizeForTool(tool = state.tool) {
     const layer = activeLayer() || _activeParentLayer();

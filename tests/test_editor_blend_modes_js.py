@@ -42,10 +42,10 @@ def test_extra_blend_modes_are_declared():
 
 
 def test_blend_draw_is_wired_into_all_draw_paths():
-    for path in (LAYER_CLIPPING, ADJUSTMENT_LAYER, LAYER_GROUPS):
-        src = path.read_text(encoding="utf-8")
-        assert "blendDraw" in src, path
-        assert "blendDraw(" in src, path
+    for path in (LAYER_CLIPPING, ADJUSTMENT_LAYER):
+        assert "drawBlendedLayer(" in path.read_text(encoding="utf-8"), path
+    for path in (LAYER_GROUPS, LAYER_GROUPS.with_name("blend-if.js")):
+        assert "blendDraw(" in path.read_text(encoding="utf-8"), path
 
 
 def test_blend_select_and_codec_offer_extra_modes():
