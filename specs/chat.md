@@ -30,6 +30,8 @@ Startup session discovery selects non-archived sessions by the existence of pers
 
 ## Streaming
 
+For direct Ajax turns without tools, the provider prompt can clarify subtraction of a negative in a complete arithmetic request with standard operator symbols. To repeat a single value from a matching trusted user statement in the preceding turn, the preview returns the exact value without a model round. The chat retains the original user text.
+
 `routes/chat_routes.py` owns `/api/chat`, `/api/chat_stream`, detached stream resume/stop/status, injected context, chat-message search, and rewrite routes. Streaming is the main UI path.
 
 `static/js/chat.js` owns send/abort/continue UI state, the main fetch/read loop, SSE parsing, rendering dispatch, workspace form wiring, and background/resumable stream tracking. `static/js/chatStream.js` owns UI-control event handling and stream/research notification helpers. `static/js/sessions.js` polls server stream status after refresh or session switch. `static/js/composerArrowUpRecall.js` owns prompt recall from the composer when the caret is at the top of an empty input.
