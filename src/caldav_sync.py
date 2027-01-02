@@ -399,6 +399,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
     from routes.calendar_routes import (
         _end_without_dtend,
         _ensure_positive_duration,
+        _is_cancelled,
         _source_tzid,
     )
 
@@ -539,6 +540,10 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                 else ""
                             )
 
+                            # A cancelled single occurrence (RECURRENCE-ID) must not
+                            # cancel the whole series, which shares its uid.
+                            cancelled = _is_cancelled(comp) and not comp.get("recurrence-id")
+
                             existing = _find_existing_event(db, pending, uid_val, local_cal.id)
                             if existing:
                                 if existing.caldav_sync_pending in {"create", "update"}:
@@ -558,6 +563,11 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                 existing.remote_href = str(getattr(obj, "url", "") or "") or None
                                 existing.remote_etag = _event_etag(obj) or None
                                 existing.caldav_sync_pending = None
+                                # Only ever cancel here: an email invitation may have
+                                # cancelled this event locally, and the write-back does
+                                # not send STATUS, so the server still says CONFIRMED.
+                                if cancelled:
+                                    existing.status = "cancelled"
                             else:
                                 new_ev = CalendarEvent(
                                     uid=uid_val,
@@ -574,6 +584,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                     origin="caldav",
                                     remote_href=str(getattr(obj, "url", "") or "") or None,
                                     remote_etag=_event_etag(obj) or None,
+                                    status="cancelled" if cancelled else "confirmed",
                                 )
                                 db.add(new_ev)
                                 pending[uid_val] = new_ev
