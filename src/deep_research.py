@@ -1016,7 +1016,8 @@ class DeepResearcher:
         """Require enough topical overlap to let a page reach the model."""
         # This English lexical heuristic cannot decide cross-language
         # relevance or segment unspaced scripts. Defer those to extraction.
-        if not str(question or "").isascii() or not str(text or "").isascii():
+        if any(ch.isalpha() and not ch.isascii()
+               for value in (question, text) for ch in str(value or "")):
             return True
         terms = cls._topic_terms(question)
         if not terms:

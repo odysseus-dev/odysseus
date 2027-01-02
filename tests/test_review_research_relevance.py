@@ -18,6 +18,7 @@ def test_lexical_filter_defers_when_it_cannot_assess_language(question, text):
 
 def test_small_model_filter_still_rejects_unrelated_english():
     assert not DeepResearcher._topic_relevant("Boston Terrier neurology", "Boston tourism and hotels")
+    assert not DeepResearcher._topic_relevant("Boston Terrier neurology", "Boston tourism — hotels")
 
 
 @pytest.mark.asyncio
