@@ -4248,7 +4248,9 @@ def setup_chat_routes(
             disabled_tools.discard("web_fetch")
         # Nobody/incognito mode: deny tools that would expose the user's
         # persistent memory, past chats, or other identity-linked data.
-        if incognito:
+        # Ajax's warm-up is hidden too, but it stops once the tools are read and
+        # runs none of them: it has to read the list a normal chat is sent.
+        if incognito and not (warm_up and is_ajax_model(sess.model)):
             disabled_tools.update({
                 "manage_memory",      # persistent memory store
                 "search_chats",       # past chat history
